@@ -5111,8 +5111,10 @@ static void poll_core_subscription_fetch() {
 // to a line, or one native config, either of them possibly base64-encoded.
 // That is what a subscription's body may be, and it is read by the same
 // parser, so each config goes under the first of Xray, sing-box and Mihomo
-// that accepts it. A lone web address that none of them runs as a proxy is
-// where a subscription is fetched from, and is imported as one.
+// that accepts it. Links that share a line, as a chat or a web page may hand
+// them over, are put on a line each first. A lone web address that none of
+// the cores runs as a proxy is where a subscription is fetched from, and is
+// imported as one.
 
 /// Whether `text` is one http(s) address and nothing else.
 static bool is_web_address(const std::string& text) {
@@ -5140,6 +5142,60 @@ static bool web_address_names_proxy(const std::string& url) {
         && authority.find(']', colon) == std::string::npos;
 }
 
+/// Share links that came on one line with blanks between them, put on a line
+/// each. The engine reads a link's name on to the end of its line, so left
+/// alone the first link is saved under a name made of the others, or the line
+/// is refused. A line is broken only where what follows is a link that one of
+/// the cores takes by itself, so a name that merely mentions a scheme stays
+/// whole, and never at a web address, which is far more often part of a name
+/// than an HTTP proxy. Text that holds no such line comes back as it was.
+static std::string unjoin_pasted_links(const std::string& text) {
+    // Whether a link may start at `at`: a scheme that follows a blank.
+    const auto link_starts_at = [](const std::string& line, size_t at) {
+        if (line[at - 1] != ' ' && line[at - 1] != '\t') return false;
+        size_t scheme_end = at;
+        while (scheme_end < line.size()) {
+            const unsigned char c = (unsigned char)line[scheme_end];
+            if (!std::isalnum(c) && c != '+' && c != '.' && c != '-') break;
+            ++scheme_end;
+        }
+        if (scheme_end == at || line.compare(scheme_end, 3, "://") != 0) return false;
+        const std::string scheme = line.substr(at, scheme_end + 3 - at);
+        return !subscription_line_opens_with(scheme, "http://")
+            && !subscription_line_opens_with(scheme, "https://");
+    };
+    std::string out;
+    int breaks = 0;
+    size_t start = 0;
+    while (start <= text.size()) {
+        const size_t end = text.find('\n', start);
+        const std::string raw = text.substr(start,
+            end == std::string::npos ? std::string::npos : end - start);
+        const std::string line = trim_subscription_text(raw);
+        std::vector<size_t> starts;
+        if (subscription_uri_line(line))
+            for (size_t at = 1; at < line.size(); ++at)
+                if (link_starts_at(line, at)) starts.push_back(at);
+        size_t from = 0;
+        for (size_t i = 0; i < starts.size() && breaks < kMaxCoreConfigs; ++i) {
+            const size_t next = i + 1 < starts.size() ? starts[i + 1] : line.size();
+            std::string reason;
+            if (subscription_profile_backend(
+                    trim_subscription_text(line.substr(starts[i], next - starts[i])), reason) < 0)
+                continue;
+            out += trim_subscription_text(line.substr(from, starts[i] - from));
+            out += '\n';
+            from = starts[i];
+            ++breaks;
+        }
+        out += from ? line.substr(from) : raw;
+        if (end == std::string::npos) break;
+        out += '\n';
+        start = end + 1;
+    }
+    return breaks ? out : text;
+}
+
 /// Add what `clipboard` holds to the configs added by hand, and say on the
 /// list's status line what became of it.
 static void paste_core_configs(const char* clipboard) {
@@ -5155,7 +5211,8 @@ static void paste_core_configs(const char* clipboard) {
     }
     const bool web_address = is_web_address(text);
     SubscriptionParse parsed;
-    if (!web_address || web_address_names_proxy(text)) parsed = parse_core_subscription(text);
+    if (!web_address || web_address_names_proxy(text))
+        parsed = parse_core_subscription(unjoin_pasted_links(text));
     if (parsed.profiles.empty() && web_address) {
         // The same URL is the group that already exists: it is refreshed, the
         // way the import dialog does it.
@@ -5210,13 +5267,9 @@ static void paste_core_configs(const char* clipboard) {
     }
     std::string message;
     char part[192];
-    if (added == 1) {
-        const AppState::CoreConfigEntry& entry = g_app.core_configs[(size_t)first_row];
-        snprintf(part, sizeof(part), "Added \"%s\" (%s).", entry.name.c_str(),
-                 AppState::core_backend_name(entry.backend));
-        message = part;
-    } else if (added > 1) {
-        // Which cores took them, where it was not one core for all of them.
+    if (added > 0) {
+        // How many, and under which core: "Added 1 Xray config." Where it was
+        // not one core for all of them, how many each core took.
         std::string cores;
         int cores_used = 0;
         for (int backend = 0; backend < 3; ++backend) {
@@ -5226,8 +5279,10 @@ static void paste_core_configs(const char* clipboard) {
             cores += part;
             ++cores_used;
         }
-        if (cores_used == 1) snprintf(part, sizeof(part), "Added %s configs.", cores.c_str());
-        else snprintf(part, sizeof(part), "Added %d configs: %s.", added, cores.c_str());
+        if (cores_used == 1)
+            snprintf(part, sizeof(part), "Added %s config%s.", cores.c_str(), added == 1 ? "" : "s");
+        else
+            snprintf(part, sizeof(part), "Added %d configs: %s.", added, cores.c_str());
         message = part;
     }
     if (known > 0) {
