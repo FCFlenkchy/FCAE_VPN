@@ -13,8 +13,8 @@
 //
 // The build embeds both, so every platform draws the same text and no font
 // file is looked for at run time: Roboto from the Dear ImGui sources this
-// project already compiles (misc/fonts, Apache License 2.0), Vazirmatn from
-// src_cpp/fonts/vazirmatn (SIL Open Font License 1.1, beside it).
+// project already compiles (misc/fonts), Vazirmatn from
+// src_cpp/fonts/vazirmatn.
 //
 // ImGui's font is still added, second, for text whose columns and indentation
 // matter: a config that is being edited (UiText::code_font() in

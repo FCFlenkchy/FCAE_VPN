@@ -609,6 +609,7 @@ static uint64_t config_signature() {
     h = fnv_cstr(h, g_app.tun_tcp_rcvbuf);
     h = fnv_value(h, g_app.tun_tcp_auto_tuning);
     h = fnv_value(h, g_app.tun_exclude_private);
+    h = fnv_value(h, g_app.tun_leak_guard);
     h = fnv_cstr(h, g_app.tun_dns4);
     h = fnv_cstr(h, g_app.tun_dns6);
     h = fnv_value(h, g_app.logging_enabled.load());
@@ -1318,6 +1319,7 @@ static void apply_config_kv(const std::string& key, const std::string& val) {
     else if (key == "tun_tcp_rcvbuf") snprintf(g_app.tun_tcp_rcvbuf, sizeof(g_app.tun_tcp_rcvbuf), "%s", val.c_str());
     else if (key == "tun_tcp_auto_tuning") g_app.tun_tcp_auto_tuning = atoi(val.c_str()) != 0;
     else if (key == "tun_exclude_private") g_app.tun_exclude_private = atoi(val.c_str()) != 0;
+    else if (key == "tun_leak_guard") g_app.tun_leak_guard = atoi(val.c_str()) != 0;
     else if (key == "tun_dns4") snprintf(g_app.tun_dns4, sizeof(g_app.tun_dns4), "%s", val.c_str());
     else if (key == "tun_dns6") snprintf(g_app.tun_dns6, sizeof(g_app.tun_dns6), "%s", val.c_str());
     else if (key == "psiphon_region_list")
@@ -1633,6 +1635,7 @@ static bool save_config(bool quiet = false) {
     fprintf(f, "tun_tcp_rcvbuf=%s\n", g_app.tun_tcp_rcvbuf);
     fprintf(f, "tun_tcp_auto_tuning=%d\n", g_app.tun_tcp_auto_tuning ? 1 : 0);
     fprintf(f, "tun_exclude_private=%d\n", g_app.tun_exclude_private ? 1 : 0);
+    fprintf(f, "tun_leak_guard=%d\n", g_app.tun_leak_guard ? 1 : 0);
     fprintf(f, "tun_dns4=%s\n", g_app.tun_dns4);
     fprintf(f, "tun_dns6=%s\n", g_app.tun_dns6);
     fprintf(f, "logging_enabled=%d\n", g_app.logging_enabled ? 1 : 0);
@@ -8058,6 +8061,9 @@ void render_ui() {
                     if (ImGui::Checkbox("DNS firewall", &g_app.dns_firewall)) {
                         save_config();
                     }
+    #endif
+    #if defined(_WIN32)
+                    ImGui::Checkbox("Leak guard", &g_app.tun_leak_guard);
     #endif
                     ImGui::PopItemWidth();
                     if (g_app.tun_engine == 0) {

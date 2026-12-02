@@ -369,6 +369,10 @@ pub struct TunConfig {
     /// NAS or the router's admin page stays reachable while the tunnel is up.
     /// Off routes everything into the device, private ranges included.
     pub exclude_private: bool,
+    /// Windows: while the device is up, refuse other programs the internet
+    /// through any other interface (`windows_leak_guard`). On unless the host
+    /// turns it off.
+    pub leak_guard: bool,
 }
 
 impl Default for TunConfig {
@@ -385,6 +389,7 @@ impl Default for TunConfig {
             tun_log_level: TUN_LOG_DEFAULT,
             name: "FCAE_VPN".into(),
             exclude_private: true,
+            leak_guard: true,
             mtu: 1500,
             ipv4: "198.18.0.1/24".into(),
             ipv6: Some("fc00::1/64".into()),
@@ -1592,6 +1597,9 @@ pub unsafe fn parse(raw: *const FcaeConfig) -> Result<SessionConfig> {
         // Private ranges stay off the device unless the host asks for them:
         // the bit is "route them in", so an absent bit is the default.
         exclude_private: raw._reserved[0] & FCAE_CONFIG_TUN_ROUTE_PRIVATE == 0,
+        // On unless the host turns it off: the bit is "leave the other
+        // interfaces open", so an absent bit is the default.
+        leak_guard: raw._reserved[0] & FCAE_CONFIG_TUN_NO_LEAK_GUARD == 0,
         tun_log_level: match raw.tun2socks_log_level {
             v @ 0..=5 => v as u8,
             _ => {
@@ -3097,6 +3105,31 @@ mod tests {
         // Three meanings share slot zero; none of them may claim another's bit.
         assert_eq!(FCAE_CONFIG_TUN_ROUTE_PRIVATE & FCAE_CONFIG_TUN_HTTP, 0);
         assert_eq!(FCAE_CONFIG_TUN_ROUTE_PRIVATE & 1, 0);
+    }
+
+    #[test]
+    fn the_leak_guard_is_on_unless_the_host_turns_it_off() {
+        assert!(TunConfig::default().leak_guard);
+
+        let mut raw = raw_test_config();
+        raw.struct_size = std::mem::size_of::<FcaeConfig>() as u32;
+        raw.abi_version = FCAE_ABI_VERSION;
+        raw.mode = FcaeMode::Tun;
+
+        let cfg = unsafe { parse(&raw) }.expect("default config parses");
+        assert!(cfg.tun.leak_guard);
+
+        // The other bits of the slot leave it alone.
+        raw._reserved[0] = FCAE_CONFIG_TUN_ROUTE_PRIVATE | FCAE_CONFIG_TUN_HTTP | 1;
+        let cfg = unsafe { parse(&raw) }.expect("config parses");
+        assert!(cfg.tun.leak_guard);
+
+        raw._reserved[0] = FCAE_CONFIG_TUN_NO_LEAK_GUARD;
+        let cfg = unsafe { parse(&raw) }.expect("config parses");
+        assert!(!cfg.tun.leak_guard);
+        assert!(cfg.tun.exclude_private, "and it changes nothing else");
+
+        assert_eq!(FCAE_CONFIG_TUN_NO_LEAK_GUARD & (FCAE_CONFIG_TUN_ROUTE_PRIVATE | FCAE_CONFIG_TUN_HTTP | 1), 0);
     }
 
     #[test]

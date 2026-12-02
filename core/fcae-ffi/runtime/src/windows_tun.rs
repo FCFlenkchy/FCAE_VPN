@@ -381,6 +381,12 @@ struct BindingState {
     weak_host_send_failed: Vec<(u64, u16)>,
 }
 
+/// The leak guard, and when its plan was last held against the routing table.
+struct LeakWatch {
+    guard: crate::windows_leak_guard::LeakGuard,
+    compared: Instant,
+}
+
 pub struct TunGuard {
     peers: Vec<PeerBypass>,
     routes: Vec<MIB_IPFORWARD_ROW2>,
@@ -388,6 +394,8 @@ pub struct TunGuard {
     interfaces: Vec<InterfaceChange>,
     dns: Option<DnsGuard>,
     dns_firewall: Option<crate::windows_dns_firewall::DnsFirewall>,
+    /// There unless [`TunConfig::leak_guard`](crate::config::TunConfig) is off.
+    leak_guard: std::sync::Mutex<Option<LeakWatch>>,
     ipv6_unavailable: bool,
     /// The device, and the families whose traffic it captures.
     tunnel: u64,
@@ -427,7 +435,7 @@ impl TunGuard {
         let (luid, index, guid) = adapter_with_preference(&cfg.tun.name,prefer_shared_guid)?;
         log::info!("[tun] adapter found; configuring bypass routes");
         let mut guard = Self { peers: Vec::with_capacity(peers.len()), routes: Vec::with_capacity(5 + peers.len()), addresses: Vec::with_capacity(2), interfaces: Vec::with_capacity(2), dns: None, dns_firewall: None, ipv6_unavailable: false,
-            tunnel: unsafe { luid.Value }, captured: Vec::with_capacity(2), binding: Default::default() };
+            tunnel: unsafe { luid.Value }, captured: Vec::with_capacity(2), binding: Default::default(), leak_guard: Default::default() };
         guard.dns_firewall = Some(crate::windows_dns_firewall::DnsFirewall::install(index, unsafe { luid.Value })?);
         for (position, peer) in peers.into_iter().enumerate() {
             // The endpoint the engine was told to use must be kept off the
@@ -634,6 +642,23 @@ impl TunGuard {
         guard.captured.push(AF_INET);
         if ipv6_available { guard.captured.push(AF_INET6); }
         guard.keep_binding_effective();
+        if cfg.tun.leak_guard {
+            // Every route of the session is in place by now, so the table
+            // says what each other interface is still for.
+            let split = cfg.app_routing.as_ref().map(|policy| {
+                // The executables under the names the engine resolves them
+                // to. One that no longer resolves is the engine's to report.
+                let policy = policy.resolve().unwrap_or_else(|_| policy.clone());
+                (policy.mode, policy.paths.into_iter().collect::<Vec<_>>())
+            });
+            let plan = crate::windows_leak_guard::Plan::new(
+                guard.tunnel, crate::windows_leak_guard::Guarded::from_split(split), &routing_table()?);
+            // It is on unless turned off, so the message says how to connect
+            // all the same.
+            let installed = crate::windows_leak_guard::LeakGuard::install(plan)
+                .map_err(|error| CoreError::Internal(format!("{error}; turn \"Leak guard\" off in TUN settings to connect without it")))?;
+            *guard.leak_guard.lock().unwrap_or_else(|e| e.into_inner()) = Some(LeakWatch { guard: installed, compared: Instant::now() });
+        }
         log::info!("[tun] configuring adapter DNS");
         guard.dns = Some(DnsGuard::apply_to(guid, &servers, ipv6_available)?);
         // Answers cached from the resolvers this session replaces would stay
@@ -651,6 +676,7 @@ impl TunGuard {
         // Weak host send comes on without a notification -- Teredo turns it on
         // for every interface when it qualifies -- so the tick looks again.
         self.keep_binding_effective();
+        self.keep_leak_guard_current();
         if self.ipv6_unavailable && non_loopback_ipv6_present()? {
             return Err(CoreError::Internal("IPv6 became available outside the tunnel; reconnect required".into()));
         }
@@ -740,6 +766,31 @@ impl TunGuard {
                     }
                 }
             }
+        }
+    }
+
+    /// Have the leak guard follow the routing table.
+    ///
+    /// What it lets through to another interface is what the table sent there
+    /// when it was installed. On another network that is another subnet, and
+    /// a session that has no outer endpoint to lose goes on across the
+    /// change: the printer of the new network would stay refused.
+    fn keep_leak_guard_current(&self) {
+        let mut watch = self.leak_guard.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(watch) = watch.as_mut() else { return };
+        if watch.compared.elapsed() < Duration::from_secs(5) { return; }
+        watch.compared = Instant::now();
+        // A table that cannot be read is no reason to refuse more.
+        let Ok(routes) = routing_table() else { return };
+        let plan = watch.guard.plan().rerouted(&routes);
+        if plan == *watch.guard.plan() { return; }
+        // The new filters are in force before the old ones go.
+        match crate::windows_leak_guard::LeakGuard::install(plan) {
+            Ok(guard) => {
+                watch.guard = guard;
+                log::info!("[tun] leak guard follows the changed routing table");
+            }
+            Err(error) => log::warn!("[tun] leak guard keeps the routes it was installed with: {error}"),
         }
     }
 
@@ -860,6 +911,7 @@ impl Drop for TunGuard {
                 log::warn!("[tun] cannot turn weak host send on again for \"{name}\": {error}");
             }
         }
+        drop(self.leak_guard.lock().unwrap_or_else(|e| e.into_inner()).take());
         drop(self.dns_firewall.take());
         // What was resolved through the tunnel is not the answer outside it.
         flush_resolver_cache();
@@ -885,6 +937,24 @@ fn default_route_interfaces(family: u16, tunnel: u64) -> Vec<u64> {
         FreeMibTable(table.cast());
     }
     interfaces
+}
+
+/// The routing table: destination, prefix length and interface LUID of every
+/// IPv4 and IPv6 route.
+fn routing_table() -> Result<Vec<(IpAddr, u8, u64)>> {
+    let mut table: *mut MIB_IPFORWARD_TABLE2 = ptr::null_mut();
+    checked(unsafe { GetIpForwardTable2(AF_UNSPEC, &mut table) }, "read the routing table")?;
+    if table.is_null() { return Err(CoreError::Internal("read the routing table: Windows returned none".into())); }
+    let routes = unsafe {
+        let rows = std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize);
+        let routes = rows.iter()
+            .filter(|row| matches!(row.DestinationPrefix.Prefix.si_family, AF_INET | AF_INET6))
+            .map(|row| (ip_of(&row.DestinationPrefix.Prefix), row.DestinationPrefix.PrefixLength, row.InterfaceLuid.Value))
+            .collect();
+        FreeMibTable(table.cast());
+        routes
+    };
+    Ok(routes)
 }
 
 /// The name Windows shows for an interface, or its index when it has none.

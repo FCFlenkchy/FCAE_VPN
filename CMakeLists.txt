@@ -148,9 +148,8 @@ file(WRITE "${CMAKE_BINARY_DIR}/mountain_png.h"
   "#pragma once\nstatic const unsigned char kMountainPng[] = {${_mountain_bytes}};\nstatic const unsigned int kMountainPngSize = sizeof(kMountainPng);\n")
 
 # The UI's typefaces (src_cpp/ui_font.h), embedded the same way. Roboto Medium
-# ships with the Dear ImGui sources, under the Apache License 2.0. Vazirmatn
-# Medium, for Persian and Arabic, is in src_cpp/fonts/vazirmatn with its
-# licence, the SIL Open Font License 1.1.
+# ships with the Dear ImGui sources. Vazirmatn Medium, for Persian and Arabic,
+# is in src_cpp/fonts/vazirmatn.
 set(FCAE_UI_FONT "${CMAKE_SOURCE_DIR}/src_cpp/imgui/misc/fonts/Roboto-Medium.ttf")
 set(FCAE_UI_FONT_ARABIC "${CMAKE_SOURCE_DIR}/src_cpp/fonts/vazirmatn/Vazirmatn-NL-Medium.ttf")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${FCAE_UI_FONT}" "${FCAE_UI_FONT_ARABIC}")

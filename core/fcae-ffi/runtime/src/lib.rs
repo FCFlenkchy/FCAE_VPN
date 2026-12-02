@@ -68,6 +68,9 @@ pub use error::{CoreError, Result};
 pub mod windows_dll;
 #[cfg(windows)]
 mod windows_dns_firewall;
+// Compiled everywhere: what the filters are made from is plain data, and its
+// tests run where the filters themselves cannot.
+mod windows_leak_guard;
 #[cfg(windows)]
 pub mod windows_tun;
 

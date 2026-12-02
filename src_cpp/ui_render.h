@@ -264,6 +264,10 @@ struct AppState {
     // printer, a NAS or the router's admin page keeps answering while the
     // tunnel is up. ON by default; the tunnel is for public traffic.
     bool tun_exclude_private = true;
+    // Windows: while the tunnel is up, other apps cannot reach the internet
+    // through a real adapter, so a socket bound to one (WebRTC binds one to
+    // each) cannot leave beside the tunnel. ON by default.
+    bool tun_leak_guard = true;
     // Zero Trust (Cloudflare Teams)
     char team_name[128] = {};
     char access_token[4096] = {};
@@ -812,6 +816,8 @@ struct AppState {
         if (mode == 1 && listener_http_enabled()) c._reserved[0] |= FCAE_CONFIG_TUN_HTTP;
         // The bit means "route private ranges in"; the default leaves it clear.
         if (mode == 1 && !tun_exclude_private) c._reserved[0] |= FCAE_CONFIG_TUN_ROUTE_PRIVATE;
+        // The bit means "leave the other adapters open"; the default leaves it clear.
+        if (mode == 1 && !tun_leak_guard) c._reserved[0] |= FCAE_CONFIG_TUN_NO_LEAK_GUARD;
 
         // Built in-process. Process-lifetime pointer is safe for fcae_start.
         static const char kDefaultPsiphonConfig[] =

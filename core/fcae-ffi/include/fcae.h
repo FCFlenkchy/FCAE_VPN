@@ -67,6 +67,11 @@ extern "C" {
  * default) keeps them on the physical interface: the device carries public
  * traffic only. */
 #define FCAE_CONFIG_TUN_ROUTE_PRIVATE (UINT64_C(1) << 62)
+/* Windows: leave the other interfaces open to other programs while the TUN
+ * device is up. Unset (the default) they are refused the internet through any
+ * other interface: a socket bound to a real adapter (WebRTC binds one to each)
+ * otherwise leaves beside the tunnel. Other platforms ignore it. */
+#define FCAE_CONFIG_TUN_NO_LEAK_GUARD (UINT64_C(1) << 61)
 
 /* `FcaeConfig::tun_engine` values: which in-process TUN engine converts the
  * backend's SOCKS endpoint into a TUN device. */
@@ -440,7 +445,8 @@ typedef struct {
     int32_t         tun_fd;        /* Android VpnService fd, else -1       */
 
     uint64_t        _reserved[1]; /* legacy Psiphon chain flag; OR FCAE_CONFIG_TUN_HTTP to opt in,
-                                   * OR FCAE_CONFIG_TUN_ROUTE_PRIVATE to tunnel private ranges */
+                                   * OR FCAE_CONFIG_TUN_ROUTE_PRIVATE to tunnel private ranges,
+                                   * OR FCAE_CONFIG_TUN_NO_LEAK_GUARD to turn the Windows leak guard off */
     uint32_t        tun_tcp_sndbuf; /* bytes; 0 = 256000; 4096..4194304 bytes */
     uint32_t        tun_tcp_rcvbuf; /* bytes; 0 = 256000; 4096..4194304 bytes */
     uint64_t        tun_tcp_auto_tuning; /* 0=default(off), 1=on, 2=off */
@@ -844,4 +850,4 @@ FcaeStatus fcae_sponsor_copy_background_rgba(uint8_t *out, size_t capacity);
 
 #endif /* FCAE_H */
 
-/* fcae-abi-fingerprint: 0x50ba9856b8ba117d */
+/* fcae-abi-fingerprint: 0x2a78cc41c7bcdd45 */

@@ -28,6 +28,12 @@ pub const FCAE_CONFIG_TUN_HTTP: u64 = 0x8000_0000_0000_0000;
 /// for public traffic, and a printer or a NAS on the LAN must keep answering
 /// while it is up.
 pub const FCAE_CONFIG_TUN_ROUTE_PRIVATE: u64 = 0x4000_0000_0000_0000;
+/// `_reserved[0]` bit: on Windows, leave the other interfaces open to other
+/// programs while the TUN device is up. Unset, the default, they are refused
+/// the internet through any other interface: a socket bound to a real adapter
+/// -- WebRTC binds one to each -- otherwise leaves beside the tunnel. Other
+/// platforms ignore it.
+pub const FCAE_CONFIG_TUN_NO_LEAK_GUARD: u64 = 0x2000_0000_0000_0000;
 
 /// First protocol-list position that names a saved Xray/sing-box config (its
 /// position in [`FcaeCore::library`]) instead of one of the built-in
@@ -570,8 +576,8 @@ pub struct FcaeConfig {
     /// and never closes the original — Android's ParcelFileDescriptor owns it.
     pub tun_fd: i32,
 
-    /// Slot 0: the legacy Psiphon chain flag, [`FCAE_CONFIG_TUN_HTTP`] and
-    /// [`FCAE_CONFIG_TUN_ROUTE_PRIVATE`].
+    /// Slot 0: the legacy Psiphon chain flag, [`FCAE_CONFIG_TUN_HTTP`],
+    /// [`FCAE_CONFIG_TUN_ROUTE_PRIVATE`] and [`FCAE_CONFIG_TUN_NO_LEAK_GUARD`].
     pub _reserved: [u64; 1],
     /// TUN TCP defaults in bytes. 0 = 256000 bytes; valid range 4096..4194304 bytes.
     /// These two fields occupy former reserved slot 1.
