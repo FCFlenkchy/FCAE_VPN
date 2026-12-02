@@ -138,7 +138,7 @@ public:
             command_("appsLoad", "");
         }
         ImGui::SetNextItemWidth(-FLT_MIN);
-        if (UiText::InputTextWithHint("##app_search", "Search by application name or identifier", query_, sizeof(query_))) {
+        if (UiText::InputTextWithHint("##app_search", "Search", query_, sizeof(query_))) {
             folded_query_ = fold_(query_);
             filter_dirty_ = true;
             reset_scroll_ = true;
@@ -158,7 +158,7 @@ public:
         if (filter_dirty_) refilter();
         if (editable_) ImGui::Text("%zu selected | %zu shown", selected_.size(), filtered_.size());
         else ImGui::Text("%zu executable identities shown (policy read-only)", filtered_.size());
-        if (!editable_ && application_action_) ImGui::TextWrapped("%s", action_label_.c_str());
+        if (!editable_ && application_action_) UiText::TextWrapped("%s", action_label_.c_str());
         if (!inventory_status_.empty())
             UiText::TextColoredWrapped(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled), "%s", inventory_status_.c_str());
         if (loading_apps_) ImGui::TextDisabled("Loading apps...");
@@ -192,8 +192,8 @@ public:
                     if (selected) ImGui::RenderCheckMark(draw, check, ImGui::GetColorU32(ImGuiCol_CheckMark), check_size);
                 }
                 draw->PushClipRect(ImVec2(start.x + 48, start.y), ImVec2(check.x - 6, start.y + row_height), true);
-                draw->AddText(ImVec2(start.x + 48, start.y + 4), ImGui::GetColorU32(ImGuiCol_Text), app.label.c_str());
-                draw->AddText(ImVec2(start.x + 48, start.y + 6 + ImGui::GetTextLineHeight()), ImGui::GetColorU32(ImGuiCol_TextDisabled), app.id.c_str());
+                draw->AddText(ImVec2(start.x + 48, start.y + 4), ImGui::GetColorU32(ImGuiCol_Text), UiText::rtl(app.label));
+                draw->AddText(ImVec2(start.x + 48, start.y + 6 + ImGui::GetTextLineHeight()), ImGui::GetColorU32(ImGuiCol_TextDisabled), UiText::rtl(app.id));
                 draw->PopClipRect();
                 if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal | ImGuiHoveredFlags_AllowWhenDisabled)) UiText::Tooltip("%s\n%s", app.label.c_str(), app.id.c_str());
                 ImGui::PopID();

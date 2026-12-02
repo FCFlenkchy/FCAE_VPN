@@ -70,6 +70,33 @@ targets:
               "static const unsigned int kMountainPngSize = sizeof(kMountainPng);\n"
           )
           PY
+      - name: Generate UI font header
+        inputFiles:
+          - $(SRCROOT)/../src_cpp/imgui/misc/fonts/Roboto-Medium.ttf
+          - $(SRCROOT)/../src_cpp/fonts/vazirmatn/Vazirmatn-NL-Medium.ttf
+        outputFiles:
+          - $(DERIVED_FILE_DIR)/ui_font_ttf.h
+        script: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          sources = Path(os.environ["SRCROOT"]).parent / "src_cpp"
+          fonts = {
+              "kUiFontTtf": sources / "imgui/misc/fonts/Roboto-Medium.ttf",
+              "kUiFontArabicTtf": sources / "fonts/vazirmatn/Vazirmatn-NL-Medium.ttf",
+          }
+          output = Path(os.environ["DERIVED_FILE_DIR"]) / "ui_font_ttf.h"
+          header = "#pragma once\n"
+          for name, source in fonts.items():
+              data = ",".join(f"0x{byte:02x}" for byte in source.read_bytes())
+              header += (
+                  f"static const unsigned char {name}[] = {{" + data + "};\n"
+                  f"static const unsigned int {name}Size = sizeof({name});\n"
+              )
+          output.parent.mkdir(parents=True, exist_ok=True)
+          output.write_text(header)
+          PY
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(FCAE_BUNDLE_ID)

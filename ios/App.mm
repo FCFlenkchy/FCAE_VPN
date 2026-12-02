@@ -5,6 +5,7 @@
 #import "Platform.h"
 #include "ui_render.h"
 #include "ui_style.h"
+#include "ui_font.h"
 #include "ui_text_input.h"
 #include "android_imgui_input.h"
 #include "imgui_impl_metal.h"
@@ -46,7 +47,7 @@ ImTextureID sponsor_texture_update(const uint8_t* rgba,int width,int height,uint
         IMGUI_CHECKVERSION();ImGui::CreateContext();
         auto& io=ImGui::GetIO();io.IniFilename=nullptr;io.BackendPlatformName="fcae_uikit";
         ImFontConfig font;font.SizePixels=16;font.RasterizerDensity=UIScreen.mainScreen.scale;
-        io.Fonts->AddFontDefaultVector(&font);ui_apply_style(16);
+        ui_add_fonts(font);ui_apply_style(16);
         ImGui::GetStyle().TouchExtraPadding={3,3};
         auto& platform=ImGui::GetPlatformIO();
         platform.Platform_GetClipboardTextFn=[](ImGuiContext*)->const char* {

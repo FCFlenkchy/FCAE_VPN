@@ -35,7 +35,7 @@ static void ur_request_status() {
     const bool background = s_ur_op == "usage" || s_ur_op == "regions" || s_ur_op == "load";
     if (s_ur_pending_signin) ImGui::TextUnformatted("Waiting for the current account request…");
     else if (ur_requests_working() && !background) ImGui::TextUnformatted("Working…");
-    else if (!s_ur_status.empty() && !background) ImGui::TextWrapped("%s", s_ur_status.c_str());
+    else if (!s_ur_status.empty() && !background) UiText::TextWrapped("%s", s_ur_status.c_str());
 }
 
 static char s_ur_email[320] = {}, s_ur_password[1024] = {}, s_ur_code[512] = {};
@@ -221,7 +221,7 @@ static void render_urnetwork_settings() {
     for (const auto& account : s_ur_accounts) {
         ImGui::PushID(account.first.c_str());
         const bool selected = account.first == s_ur_selected;
-        ImGui::TextWrapped("%s", account.second.empty() ? "URnetwork account" : account.second.c_str());
+        UiText::TextWrapped("%s", account.second.empty() ? "URnetwork account" : account.second.c_str());
         const auto usage = s_ur_usage.find(account.first);
         if (usage != s_ur_usage.end() && !usage->second.text.empty()) {
             ImGui::TextDisabled("Usage: %s", usage->second.text.c_str());

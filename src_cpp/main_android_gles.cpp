@@ -6,6 +6,7 @@
 #include "android_settings_ui.h"
 #include <unordered_map>
 #include "ui_style.h"
+#include "ui_font.h"
 #if defined(FCAE_HAVE_FREETYPE)
 #include "imgui_freetype.h"
 #endif
@@ -392,7 +393,7 @@ Java_com_fc_fcaevpn_ImGuiBridge_nativeSurface(JNIEnv* env, jclass type, jstring 
         ImFontConfig font;
         font.SizePixels = 16.0f;
         font.RasterizerDensity = std::max(0.5f, scale);
-        io.Fonts->AddFontDefaultVector(&font);
+        ui_add_fonts(font);
         ui_apply_style(font.SizePixels);
         ImGui::GetStyle().TouchExtraPadding = ImVec2(3.0f, 3.0f);
         ImGuiPlatformIO& platform = ImGui::GetPlatformIO();

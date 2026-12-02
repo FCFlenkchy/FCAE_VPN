@@ -4,6 +4,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstddef>
+#include <cerrno>
+#include <atomic>
 #include <thread>
 #include <chrono>
 
@@ -16,6 +18,11 @@
 #include <GLFW/glfw3native.h>
 #include <X11/Xlib.h>
 #include <X11/Xatom.h>
+// One running copy: instance_hand_over()
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <sys/un.h>
+#include <unistd.h>
 #endif
 
 #include "imgui.h"
@@ -26,6 +33,7 @@
 #include "imgui_impl_opengl3.h"
 
 #include "ui_render.h"
+#include "ui_font.h"
 
 // Window / taskbar icon, embedded so it is right even when the app runs
 // straight from the extracted archive.
@@ -120,6 +128,180 @@ static bool window_hidden(GLFWwindow* window) {
         || glfwGetWindowAttrib(window, GLFW_VISIBLE) == GLFW_FALSE;
 }
 
+#ifdef __linux__
+// One running copy per user. A later launch asks the copy that is already
+// running to come forward and exits, instead of starting a second engine on
+// the same settings, ports and TUN device. The name lives in the abstract
+// socket namespace: nothing is left on disk, and the kernel frees it the
+// moment the process is gone, however it ended.
+static int g_instance_socket = -1;
+static std::thread* g_instance_thread = nullptr;
+static std::atomic<bool> g_instance_serving{false};
+static std::atomic<bool> g_instance_show{false};
+
+// File permissions do not guard an abstract name, so each end checks that the
+// other one belongs to the same user.
+static bool instance_peer_is_this_user(int fd) {
+    ucred peer = {};
+    socklen_t size = sizeof(peer);
+    return getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) == 0 && peer.uid == getuid();
+}
+
+static void instance_limit_waits(int fd) {
+    const timeval second = {1, 0};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &second, sizeof(second));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &second, sizeof(second));
+}
+
+static void instance_serve() {
+    for (;;) {
+        const int peer = accept4(g_instance_socket, nullptr, nullptr, SOCK_CLOEXEC);
+        if (peer < 0) {
+            if (!g_instance_serving.load()) return; // instance_stop() shut the socket down.
+            // Out of descriptors, for one: try again later instead of in a tight loop.
+            if (errno != EINTR && errno != ECONNABORTED)
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            continue;
+        }
+        instance_limit_waits(peer);
+        char request = 0;
+        if (g_instance_serving.load() && instance_peer_is_this_user(peer)
+                && recv(peer, &request, 1, 0) == 1 && request == 'S') {
+            g_instance_show.store(true);
+            ui_request_redraw(); // Ends the event loop's wait.
+            send(peer, "K", 1, MSG_NOSIGNAL);
+        }
+        close(peer);
+    }
+}
+
+// True when a running copy took the request, so this process has nothing left
+// to do. False when this process is the one to run.
+static bool instance_hand_over() {
+    sockaddr_un name = {};
+    name.sun_family = AF_UNIX;
+    // sun_path[0] stays 0: that selects the abstract namespace.
+    const int length = snprintf(name.sun_path + 1, sizeof(name.sun_path) - 1,
+                                "fcae-vpn.ui.%lu", (unsigned long)getuid());
+    const socklen_t size = (socklen_t)(offsetof(sockaddr_un, sun_path) + 1 + length);
+
+    // A copy that is closing no longer answers, but keeps the name until it is
+    // gone. Wait for that a few seconds, then start regardless.
+    const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    do {
+        const int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        if (fd < 0) return false;
+        if (bind(fd, (const sockaddr*)&name, size) == 0) {
+            if (listen(fd, 8) != 0) { close(fd); return false; }
+            g_instance_socket = fd;
+            g_instance_serving.store(true);
+            // On the heap and not destroyed on an early exit, which must not
+            // meet a joinable std::thread in a static destructor.
+            try {
+                g_instance_thread = new std::thread(instance_serve);
+            } catch (...) {
+                // Nobody to answer: give the name up, or later launches would
+                // wait on it for nothing.
+                g_instance_serving.store(false);
+                g_instance_socket = -1;
+                close(fd);
+            }
+            return false;
+        }
+        if (errno != EADDRINUSE) { close(fd); return false; }
+        instance_limit_waits(fd);
+        char answer = 0;
+        const bool reached = connect(fd, (const sockaddr*)&name, size) == 0;
+        const bool same_user = reached && instance_peer_is_this_user(fd);
+        const bool taken = same_user && send(fd, "S", 1, MSG_NOSIGNAL) == 1
+            && recv(fd, &answer, 1, 0) == 1 && answer == 'K';
+        close(fd);
+        if (taken) return true;
+        if (reached && !same_user) return false; // Another user's process holds the name.
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    } while (std::chrono::steady_clock::now() < give_up);
+    return false;
+}
+
+// Stop answering. The name stays taken until the process is gone, so a launch
+// that arrives while the engine shuts down waits for the exit and starts
+// normally, rather than be handed to a window that is about to close.
+static void instance_stop() {
+    if (!g_instance_thread) return;
+    g_instance_serving.store(false);
+    shutdown(g_instance_socket, SHUT_RDWR); // Ends the accept() the thread waits in.
+    g_instance_thread->join();
+    delete g_instance_thread;
+    g_instance_thread = nullptr;
+}
+
+// Bring the window back to the user: out of the taskbar or from another
+// workspace, in front of other windows, with the keyboard focus.
+static void present_window(GLFWwindow* window) {
+    if (Display* display = glfwGetX11Display()) {
+        const Window handle = glfwGetX11Window(window);
+        const Window root = DefaultRootWindow(display);
+        const auto cardinal = [&](Window owner, const char* name, unsigned long& value) {
+            Atom type = None;
+            int format = 0;
+            unsigned long count = 0, rest = 0;
+            unsigned char* data = nullptr;
+            if (XGetWindowProperty(display, owner, XInternAtom(display, name, False), 0, 1, False, XA_CARDINAL,
+                                   &type, &format, &count, &rest, &data) != Success || !data)
+                return false;
+            const bool found = type == XA_CARDINAL && format == 32 && count == 1;
+            // Xlib hands 32-bit items over as longs, sign-extended.
+            if (found) value = *reinterpret_cast<unsigned long*>(data) & 0xFFFFFFFFul;
+            XFree(data);
+            return found;
+        };
+        // The requests carry the X server's time, which a window manager
+        // compares with the user's last action: without one, Mutter does not
+        // fetch a window from another workspace. Appending nothing to a
+        // property makes the server report its time (ICCCM 2.1).
+        Time now = CurrentTime;
+        struct Stamp { Window window; Atom property; } stamp = {handle, XInternAtom(display, "FCAE_TIME", False)};
+        XChangeProperty(display, handle, stamp.property, XA_STRING, 8, PropModeAppend,
+                        reinterpret_cast<const unsigned char*>(""), 0);
+        XSync(display, False);
+        XEvent stamped;
+        if (XCheckIfEvent(display, &stamped, [](Display*, XEvent* event, XPointer wanted) -> Bool {
+                const Stamp* stamp = reinterpret_cast<const Stamp*>(wanted);
+                return event->type == PropertyNotify && event->xproperty.window == stamp->window
+                    && event->xproperty.atom == stamp->property;
+            }, reinterpret_cast<XPointer>(&stamp)))
+            now = stamped.xproperty.time;
+        const auto ask = [&](const char* request, Window subject, long value) {
+            XEvent event = {};
+            event.xclient.type = ClientMessage;
+            event.xclient.window = subject;
+            event.xclient.message_type = XInternAtom(display, request, False);
+            event.xclient.format = 32;
+            event.xclient.data.l[0] = value;
+            event.xclient.data.l[1] = (long)now;
+            XSendEvent(display, root, False, SubstructureNotifyMask | SubstructureRedirectMask, &event);
+        };
+        // What a taskbar sends (EWMH). glfwFocusWindow() below asks in the
+        // application's name, and a window manager may only mark the taskbar
+        // entry for that while the user works in another window, which is
+        // where a second launch comes from. First the workspace: several
+        // window managers will not activate a window that is on another one.
+        // 0xFFFFFFFF means it is on all of them.
+        unsigned long workspace = 0, current = 0;
+        if (cardinal(handle, "_NET_WM_DESKTOP", workspace) && workspace != 0xFFFFFFFFul
+                && cardinal(root, "_NET_CURRENT_DESKTOP", current) && workspace != current)
+            ask("_NET_CURRENT_DESKTOP", root, (long)workspace);
+        ask("_NET_ACTIVE_WINDOW", handle, 2); // 2: the request is the user's own.
+        // Out of the taskbar, for a window manager that did not do that above.
+        // Not glfwRestoreWindow(): that ends the maximised state of a window
+        // that is shown, and GLFW 3.4 does not return from it while the window
+        // manager keeps the window unmapped, as several do on another workspace.
+        XMapWindow(display, handle);
+    }
+    glfwFocusWindow(window); // For a window manager without EWMH, and for Wayland.
+}
+#endif
+
 static void glfw_error_callback(int error, const char* description) {
     fprintf(stderr, "GLFW Error %d: %s\n", error, description);
 }
@@ -127,6 +309,13 @@ static void glfw_error_callback(int error, const char* description) {
 int main(int argc, char** argv) {
     (void)argc; (void)argv;
 
+#ifdef __linux__
+    // Before anything is created: a second launch must not flash a window.
+    if (instance_hand_over()) {
+        puts("FCAE VPN is already running; showing its window.");
+        return 0;
+    }
+#endif
     glfwSetErrorCallback(glfw_error_callback);
     if (!glfwInit()) return 1;
 
@@ -232,13 +421,11 @@ int main(int argc, char** argv) {
     // A base font at a readable size. Without this the atlas holds only ImGui's
     // embedded 13 px ProggyClean bitmap face, which is what made the UI read as
     // tiny, and a bitmap face cannot be enlarged without turning into mush.
-    // AddFontDefaultVector() is named explicitly: AddFontDefault() chooses
-    // between the bitmap and vector faces from the expected context size, which
-    // is still unset here.
+    // The typeface itself is chosen in ui_font.h.
     {
         ImFontConfig font_cfg;
         font_cfg.SizePixels = kUiBaseFontSize;
-        ImGui::GetIO().Fonts->AddFontDefaultVector(&font_cfg);
+        ui_add_fonts(font_cfg);
     }
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;
@@ -276,6 +463,9 @@ int main(int argc, char** argv) {
         else glfwPollEvents();
 
         if (glfwWindowShouldClose(window)) break;
+#ifdef __linux__
+        if (g_instance_show.exchange(false)) present_window(window);
+#endif
 
         const double t = glfwGetTime();
         // An early wake indicates input or a window event.
@@ -325,6 +515,9 @@ int main(int argc, char** argv) {
         glfwSwapBuffers(window);
     }
 
+#ifdef __linux__
+    instance_stop();
+#endif
     ui_set_window_handle(nullptr);
     ui_shutdown();
     release_cached_visuals();

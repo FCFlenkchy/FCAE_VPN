@@ -161,6 +161,8 @@ Outputs:
 - **Firefox IP Protection** — Implemented in Rust. See the [Firefox IP Protection source code](https://searchfox.org/firefox-main/source/toolkit/components/ipprotection/) (used [Arman VPN](https://github.com/armanlife/arman-vpn-client) and [FoxyVPN](https://github.com/Vauth/FoxyVPN) as references).
 - **[Aether](https://github.com/CluvexStudio/aether)** — The core censorship circumvention engine by CluvexStudio. Provides MASQUE, WireGuard, WARP-in-WARP and WARP-in-MASQUE protocols.
 - **[Dear ImGui](https://github.com/ocornut/imgui)** — Immediate-mode GUI library Used for the shared desktop and Android interface.
+- **[Roboto](https://fonts.google.com/specimen/Roboto)** — The interface typeface, by Christian Robertson. Apache License 2.0; built in from the copy that ships with Dear ImGui.
+- **[Vazirmatn](https://github.com/rastikerdar/vazirmatn)** — The Persian and Arabic typeface of the interface, by Saber Rastikerdar. SIL Open Font License 1.1; built in from `src_cpp/fonts/vazirmatn`.
 - **[hev-socks5-tunnel](https://github.com/heiher/hev-socks5-tunnel)** — C SOCKS5 tunnel engine, runs in-process.
 - **[Psiphon](https://github.com/Psiphon-Labs/psiphon-tunnel-core)** — Psiphon tunnel core library.
 - **[URnetwork](https://github.com/urnetwork)** — Decentralized VPN backend, integrated in-process using the [SDK](https://github.com/urnetwork/sdk) and [Connect](https://github.com/urnetwork/connect) libraries.

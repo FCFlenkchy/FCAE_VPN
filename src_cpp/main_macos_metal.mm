@@ -45,6 +45,7 @@
 #include "imgui_impl_osx.h"
 
 #include "ui_render.h"
+#include "ui_font.h"
 
 // The designed window size, in AppKit points: larger than the original
 // 1024x700, which was cramped once the settings pages and the log tail were both
@@ -308,13 +309,12 @@ static id g_eventMonitor = nil;
     // A base font at a readable size. Without this the atlas holds only ImGui's
     // embedded 13 px ProggyClean bitmap face, which is what made the UI read as
     // tiny, and a bitmap face cannot be enlarged without turning into mush.
-    // AddFontDefaultVector() is named explicitly: AddFontDefault() chooses
-    // between the bitmap and vector faces from the expected context size, which
-    // is still unset here. Points, so a Retina display draws it at 2x pixels.
+    // The typeface itself is chosen in ui_font.h. Points, so a Retina display
+    // draws it at 2x pixels.
     {
         ImFontConfig font_cfg;
         font_cfg.SizePixels = kUiBaseFontSize;
-        ImGui::GetIO().Fonts->AddFontDefaultVector(&font_cfg);
+        ui_add_fonts(font_cfg);
     }
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;

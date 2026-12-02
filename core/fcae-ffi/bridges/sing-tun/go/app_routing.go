@@ -39,6 +39,11 @@ func mtunNewAppRouter(ctx context.Context, config []byte) (mtunAppRouter, error)
 	// this its log goes nowhere, and a split that misbehaves shows nothing in
 	// the TUN engine log.
 	core.LogFactory().AttachPlatformWriter(mtunRouterLog{})
+	// A UDP flow ends once its port belongs to another application
+	// (bridges/singbox/go/udp_owner.go).
+	if opts.Route != nil && opts.Route.FindProcess {
+		sbFollowOwners(ctx, core.Router(), core.LogFactory().NewLogger("fcae-owner"))
+	}
 	if err = core.Start(); err != nil {
 		_ = core.Close()
 		return nil, err

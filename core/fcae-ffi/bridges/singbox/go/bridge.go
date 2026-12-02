@@ -276,6 +276,11 @@ func sbStartRole(config *C.char, handle *C.uint64_t, tunAttachable, tunLogger bo
 	// of its own only for the clash/API/platform-writer cases.
 	traffic := trafficcontrol.NewManager()
 	created.Router().AppendTracker(traffic)
+	// Where applications are split, a UDP flow ends once its port belongs to
+	// another application (udp_owner.go).
+	if options.Route != nil && options.Route.FindProcess {
+		sbFollowOwners(ctx, created.Router(), created.LogFactory().NewLogger("fcae-owner"))
+	}
 	if err = created.Start(); err != nil {
 		cancel()
 		_ = created.Close()
@@ -576,6 +581,9 @@ func sb_tun_start(text *C.char, handle *C.uint64_t) (result *C.char) {
 	}
 	if base.traffic != nil {
 		router.AppendTracker(base.traffic)
+	}
+	if options.Route.FindProcess {
+		sbFollowOwners(ctx, router, logger)
 	}
 	for _, o := range options.Outbounds {
 		if err = outbound.Create(ctx, router, logger, o.Tag, o.Type, o.Options); err != nil {

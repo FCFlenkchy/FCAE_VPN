@@ -112,7 +112,7 @@ public:
         ui_.manual_executable_selection(true);
         ui_.draft_only(true);
 #endif
-        ui_.platform_controls([this] {if(!flow_message_.empty())ImGui::TextWrapped("%s",flow_message_.c_str());});
+        ui_.platform_controls([this] {if(!flow_message_.empty())UiText::TextWrapped("%s",flow_message_.c_str());});
     }
     void routing() {
         poll();

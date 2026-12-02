@@ -24,6 +24,7 @@
 #include "imgui_impl_dx11.h"
 
 #include "ui_render.h"
+#include "ui_font.h"
 
 extern "C" void fcae_ui_diagnostic(uint32_t event, uint32_t value);
 
@@ -252,6 +253,13 @@ static HANDLE g_instance_mutex = nullptr;
 static bool g_instance_mutex_owned = false;
 static UINT g_taskbar_created = 0;
 static bool g_tray_installed = false;
+// A later launch sends this to the window of the copy already running, which
+// shows itself (wParam nonzero) and answers kShowRequestTaken. The running
+// copy has to do the showing: once it is elevated (TUN), Windows refuses
+// ShowWindow on its window to an ordinary second copy.
+static constexpr wchar_t kShowRequestName[] = L"FCAE.VPN.UI.Show.v1";
+static constexpr LRESULT kShowRequestTaken = 0x46434145; // "FCAE"
+static UINT g_show_request = 0;
 
 static bool install_tray(HWND window) {
     NOTIFYICONDATAW data = {};
@@ -284,6 +292,27 @@ static void show_main_window(HWND window) {
     ShowWindow(window, IsIconic(window) ? SW_RESTORE : SW_SHOW);
     SetForegroundWindow(window);
     ui_request_redraw();
+}
+
+// Ask the copy that owns this window to show it.
+static void show_running_copy(HWND window) {
+    const auto ask = [window](WPARAM show) {
+        DWORD_PTR answer = 0;
+        return g_show_request
+            && SendMessageTimeoutW(window, g_show_request, show, 0, SMTO_ABORTIFHUNG, 2000, &answer)
+            && answer == static_cast<DWORD_PTR>(kShowRequestTaken);
+    };
+    if (ask(FALSE)) {
+        // This launch is the user's doing, so it may take the foreground. Hand
+        // that right to the copy that is going to use it.
+        DWORD process = 0;
+        GetWindowThreadProcessId(window, &process);
+        if (process) AllowSetForegroundWindow(process);
+        if (ask(TRUE)) return;
+    }
+    // A running copy from before the request existed: show it from here, as
+    // before. Windows allows that while the running copy is not elevated.
+    show_main_window(window);
 }
 
 static void show_tray_menu(HWND window) {
@@ -345,6 +374,10 @@ static void show_tray_menu(HWND window) {
 }
 
 static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (g_show_request && msg == g_show_request) {
+        if (wParam) show_main_window(hWnd); // 0 only asks whether this copy knows the request.
+        return kShowRequestTaken;
+    }
     if (g_taskbar_created && msg == g_taskbar_created) {
         g_tray_installed = false;
         if (g_instance_mutex_owned && !install_tray(hWnd) && !IsWindowVisible(hWnd))
@@ -614,9 +647,13 @@ static bool read_elevated_window(ElevatedWindow& handoff) {
 }
 
 static bool claim_single_instance(bool handoff_child) {
+    g_show_request = RegisterWindowMessageW(kShowRequestName);
     SetLastError(ERROR_SUCCESS);
     HANDLE mutex = CreateMutexW(nullptr, handoff_child ? FALSE : TRUE, kInstanceMutexName);
-    if (!mutex) {
+    // Access denied is a running copy too: one that was started elevated made
+    // the mutex, and an ordinary process may not open that with full rights.
+    const bool elevated_copy = !mutex && !handoff_child && GetLastError() == ERROR_ACCESS_DENIED;
+    if (!mutex && !elevated_copy) {
         const DWORD error = GetLastError();
         wchar_t message[192];
         std::swprintf(message, 192,
@@ -633,15 +670,15 @@ static bool claim_single_instance(bool handoff_child) {
         g_instance_mutex_owned = false;
         return true;
     }
-    if (creation_error == ERROR_ALREADY_EXISTS) {
-        CloseHandle(mutex);
+    if (elevated_copy || creation_error == ERROR_ALREADY_EXISTS) {
+        if (mutex) CloseHandle(mutex);
         HWND existing = nullptr;
         for (int attempt = 0; attempt < 40 && !existing; ++attempt) {
             existing = FindWindowW(L"FCAE_VPN_CLASS", nullptr);
             if (!existing) Sleep(50);
         }
         if (existing) {
-            show_main_window(existing);
+            show_running_copy(existing);
         } else {
             MessageBoxW(nullptr,
                 L"FCAE is already starting. Wait for its window, then use the tray icon.",
@@ -728,6 +765,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
     }
 
     g_taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
+    // Windows drops a message that an ordinary process sends to an elevated
+    // one, unless the window lets that message in.
+    if (g_show_request) ChangeWindowMessageFilterEx(hWnd, g_show_request, MSGFLT_ALLOW, nullptr);
     if (!handoff.handoff_child || g_instance_mutex_owned) install_tray(hWnd);
 
     // A worker thread's redraw request must be able to wake this window's
@@ -764,11 +804,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
     {
         ImFontConfig font_cfg;
         font_cfg.SizePixels = kUiBaseFontSize;
-        // Named explicitly rather than through AddFontDefault(): that one picks
-        // between the bitmap and vector faces from the expected context size,
-        // which is still unset at this point, so it could hand back the 13 px
-        // bitmap face and ignore SizePixels.
-        ImGui::GetIO().Fonts->AddFontDefaultVector(&font_cfg);
+        // The typeface itself is chosen in ui_font.h.
+        ui_add_fonts(font_cfg);
     }
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;

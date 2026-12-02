@@ -999,7 +999,58 @@ pub fn defer_xray_tcp_accept(module: &Path) -> Result<(), GoError> {
     let addition = crate::repo_root().join("core/fcae-ffi/bridges/xray/stack/tcp_accept.go");
     crate::rerun_if_changed(&addition);
     install_xray_deferred_accept(module, &addition)?;
-    find_owners_while_connecting(&module.join("common/net/find_process_windows.go"), "Xray")
+    find_owners_while_connecting(&module.join("common/net/find_process_windows.go"), "Xray")?;
+    follow_xray_udp_owners(module)
+}
+/// Xray's TUN keeps one UDP flow per local port and routes it once, and the
+/// flow outlives the socket by minutes. A port that another application gets
+/// in that time joined the old flow and left the way the last owner had been
+/// routed. The copy looks the owner up again after a pause and starts a new
+/// flow for a new owner; `bridges/xray/stack/udp_owner.go` explains the rest.
+fn follow_xray_udp_owners(module: &Path) -> Result<(), GoError> {
+    let fail = |error: std::io::Error| GoError::Build(error.to_string());
+    let addition = crate::repo_root().join("core/fcae-ffi/bridges/xray/stack/udp_owner.go");
+    crate::rerun_if_changed(&addition);
+    let handler_path = module.join("proxy/tun/udp_fullcone.go");
+    let mut handler = std::fs::read_to_string(&handler_path).map_err(fail)?;
+    let edits = [
+        // The handler learns once, when the device starts, whether owners matter.
+        (
+            "\tclosed bool\n\n\thandleConnection func(conn net.Conn, dest net.Destination)\n",
+            "\tclosed bool\n\t// fcaeOwners is set where applications are split\n\tfcaeOwners bool\n\n\thandleConnection func(conn net.Conn, dest net.Destination)\n",
+        ),
+        (
+            "\t\thandleConnection: handleConnection,\n\t\twritePacket:      writePacket,\n\t}\n",
+            "\t\thandleConnection: handleConnection,\n\t\twritePacket:      writePacket,\n\t\tfcaeOwners:       fcaeOwnersMatter(),\n\t}\n",
+        ),
+        (
+            "\tqueue *packetQueue\n\tsrc   net.Destination\n\tdst   net.Destination\n}\n",
+            "\tqueue *packetQueue\n\tsrc   net.Destination\n\tdst   net.Destination\n\n\tfcaeOwner fcaeOwner\n}\n",
+        ),
+        // A packet for a flow whose port has another owner now ends that flow
+        // and goes on to begin a new one. The lookup runs outside the lock,
+        // and a flow that ended meanwhile is begun anew as well.
+        (
+            "\tconn, found := u.udpConns[src]\n\tif found {\n\t\tif !conn.queue.push(data) {\n",
+            "\tconn, found := u.udpConns[src]\n\tif found && u.fcaeOwners {\n\t\tu.RUnlock()\n\t\tif conn.fcaeChangedHands() {\n\t\t\tu.connectionFinished(conn)\n\t\t}\n\t\tu.RLock()\n\t\tfound = u.udpConns[src] == conn\n\t}\n\tif found {\n\t\tif !conn.queue.push(data) {\n",
+        ),
+        // The owner of a new flow is recorded as it begins.
+        (
+            "\t\tconn = &udpConn{handler: u, queue: newPacketQueue(udpQueueLimit), src: src, dst: dst}\n\t\tu.udpConns[src] = conn\n",
+            "\t\tconn = &udpConn{handler: u, queue: newPacketQueue(udpQueueLimit), src: src, dst: dst}\n\t\tconn.fcaeBegin()\n\t\tu.udpConns[src] = conn\n",
+        ),
+    ];
+    for (pinned, followed) in edits {
+        if handler.matches(pinned).count() != 1 {
+            return Err(GoError::Build(
+                "Xray TUN UDP handler changed; review the owner check".into(),
+            ));
+        }
+        handler = handler.replace(pinned, followed);
+    }
+    let source = std::fs::read(&addition).map_err(fail)?;
+    std::fs::write(handler_path, handler).map_err(fail)?;
+    std::fs::write(module.join("proxy/tun/fcae_udp_owner.go"), source).map_err(fail)
 }
 fn install_xray_deferred_accept(module: &Path, addition: &Path) -> Result<(), GoError> {
     let fail = |error: std::io::Error| GoError::Build(error.to_string());
@@ -1064,6 +1115,82 @@ fn install_xray_deferred_accept(module: &Path, addition: &Path) -> Result<(), Go
     std::fs::write(stack_path, stack).map_err(fail)?;
     std::fs::write(tcp_path, tcp).map_err(fail)?;
     std::fs::write(module.join("proxy/tun/fcae_tcp_accept.go"), source).map_err(fail)
+}
+/// sing-box asks the kernel for the socket of a flow over netlink, and a kernel
+/// built without `udp_diag` answers a UDP query with nothing: no UDP flow had
+/// an owner there, this app's own included, and its UDP went back into the
+/// tunnel it carries. The Linux copy reads `/proc/net` when netlink has found
+/// nobody; `bridges/singbox/process/udp_proc_linux.go` is the reader.
+pub fn find_singbox_udp_owners_in_proc(module: &Path) -> Result<(), GoError> {
+    let fail = |error: std::io::Error| GoError::Build(error.to_string());
+    let addition = crate::repo_root().join("core/fcae-ffi/bridges/singbox/process/udp_proc_linux.go");
+    crate::rerun_if_changed(&addition);
+    let searcher_path = module.join("common/process/searcher_linux.go");
+    let searcher = std::fs::read_to_string(&searcher_path).map_err(fail)?;
+    let netlink = "\tinode, uid, err := s.resolveSocketByNetlink(network, source, destination)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n";
+    if searcher.matches(netlink).count() != 1 {
+        return Err(GoError::Build(
+            "sing-box Linux process lookup changed; review the /proc/net fallback".into(),
+        ));
+    }
+    let searcher = searcher.replace(
+        netlink,
+        "\tinode, uid, err := s.resolveSocketByNetlink(network, source, destination)\n\tif err != nil {\n\t\t// a kernel without udp_diag lists no UDP socket over netlink\n\t\tif procInode, procUID, procErr := fcaeSocketFromProc(network, source); procErr == nil {\n\t\t\tinode, uid, err = procInode, procUID, nil\n\t\t}\n\t}\n\tif err != nil {\n\t\treturn nil, err\n\t}\n",
+    );
+    let source = std::fs::read(&addition).map_err(fail)?;
+    std::fs::write(searcher_path, searcher).map_err(fail)?;
+    std::fs::write(module.join("common/process/fcae_udp_proc_linux.go"), source).map_err(fail)
+}
+/// Mihomo keeps one UDP flow per local port and routes it once, and the flow
+/// outlives the socket by a minute. A port that another application gets in
+/// that time joined the old flow and left the way the last owner had been
+/// routed. The copy looks the owner up again after a pause and gives a new
+/// owner a flow of its own; `bridges/mihomo/tunnel/udp_owner.go` explains the
+/// rest.
+///
+/// On Linux the copy also reads `/proc/net` when netlink lists no socket, as
+/// the pinned lookup does on Android only: a kernel built without `udp_diag`
+/// answers a UDP query with nothing, so no UDP flow had an owner there, this
+/// app's own included, and its UDP went back into the tunnel it carries.
+pub fn follow_mihomo_udp_owners(module: &Path) -> Result<(), GoError> {
+    let fail = |error: std::io::Error| GoError::Build(error.to_string());
+    let addition = crate::repo_root().join("core/fcae-ffi/bridges/mihomo/tunnel/udp_owner.go");
+    crate::rerun_if_changed(&addition);
+    let changed = |what: &str| GoError::Build(format!("Mihomo {what} changed; review the UDP owner check"));
+    let tunnel_path = module.join("tunnel/tunnel.go");
+    let mut tunnel = std::fs::read_to_string(&tunnel_path).map_err(fail)?;
+    let edits = [
+        // The flow a packet joins is the one of its port's present owner.
+        (
+            "\tkey := packet.Key()\n",
+            "\tkey := fcaeFlowKey(packet.Key(), metadata)\n",
+        ),
+        // Who a flow was routed for is kept with it.
+        (
+            "\t\t\tproxy, rule, err := resolveMetadata(metadata)\n",
+            "\t\t\tproxy, rule, err := resolveMetadata(metadata)\n\t\t\tfcaeFlowOwner(key, metadata)\n",
+        ),
+    ];
+    for (pinned, followed) in edits {
+        if tunnel.matches(pinned).count() != 1 {
+            return Err(changed("UDP handler"));
+        }
+        tunnel = tunnel.replace(pinned, followed);
+    }
+    let lookup_path = module.join("component/process/process_linux.go");
+    let lookup = std::fs::read_to_string(&lookup_path).map_err(fail)?;
+    let netlink = "\tuid, inode, err := resolveSocketByNetlink(network, ip, srcPort)\n";
+    if lookup.matches(netlink).count() != 1 || !lookup.contains("func resolveSocketByProcFS(network string, ip netip.Addr, srcPort int)") {
+        return Err(changed("Linux process lookup"));
+    }
+    let lookup = lookup.replace(
+        netlink,
+        "\tuid, inode, err := resolveSocketByNetlink(network, ip, srcPort)\n\tif err != nil && runtime.GOOS != \"android\" {\n\t\t// a kernel without udp_diag lists no UDP socket over netlink\n\t\tuid, inode, err = resolveSocketByProcFS(network, ip, srcPort)\n\t}\n",
+    );
+    let source = std::fs::read(&addition).map_err(fail)?;
+    std::fs::write(tunnel_path, tunnel).map_err(fail)?;
+    std::fs::write(lookup_path, lookup).map_err(fail)?;
+    std::fs::write(module.join("tunnel/fcae_udp_owner.go"), source).map_err(fail)
 }
 /// Mihomo and Xray find the owner of a TCP flow on Windows with the lookup
 /// both took from Clash, which only reads established connections. With the
@@ -1309,6 +1436,142 @@ mod tests {
         assert_eq!(std::fs::read_to_string(module.join("proxy/tun/stack.go")).unwrap(), PINNED_XRAY_STACK);
         assert_eq!(std::fs::read_to_string(module.join("proxy/tun/tcp_lightweight.go")).unwrap(), other);
         assert!(!module.join("proxy/tun/fcae_tcp_accept.go").exists());
+        std::fs::remove_dir_all(module).unwrap();
+    }
+
+    const PINNED_XRAY_UDP: &str = "type udpConnectionHandler struct {\n\
+        \tclosed bool\n\n\thandleConnection func(conn net.Conn, dest net.Destination)\n}\n\
+        func newUdpConnectionHandler() {\n\
+        \t\thandleConnection: handleConnection,\n\t\twritePacket:      writePacket,\n\t}\n}\n\
+        func (u *udpConnectionHandler) HandlePacket() {\n\
+        \tconn, found := u.udpConns[src]\n\tif found {\n\t\tif !conn.queue.push(data) {\n\t\t}\n\t}\n\
+        \t\tconn = &udpConn{handler: u, queue: newPacketQueue(udpQueueLimit), src: src, dst: dst}\n\t\tu.udpConns[src] = conn\n}\n\
+        type udpConn struct {\n\tqueue *packetQueue\n\tsrc   net.Destination\n\tdst   net.Destination\n}\n";
+
+    fn staged_xray_udp(name: &str, handler: &str) -> PathBuf {
+        let module = std::env::temp_dir().join(format!("fcae-xray-udp-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&module);
+        std::fs::create_dir_all(module.join("proxy/tun")).unwrap();
+        std::fs::write(module.join("proxy/tun/udp_fullcone.go"), handler).unwrap();
+        module
+    }
+
+    #[test]
+    fn an_xray_copy_gives_a_udp_port_with_a_new_owner_a_new_flow() {
+        let module = staged_xray_udp("pinned", PINNED_XRAY_UDP);
+        follow_xray_udp_owners(&module).unwrap();
+        let handler = std::fs::read_to_string(module.join("proxy/tun/udp_fullcone.go")).unwrap();
+        // A flow that is found is checked before it gets the packet, outside the lock.
+        assert!(handler.contains("\tif found && u.fcaeOwners {\n\t\tu.RUnlock()\n\t\tif conn.fcaeChangedHands() {\n\t\t\tu.connectionFinished(conn)\n\t\t}\n\t\tu.RLock()\n\t\tfound = u.udpConns[src] == conn\n\t}\n\tif found {\n"));
+        // A new flow records its owner before it can be found.
+        assert!(handler.contains("\t\tconn.fcaeBegin()\n\t\tu.udpConns[src] = conn\n"));
+        assert!(handler.contains("\t\tfcaeOwners:       fcaeOwnersMatter(),\n"));
+        // Every name the copy now uses is defined by the file that comes with it.
+        let added = std::fs::read_to_string(module.join("proxy/tun/fcae_udp_owner.go")).unwrap();
+        for name in ["func fcaeOwnersMatter() bool {", "type fcaeOwner struct {", "func (c *udpConn) fcaeBegin() {", "func (c *udpConn) fcaeChangedHands() bool {"] {
+            assert!(added.contains(name), "{name}");
+        }
+        assert!(handler.contains("\tfcaeOwners bool\n") && handler.contains("\tfcaeOwner fcaeOwner\n"));
+        std::fs::remove_dir_all(module).unwrap();
+    }
+
+    #[test]
+    fn an_unknown_xray_udp_handler_stops_the_build() {
+        let other = PINNED_XRAY_UDP.replace("u.udpConns[src] = conn\n", "u.udpConns.Store(src, conn)\n");
+        let module = staged_xray_udp("other", &other);
+        let error = follow_xray_udp_owners(&module).err().expect("an unreviewed handler must not be changed");
+        assert!(error.to_string().contains("Xray TUN UDP handler changed"));
+        assert_eq!(std::fs::read_to_string(module.join("proxy/tun/udp_fullcone.go")).unwrap(), other);
+        assert!(!module.join("proxy/tun/fcae_udp_owner.go").exists());
+        std::fs::remove_dir_all(module).unwrap();
+    }
+
+    const PINNED_MIHOMO_TUNNEL: &str = "func handleUDPConn(packet C.PacketAdapter) {\n\tkey := packet.Key()\n\
+        \t\t\tproxy, rule, err := resolveMetadata(metadata)\n}\n\
+        func handleTCPConn() {\n\tproxy, rule, err := resolveMetadata(metadata)\n}\n";
+    const PINNED_MIHOMO_LOOKUP: &str = "func findProcessName(network string, ip netip.Addr, srcPort int) (uint32, string, error) {\n\
+        \tuid, inode, err := resolveSocketByNetlink(network, ip, srcPort)\n\tif runtime.GOOS == \"android\" {\n\t}\n}\n\
+        func resolveSocketByProcFS(network string, ip netip.Addr, srcPort int) (uint32, uint32, error) {\n}\n";
+
+    fn staged_mihomo(name: &str, tunnel: &str, lookup: &str) -> PathBuf {
+        let module = std::env::temp_dir().join(format!("fcae-mihomo-udp-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&module);
+        std::fs::create_dir_all(module.join("tunnel")).unwrap();
+        std::fs::create_dir_all(module.join("component/process")).unwrap();
+        std::fs::write(module.join("tunnel/tunnel.go"), tunnel).unwrap();
+        std::fs::write(module.join("component/process/process_linux.go"), lookup).unwrap();
+        module
+    }
+
+    #[test]
+    fn a_mihomo_copy_gives_a_udp_port_with_a_new_owner_a_new_flow() {
+        let module = staged_mihomo("pinned", PINNED_MIHOMO_TUNNEL, PINNED_MIHOMO_LOOKUP);
+        follow_mihomo_udp_owners(&module).unwrap();
+        let tunnel = std::fs::read_to_string(module.join("tunnel/tunnel.go")).unwrap();
+        assert!(tunnel.contains("\tkey := fcaeFlowKey(packet.Key(), metadata)\n"));
+        // The UDP flow records who it was routed for; a TCP connection is left as it is.
+        assert!(tunnel.contains("\t\t\tproxy, rule, err := resolveMetadata(metadata)\n\t\t\tfcaeFlowOwner(key, metadata)\n"));
+        assert_eq!(tunnel.matches("fcaeFlowOwner").count(), 1);
+        // Netlink is asked first, and /proc only when it found nobody.
+        let lookup = std::fs::read_to_string(module.join("component/process/process_linux.go")).unwrap();
+        assert!(lookup.contains("srcPort)\n\tif err != nil && runtime.GOOS != \"android\" {\n") && lookup.contains("\t\tuid, inode, err = resolveSocketByProcFS(network, ip, srcPort)\n\t}\n\tif runtime.GOOS == \"android\" {\n"));
+        let added = std::fs::read_to_string(module.join("tunnel/fcae_udp_owner.go")).unwrap();
+        for name in ["func fcaeFlowKey(port string, metadata *C.Metadata) string {", "func fcaeFlowOwner(key string, metadata *C.Metadata) {"] {
+            assert!(added.contains(name), "{name}");
+        }
+        std::fs::remove_dir_all(module).unwrap();
+    }
+
+    #[test]
+    fn an_unknown_mihomo_udp_handler_stops_the_build() {
+        for (tunnel, lookup) in [
+            (PINNED_MIHOMO_TUNNEL.replace("packet.Key()", "packet.LocalAddr().String()"), PINNED_MIHOMO_LOOKUP.to_owned()),
+            (PINNED_MIHOMO_TUNNEL.to_owned(), PINNED_MIHOMO_LOOKUP.replace("resolveSocketByProcFS", "resolveSocketByProc")),
+        ] {
+            let module = staged_mihomo("other", &tunnel, &lookup);
+            let error = follow_mihomo_udp_owners(&module).err().expect("an unreviewed source must not be changed");
+            assert!(error.to_string().contains("review the UDP owner check"));
+            // Nothing is half applied.
+            assert_eq!(std::fs::read_to_string(module.join("tunnel/tunnel.go")).unwrap(), tunnel);
+            assert_eq!(std::fs::read_to_string(module.join("component/process/process_linux.go")).unwrap(), lookup);
+            assert!(!module.join("tunnel/fcae_udp_owner.go").exists());
+            std::fs::remove_dir_all(module).unwrap();
+        }
+    }
+
+    const PINNED_SINGBOX_SEARCHER: &str = "func (s *linuxSearcher) FindProcessInfo() (*adapter.ConnectionOwner, error) {\n\
+        \tinode, uid, err := s.resolveSocketByNetlink(network, source, destination)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n\
+        \tprocessInfo := &adapter.ConnectionOwner{}\n}\n";
+
+    fn staged_singbox(name: &str, searcher: &str) -> PathBuf {
+        let module = std::env::temp_dir().join(format!("fcae-singbox-udp-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&module);
+        std::fs::create_dir_all(module.join("common/process")).unwrap();
+        std::fs::write(module.join("common/process/searcher_linux.go"), searcher).unwrap();
+        module
+    }
+
+    #[test]
+    fn a_singbox_copy_reads_proc_when_netlink_finds_no_udp_socket() {
+        let module = staged_singbox("pinned", PINNED_SINGBOX_SEARCHER);
+        find_singbox_udp_owners_in_proc(&module).unwrap();
+        let searcher = std::fs::read_to_string(module.join("common/process/searcher_linux.go")).unwrap();
+        // Netlink is asked first; /proc only when it failed, and its answer replaces the failure.
+        assert!(searcher.contains("destination)\n\tif err != nil {\n\t\t// a kernel without udp_diag lists no UDP socket over netlink\n\t\tif procInode, procUID, procErr := fcaeSocketFromProc(network, source); procErr == nil {\n\t\t\tinode, uid, err = procInode, procUID, nil\n\t\t}\n\t}\n\tif err != nil {\n\t\treturn nil, err\n\t}\n\tprocessInfo := "));
+        let added = std::fs::read_to_string(module.join("common/process/fcae_udp_proc_linux.go")).unwrap();
+        assert!(added.starts_with("//go:build linux\n"));
+        assert!(added.contains("func fcaeSocketFromProc(network string, source netip.AddrPort) (inode, uid uint32, err error) {"));
+        std::fs::remove_dir_all(module).unwrap();
+    }
+
+    #[test]
+    fn an_unknown_singbox_lookup_stops_the_build() {
+        let other = PINNED_SINGBOX_SEARCHER.replace("resolveSocketByNetlink", "resolveSocket");
+        let module = staged_singbox("other", &other);
+        let error = find_singbox_udp_owners_in_proc(&module).err().expect("an unreviewed lookup must not be changed");
+        assert!(error.to_string().contains("sing-box Linux process lookup changed"));
+        assert_eq!(std::fs::read_to_string(module.join("common/process/searcher_linux.go")).unwrap(), other);
+        assert!(!module.join("common/process/fcae_udp_proc_linux.go").exists());
         std::fs::remove_dir_all(module).unwrap();
     }
 

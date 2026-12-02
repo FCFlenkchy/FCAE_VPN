@@ -560,6 +560,14 @@ func xray_tun_start(text *C.char, handle *C.uint64_t) (result *C.char) {
 		return C.CString("missing Xray TUN arguments")
 	}
 	*handle = 0
+	// The device's UDP handler looks the owner of a flow up again only where
+	// applications are split, which a `process` rule says (see
+	// bridges/xray/stack/udp_owner.go). It reads this when the device starts.
+	if strings.Contains(C.GoString(text), `"process"`) {
+		os.Setenv("FCAE_XRAY_APP_FLOWS", "1")
+	} else {
+		os.Unsetenv("FCAE_XRAY_APP_FLOWS")
+	}
 	xrayMu.Lock()
 	var parent uint64
 	for id := range xrayCores {

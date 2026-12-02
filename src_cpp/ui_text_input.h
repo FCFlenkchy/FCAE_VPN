@@ -1,12 +1,140 @@
 #pragma once
 #include "imgui.h"
 #include "imgui_internal.h"
+#include "ui_bidi.h"
 #include <cstdarg>
 #include <algorithm>
+#include <bitset>
 #include <cstring>
 #include <string>
+#include <vector>
 
 namespace UiText {
+// Persian and Arabic. ImGui draws a string left to right, one glyph for each
+// code point; ui_bidi.h turns text of those languages into a string that reads
+// right drawn that way. Whatever is not written in the source goes through
+// here on its way to ImGui: a config's name, an application's, a file's, a
+// log line, what a server or the system has to say.
+namespace Detail {
+/// Whether the UI font can draw a contextual form of an Arabic letter. Which
+/// forms a font has differs from one to the next, so the font is asked, once.
+inline bool has_form(char32_t c) {
+    constexpr char32_t kFirst = 0xFB50, kEnd = 0xFF00;
+    static std::bitset<kEnd - kFirst> forms;
+    static ImFontAtlas* asked = nullptr;
+    static int asked_fonts = 0;
+    if (c < kFirst || c >= kEnd) return false;
+    ImFontAtlas* const atlas = ImGui::GetIO().Fonts;
+    if (asked != atlas || asked_fonts != atlas->Fonts.Size) {
+        asked = atlas;
+        asked_fonts = atlas->Fonts.Size;
+        forms.reset();
+        if (atlas->Fonts.Size > 0)
+            for (char32_t form = kFirst; form < kEnd; ++form)
+                forms[form - kFirst] = atlas->Fonts[0]->IsGlyphInFont((ImWchar)form);
+    }
+    return forms[c - kFirst];
+}
+/// The width of one character of a laid-out paragraph in the current font.
+inline float advance(const UiBidi::Char& c) {
+    if (!c.code) return 0.0f;
+    return ImGui::GetFontBaked()->GetCharAdvance(
+        c.code > IM_UNICODE_CODEPOINT_MAX ? (ImWchar)IM_UNICODE_CODEPOINT_INVALID : (ImWchar)c.code);
+}
+}
+/// `text` as ImGui has to be given it for Persian or Arabic in it to read
+/// right: the letters joined, the line in the order of its glyphs. Text
+/// without any -- nearly all of it -- comes back as the same pointer. The
+/// result is good for the call it is passed to: a few are kept, so that one
+/// call can take several.
+inline const char* rtl(const char* text) {
+    if (!text) return text;
+    const char* const end = text + strlen(text);
+    if (!UiBidi::has_rtl(text, end)) return text;
+    static std::string kept[8];
+    static unsigned next = 0;
+    std::string& out = kept[next++ % 8];
+    out.clear();
+    UiBidi::to_visual(text, end, out, Detail::has_form);
+    return out.c_str();
+}
+inline const char* rtl(const std::string& text) { return rtl(text.c_str()); }
+/// The same for text broken into lines no wider than `width` (into none when
+/// that is not positive). The lines have to be broken before they are put in
+/// the order of their glyphs: a right-to-left paragraph begins at the right
+/// end of its first line, not at the left end of the string.
+inline void lay_out(const char* text, const char* end, float width, std::string& out) {
+    std::vector<UiBidi::Char> chars;
+    std::vector<int> order;
+    for (const char* line = text;;) {
+        const char* eol = static_cast<const char*>(memchr(line, '\n', (size_t)(end - line)));
+        if (!eol) eol = end;
+        const int base = UiBidi::paragraph(line, eol, chars, Detail::has_form);
+        const int count = (int)chars.size();
+        for (int first = 0;;) {
+            // As many characters as fit, back to the last space when that cuts a word.
+            int last = count;
+            if (width > 0.0f) {
+                float used = 0.0f;
+                int after_space = -1;
+                for (int i = first; i < count; ++i) {
+                    const float wide = Detail::advance(chars[i]);
+                    const bool space = chars[i].cls == UiBidi::WS;
+                    if (!space && used + wide > width && i > first) {
+                        last = after_space > first ? after_space : i;
+                        break;
+                    }
+                    used += wide;
+                    if (space) after_space = i + 1;
+                }
+            }
+            int shown = last; // Less the spaces the line was broken at.
+            if (last < count)
+                while (shown > first && chars[shown - 1].cls == UiBidi::WS) --shown;
+            UiBidi::visual_order(chars, first, shown, base, order);
+            UiBidi::append_visual(chars, order, out);
+            if (last >= count) break;
+            out += '\n';
+            first = last;
+        }
+        if (eol == end) break;
+        out += '\n';
+        line = eol + 1;
+    }
+}
+/// ImGui::TextUnformatted for text that may be Persian or Arabic. It wraps at
+/// the current wrap position, as ImGui's does.
+inline void TextUnformatted(const char* text, const char* end = nullptr) {
+    if (!end) end = text + strlen(text);
+    if (!UiBidi::has_rtl(text, end)) {
+        ImGui::TextUnformatted(text, end);
+        return;
+    }
+    ImGuiWindow* const window = ImGui::GetCurrentWindow();
+    if (window->SkipItems) return;
+    const float wrap_pos = window->DC.TextWrapPos;
+    std::string out;
+    lay_out(text, end, wrap_pos >= 0.0f ? ImGui::CalcWrapWidthForPos(window->DC.CursorPos, wrap_pos) : 0.0f, out);
+    ImGui::PushTextWrapPos(-1.0f); // The lines are broken already.
+    ImGui::TextUnformatted(out.c_str(), out.c_str() + out.size());
+    ImGui::PopTextWrapPos();
+}
+/// ImGui::TextWrapped for text that may be Persian or Arabic.
+inline void TextWrapped(const char* format, ...) IM_FMTARGS(1);
+inline void TextWrapped(const char* format, ...) {
+    va_list args;
+    va_start(args, format);
+    const char* text;
+    const char* end;
+    ImFormatStringToTempBufferV(&text, &end, format, args);
+    va_end(args);
+    // As ImGui: a wrap position that is set already is kept.
+    const bool wrap_here = ImGui::GetCurrentWindow()->DC.TextWrapPos < 0.0f;
+    if (wrap_here) ImGui::PushTextWrapPos(0.0f);
+    TextUnformatted(text, end);
+    if (wrap_here) ImGui::PopTextWrapPos();
+}
+
 // Tooltips must be bounded by the actual viewport, not an unwrapped URL or
 // desktop-sized text estimate. Long words/URLs are broken by ImGui itself.
 inline void TooltipV(const char* format, va_list args) {
@@ -18,7 +146,10 @@ inline void TooltipV(const char* format, va_list args) {
     ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(outer_width, FLT_MAX));
     if (ImGui::BeginTooltip()) {
         ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + wrap_width);
-        ImGui::TextV(format, args);
+        const char* text;
+        const char* end;
+        ImFormatStringToTempBufferV(&text, &end, format, args);
+        TextUnformatted(text, end);
         ImGui::PopTextWrapPos();
         ImGui::EndTooltip();
     }
@@ -63,8 +194,11 @@ inline void TextColoredWrapped(const ImVec4& color, const char* format, ...) {
     ImGui::PushTextWrapPos(0.0f);
     va_list args;
     va_start(args, format);
-    ImGui::TextV(format, args);
+    const char* text;
+    const char* end;
+    ImFormatStringToTempBufferV(&text, &end, format, args);
     va_end(args);
+    TextUnformatted(text, end);
     ImGui::PopTextWrapPos();
     ImGui::PopStyleColor();
 }
@@ -259,28 +393,226 @@ inline void finish(ImGuiInputTextFlags flags, const char* text) {
     ImGui::PopID();
 }
 
+// A one-line field with Persian or Arabic in it. ImGui draws the bytes of the
+// buffer from left to right and finds a clicked character in that layout, so
+// for the call it gets transparent colours for the text, the selection and the
+// caret, and those are drawn here, laid out as they read; a click is placed
+// here as well. A field without such text is ImGui's alone, as it always was.
+namespace Detail {
+struct RtlField {
+    bool on = false;
+    bool arrows_swapped = false;
+    ImU32 text = 0, caret = 0, selection = 0;
+};
+// How far the field being edited is scrolled: there is one at a time.
+inline ImGuiID rtl_scroll_id = 0;
+inline float rtl_scroll_x = 0.0f;
+
+inline void swap_arrow_keys() {
+    std::swap(*ImGui::GetKeyData(ImGuiKey_LeftArrow), *ImGui::GetKeyData(ImGuiKey_RightArrow));
+}
+inline RtlField rtl_field_begin(const char* label, const char* buf, ImGuiInputTextFlags flags) {
+    RtlField field;
+    const char* const end = buf + strlen(buf);
+    if ((flags & ImGuiInputTextFlags_Password) || !UiBidi::has_rtl(buf, end)) return field;
+    field.on = true;
+    field.text = ImGui::GetColorU32(ImGuiCol_Text);
+    field.caret = ImGui::GetColorU32(ImGuiCol_InputTextCursor);
+    field.selection = ImGui::GetColorU32(ImGuiCol_TextSelectedBg);
+    ImGui::PushStyleColor(ImGuiCol_Text, (ImU32)0);
+    ImGui::PushStyleColor(ImGuiCol_InputTextCursor, (ImU32)0);
+    ImGui::PushStyleColor(ImGuiCol_TextSelectedBg, (ImU32)0);
+    // In a right-to-left paragraph the Left key moves on through the text and
+    // Right moves back: for ImGui, which knows one direction, they change places.
+    if (GImGui->ActiveId == ImGui::GetID(label) && UiBidi::base_level(buf, end)) {
+        swap_arrow_keys();
+        field.arrows_swapped = true;
+    }
+    return field;
+}
+inline void rtl_field_end(const RtlField& field, const char* label, const char* buf) {
+    if (!field.on) return;
+    if (field.arrows_swapped) swap_arrow_keys();
+    ImGui::PopStyleColor(3);
+    ImGuiContext& g = *GImGui;
+    if (!(g.LastItemData.StatusFlags & ImGuiItemStatusFlags_Visible)) return;
+    const ImGuiStyle& style = g.Style;
+    const ImGuiID id = g.LastItemData.ID;
+    const ImRect frame = g.LastItemData.NavRect;
+    ImDrawList* const draw = ImGui::GetWindowDrawList();
+    // The label beside the field went transparent with the text.
+    if (const char* const label_end = ImGui::FindRenderedTextEnd(label); label_end != label)
+        draw->AddText(ImVec2(frame.Max.x + style.ItemInnerSpacing.x, frame.Min.y + style.FramePadding.y),
+                      field.text, label, label_end);
+
+    // While the field is edited the text is ImGui's copy, not the caller's.
+    ImGuiInputTextState* const state = ImGui::GetInputTextState(id);
+    const bool active = state && g.ActiveId == id && state->TextA.Data;
+    const char* const text = active ? state->TextA.Data : buf;
+    const char* const text_end = text + (active ? (size_t)state->TextLen : strlen(buf));
+    std::vector<UiBidi::Char> chars;
+    std::vector<int> order;
+    const int base = UiBidi::paragraph(text, text_end, chars, has_form);
+    const int count = (int)chars.size();
+    UiBidi::visual_order(chars, 0, count, base, order);
+    // Where each character stands on the line.
+    std::vector<float> left((size_t)count), wide((size_t)count);
+    float total = 0.0f;
+    for (const int at : order) {
+        left[(size_t)at] = total;
+        wide[(size_t)at] = advance(chars[(size_t)at]);
+        total += wide[(size_t)at];
+    }
+    // The caret stands at the far edge of the character it follows: the left
+    // edge when that one runs right to left. A mark and the alef of a ligature
+    // have no width of their own and go with the letter before them.
+    const auto caret_at = [&](int cursor) -> float {
+        if (count == 0) return 0.0f;
+        int before = -1;
+        for (int i = 0; i < count && chars[(size_t)i].end <= cursor; ++i) before = i;
+        while (before > 0 && wide[(size_t)before] <= 0.0f) --before;
+        if (before < 0) return (chars[0].level & 1) ? left[0] + wide[0] : left[0];
+        const size_t at = (size_t)before;
+        return (chars[at].level & 1) ? left[at] : left[at] + wide[at];
+    };
+    // The cursor for a point on the line: before or after the character under
+    // it, by the half of it the point is in.
+    const auto cursor_at = [&](float x) -> int {
+        int under = -1;
+        for (const int at : order) {
+            if (wide[(size_t)at] <= 0.0f) continue;
+            under = at;
+            if (x < left[(size_t)at] + wide[(size_t)at]) break;
+        }
+        if (under < 0) return 0;
+        const bool right_half = x >= left[(size_t)under] + wide[(size_t)under] * 0.5f;
+        if (right_half == ((chars[(size_t)under].level & 1) != 0)) return chars[(size_t)under].begin;
+        int last = under;
+        while (last + 1 < count && wide[(size_t)last + 1] <= 0.0f) ++last;
+        return chars[(size_t)last].end;
+    };
+
+    const float inner = ImMax(1.0f, frame.GetWidth() - style.FramePadding.x * 2.0f);
+    // A right-to-left line that does not fit shows its beginning: the right end.
+    float scroll = base && total > inner ? total - inner : 0.0f;
+    if (active) {
+        if (rtl_scroll_id != id) {
+            rtl_scroll_id = id;
+            rtl_scroll_x = scroll;
+        }
+        // ImGui has placed the click in its own layout of the text. Place it in this one.
+        const ImGuiIO& io = g.IO;
+        const float mouse = io.MousePos.x - frame.Min.x - style.FramePadding.x + rtl_scroll_x;
+        if (!state->SelectedAllMouseLock) {
+            // Where a selection being extended began. Without one ImGui leaves
+            // its two ends wherever they last were, and it begins at the cursor.
+            const int anchor = state->HasSelection() ? state->GetSelectionStart() : state->GetCursorPos();
+            if (io.MouseClicked[0] && g.HoveredId == id) {
+                const int at = cursor_at(mouse);
+                if (io.KeyShift) state->SetSelection(anchor, at);
+                else if (io.MouseClickedCount[0] == 1) state->SetSelection(at, at);
+                else if (io.MouseClickedCount[0] % 2 == 0) {
+                    // The second click takes the word: letters, digits and what joins them.
+                    const auto in_word = [](const UiBidi::Char& c) {
+                        return c.cls == UiBidi::L || c.cls == UiBidi::R || c.cls == UiBidi::AL || c.cls == UiBidi::EN
+                            || c.cls == UiBidi::AN || c.cls == UiBidi::NSM || c.cls == UiBidi::BN;
+                    };
+                    int first = 0;
+                    while (first < count && chars[(size_t)first].end <= at) ++first;
+                    int last = first;
+                    while (first > 0 && in_word(chars[(size_t)first - 1])) --first;
+                    while (last < count && in_word(chars[(size_t)last])) ++last;
+                    if (first < last) state->SetSelection(chars[(size_t)first].begin, chars[(size_t)last - 1].end);
+                }
+            } else if (io.MouseDown[0] && !io.MouseClicked[0] && (io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f)) {
+                state->SetSelection(anchor, cursor_at(mouse));
+            }
+        }
+        // Keep the caret in view, by the same step ImGui scrolls with.
+        const float caret = caret_at(state->GetCursorPos());
+        if (caret < rtl_scroll_x) rtl_scroll_x = caret - inner * 0.25f;
+        else if (caret > rtl_scroll_x + inner) rtl_scroll_x = caret - inner * 0.75f;
+        rtl_scroll_x = IM_TRUNC(ImClamp(rtl_scroll_x, 0.0f, ImMax(0.0f, total - inner)));
+        scroll = rtl_scroll_x;
+    } else if (rtl_scroll_id == id) {
+        rtl_scroll_id = 0;
+    }
+
+    // Drawn where and how ImGui draws them: the selection a little taller than
+    // the line, the caret a little shorter.
+    const ImVec2 origin(frame.Min.x + style.FramePadding.x - scroll, frame.Min.y + style.FramePadding.y);
+    draw->PushClipRect(frame.Min, frame.Max, true);
+    if (active && state->HasSelection()) {
+        const int from = ImMin(state->GetSelectionStart(), state->GetSelectionEnd());
+        const int to = ImMax(state->GetSelectionStart(), state->GetSelectionEnd());
+        // One rectangle for each stretch of selected characters standing side by side.
+        bool open = false;
+        float x0 = 0.0f, x1 = 0.0f;
+        const auto close = [&] {
+            if (open) draw->AddRectFilled(ImVec2(origin.x + x0, origin.y - 1.0f), ImVec2(origin.x + x1, origin.y + g.FontSize + 2.0f), field.selection);
+            open = false;
+        };
+        for (const int at : order) {
+            const UiBidi::Char& c = chars[(size_t)at];
+            if (wide[(size_t)at] <= 0.0f) continue;
+            if (c.begin < from || c.begin >= to) { close(); continue; }
+            if (!open) x0 = left[(size_t)at];
+            open = true;
+            x1 = left[(size_t)at] + wide[(size_t)at];
+        }
+        close();
+    }
+    std::string shown;
+    UiBidi::append_visual(chars, order, shown);
+    draw->AddText(origin, field.text, shown.c_str(), shown.c_str() + shown.size());
+    if (active && (!g.IO.ConfigInputTextCursorBlink || state->CursorAnim <= 0.0f || ImFmod(state->CursorAnim, 1.20f) <= 0.80f)) {
+        const float x = IM_TRUNC(origin.x + caret_at(state->GetCursorPos()));
+        draw->AddRectFilled(ImVec2(x, origin.y + 1.0f), ImVec2(x + ImMax(1.0f, style.InputTextCursorSize), origin.y + g.FontSize - 1.0f), field.caret);
+    }
+    draw->PopClipRect();
+}
+}
+
 inline bool InputText(const char* label, char* buf, size_t size, ImGuiInputTextFlags flags = 0) {
     prepare(label);
+    const Detail::RtlField rtl_field = Detail::rtl_field_begin(label, buf, flags);
     bool changed = ImGui::InputText(label, buf, size, flags);
+    Detail::rtl_field_end(rtl_field, label, buf);
     finish(flags, buf);
     return changed;
 }
 inline bool InputTextWithHint(const char* label, const char* hint, char* buf, size_t size, ImGuiInputTextFlags flags = 0) {
     prepare(label);
+    const Detail::RtlField rtl_field = Detail::rtl_field_begin(label, buf, flags);
     bool changed = ImGui::InputTextWithHint(label, hint, buf, size, flags);
+    Detail::rtl_field_end(rtl_field, label, buf);
     finish(flags, buf);
     return changed;
 }
+/// The fixed-width font, which the frontends add after the UI's own
+/// (ui_font.h); null where only one font was added. A field of several lines
+/// holds a config, bridge lines or routes: text whose columns and indentation
+/// matter.
+inline ImFont* code_font() {
+    const ImVector<ImFont*>& fonts = ImGui::GetIO().Fonts->Fonts;
+    return fonts.Size > 1 ? fonts[1] : nullptr;
+}
 inline bool InputTextMultiline(const char* label, char* buf, size_t size, const ImVec2& dimensions = ImVec2(), ImGuiInputTextFlags flags = 0) {
     prepare(label);
+    ImFont* const code = code_font();
+    if (code) ImGui::PushFont(code, 0.0f);
     bool changed = ImGui::InputTextMultiline(label, buf, size, dimensions, flags);
+    if (code) ImGui::PopFont();
     finish(flags, buf);
     return changed;
 }
 inline bool InputTextMultilineWithHint(const char* label, const char* hint, char* buf, size_t size,
                                        const ImVec2& dimensions, ImGuiInputTextFlags flags = 0) {
     prepare(label);
+    ImFont* const code = code_font();
+    if (code) ImGui::PushFont(code, 0.0f);
     const bool changed = ImGui::InputTextMultiline(label, buf, size, dimensions, flags);
+    if (code) ImGui::PopFont();
     if (!buf[0] && !ImGui::IsItemActive() && ImGui::IsItemVisible()) {
         const auto& children = ImGui::GetCurrentWindow()->DC.ChildWindows;
         ImGuiWindow* child = children.empty() ? nullptr : children.back();

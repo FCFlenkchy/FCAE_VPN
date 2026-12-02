@@ -63,7 +63,7 @@ inline void destination_routing_ui() {
         }
     }
     if(editing>=0){ImGui::SameLine();if(ImGui::Button("Cancel edit")){editing=-1;editing_row.clear();target[0]=ports[0]=error[0]=0;}}
-    if(error[0])ImGui::TextWrapped("%s",error);
+    if(error[0])UiText::TextWrapped("%s",error);
     ImGui::Separator();
     std::string rows=g_app.destination_rows;size_t start=0;int index=0;
     while(start<rows.size()) {
@@ -87,7 +87,7 @@ inline void destination_routing_ui() {
             auto name=row.substr(c+1);if(name.empty())name="All destinations";
             auto selected_ports=row.substr(b+1,c-b-1);if(selected_ports.empty())selected_ports="all ports";
             auto proto=row.substr(a+1,b-a-1);if(proto=="both")proto="TCP + UDP";
-            ImGui::TextWrapped("%s · %s · %s",name.c_str(),selected_ports.c_str(),proto.c_str());
+            ImGui::TextWrapped("%s · %s · %s",UiText::rtl(name),selected_ports.c_str(),proto.c_str());
         } else ImGui::TextUnformatted("Invalid saved rule");
         ImGui::PopID();start=end+1;++index;
     }

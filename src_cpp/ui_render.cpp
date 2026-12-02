@@ -196,6 +196,13 @@ static std::string s_sponsor_last_error;
 static bool s_tun_paused = false;
 static uint64_t s_logs_revision = ~0ULL;
 static std::vector<std::pair<int, std::string>> s_logs_snapshot;
+// Where the user is in the UI. At file scope rather than inside render_ui(),
+// so that ui_release_view() can put it back: on Android the process outlives
+// the Activity, and a reopened UI has to start like a new one, on Home.
+static int s_main_page = 1; // 0 = Settings, 1 = Home, 2 = Logs
+static int s_settings_category = 0;
+static int s_aether_settings_section = 0;
+static bool s_log_follow_tail = true;
 
 static const std::string& data_dir();
 static std::string join_path(const std::string& dir, const char* name);
@@ -344,6 +351,11 @@ struct SponsorText {
     float wrap_w = 0.0f;
     ImVec2 block{};
     ImVec2 pos{};
+    // Persian or Arabic text as its lines are drawn: broken at wrap_w already,
+    // each in the order of its glyphs (UiText::lay_out). Empty for other text.
+    std::string laid_out;
+    const char* begin() const { return laid_out.empty() ? text : laid_out.c_str(); }
+    const char* finish() const { return laid_out.empty() ? end : laid_out.c_str() + laid_out.size(); }
 };
 
 static SponsorText layout_sponsor_text(const char* text, const ImVec2& card, float inset,
@@ -356,7 +368,8 @@ static SponsorText layout_sponsor_text(const char* text, const ImVec2& card, flo
     ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * scale);
     t.size = ImGui::GetFontSize();
     t.wrap_w = std::max(1.0f, card.x - inset * 2.0f);
-    t.block = ImGui::GetFont()->CalcTextSizeA(t.size, FLT_MAX, t.wrap_w, t.text, t.end);
+    if (UiBidi::has_rtl(t.text, t.end)) UiText::lay_out(t.text, t.end, t.wrap_w, t.laid_out);
+    t.block = ImGui::GetFont()->CalcTextSizeA(t.size, FLT_MAX, t.laid_out.empty() ? t.wrap_w : 0.0f, t.begin(), t.finish());
     ImGui::PopFont();
     const float anchor_x = card.x * std::clamp((float)x_percent / 100.0f, 0.0f, 1.0f);
     t.pos.x = std::clamp(anchor_x - t.block.x * 0.5f, inset, std::max(inset, card.x - inset - t.block.x));
@@ -393,17 +406,18 @@ static void draw_sponsor_text(const SponsorText& t, const ImVec2& origin, const 
     const ImU32 col = ImGui::GetColorU32(color);
     const float left = origin.x + t.pos.x;
     float y = origin.y + t.pos.y;
-    for (const char* s = t.text; s < t.end; y += t.size) {
-        const char* line_end = static_cast<const char*>(memchr(s, '\n', (size_t)(t.end - s)));
-        if (!line_end) line_end = t.end;
-        const char* const wrap = font->CalcWordWrapPosition(t.size, s, line_end, t.wrap_w);
+    const char* const text_end = t.finish();
+    for (const char* s = t.begin(); s < text_end; y += t.size) {
+        const char* line_end = static_cast<const char*>(memchr(s, '\n', (size_t)(text_end - s)));
+        if (!line_end) line_end = text_end;
+        const char* const wrap = t.laid_out.empty() ? font->CalcWordWrapPosition(t.size, s, line_end, t.wrap_w) : line_end;
         const char* visible_end = wrap;
         while (visible_end > s && (visible_end[-1] == ' ' || visible_end[-1] == '\t')) --visible_end;
         const float line_w = font->CalcTextSizeA(t.size, FLT_MAX, 0.0f, s, visible_end).x;
         draw->AddText(font, t.size, ImVec2(left + (t.block.x - line_w) * 0.5f, y), col, s, visible_end);
         s = wrap;
         while (s < line_end && (*s == ' ' || *s == '\t')) ++s;
-        if (s == line_end && line_end < t.end) ++s;
+        if (s == line_end && line_end < text_end) ++s;
     }
     ImGui::PopFont();
 }
@@ -3651,7 +3665,7 @@ static bool firefox_requests_working() {
 }
 static void firefox_request_status() {
     if (firefox_requests_working()) ImGui::TextUnformatted("Working…");
-    else if (g_app.firefox_status[0]) ImGui::TextWrapped("%s", g_app.firefox_status);
+    else if (g_app.firefox_status[0]) UiText::TextWrapped("%s", g_app.firefox_status);
 }
 
 static void firefox_start_regions(bool cached) {
@@ -3943,7 +3957,7 @@ static void transport_labels(TransportLabels& labels) {
     }
     for (size_t i = 0; i < g_app.core_configs.size(); ++i) {
         const std::string& name = g_app.core_configs[i].name;
-        labels.names.push_back(name.empty() ? "Saved config " + std::to_string(i + 1) : name);
+        labels.names.push_back(name.empty() ? "Saved config " + std::to_string(i + 1) : std::string(UiText::rtl(name)));
     }
     labels.pointers.clear();
     labels.pointers.reserve(labels.names.size());
@@ -5432,20 +5446,20 @@ static void apply_core_editor() {
 }
 
 /// `text` shortened with an ellipsis when it does not fit `width`, so the core
-/// tag beside it keeps its place on the row.
+/// tag beside it keeps its place on the row. What comes back is for drawing: a
+/// Persian or Arabic name is measured and returned as it is drawn (UiText::rtl),
+/// cut at the end it is read to.
 static std::string fit_core_name(const std::string& text, float width) {
-    if (ImGui::CalcTextSize(text.c_str()).x <= width) return text;
+    if (ImGui::CalcTextSize(UiText::rtl(text)).x <= width) return UiText::rtl(text);
     static const char kEllipsis[] = "...";
-    const float room = width - ImGui::CalcTextSize(kEllipsis).x;
     std::string out = text;
-    while (!out.empty() && ImGui::CalcTextSize(out.c_str()).x > room) {
+    while (!out.empty() && ImGui::CalcTextSize(UiText::rtl(out + kEllipsis)).x > width) {
         size_t cut = out.size() - 1;
         // Never cut a UTF-8 sequence in half: its tail bytes are 10xxxxxx.
         while (cut > 0 && ((unsigned char)out[cut] & 0xC0) == 0x80) --cut;
         out.resize(cut);
     }
-    out += kEllipsis;
-    return out;
+    return UiText::rtl(out + kEllipsis);
 }
 
 /// One core's listener: the same switches and ports Aether and Firefox have.
@@ -6062,7 +6076,7 @@ static void render_protocol_editor() {
             if (group != heading) {
                 heading = group;
                 ImGui::SeparatorText(group < 0 ? "Saved configs"
-                    : g_app.core_groups[(size_t)group].name.c_str());
+                    : UiText::rtl(g_app.core_groups[(size_t)group].name));
             }
         }
         // The position is the row's identity here: two saved configs may well
@@ -6151,7 +6165,7 @@ static void render_firefox_settings() {
     listener_row("Firefox SOCKS5", &g_app.firefox_socks_enabled, &g_app.firefox_socks_port, 1, 65535);
     listener_row("Firefox HTTP", &g_app.firefox_http_enabled, &g_app.firefox_http_port, 1, 65535);
     UiText::InputTextWithHint("Server override", "Optional proxy host[:port]", g_app.firefox_server, sizeof(g_app.firefox_server));
-    static const char* const firefox_transports[] = {"Auto (H3 → H2 → H1)", "HTTP/2", "HTTP/1.1", "HTTP/3"};
+    static const char* const firefox_transports[] = {"Auto (H3 > H2 > H1)", "HTTP/2", "HTTP/1.1", "HTTP/3"};
     ImGui::Combo("Firefox transport", &g_app.firefox_transport, firefox_transports, 4);
     backend_log_combo("Firefox log level", 2, g_app.firefox_log);
     ImGui::EndChild();
@@ -6618,7 +6632,7 @@ void render_ui() {
                 ImGui::Spacing();
                 if (s_update_notes[0]) {
                     ImGui::Text("Notes:");
-                    ImGui::TextWrapped("%s", s_update_notes);
+                    UiText::TextWrapped("%s", s_update_notes);
                 }
                 ImGui::Spacing();
                 if (s_update_dl_url[0]) {
@@ -6674,7 +6688,7 @@ void render_ui() {
                 static const char kPrefix[] = "Update check failed: ";
                 const char* detail = s_update_status;
                 if (strncmp(detail, kPrefix, sizeof(kPrefix) - 1) == 0) detail += sizeof(kPrefix) - 1;
-                ImGui::TextWrapped("%s", detail);
+                UiText::TextWrapped("%s", detail);
                 ImGui::Spacing();
                 ImGui::Text("Raw response:");
                 if (s_update_raw_body[0]) {
@@ -6704,7 +6718,7 @@ void render_ui() {
                     ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_HorizontalScrollbar)) {
                 ImGui::TextColored(ImVec4(0.95f, 0.3f, 0.3f, 1.0f), "Update Check Failed");
                 ImGui::Spacing();
-                ImGui::TextWrapped("%s", s_update_status[0]
+                UiText::TextWrapped("%s", s_update_status[0]
                     ? s_update_status : "The update check could not be completed.");
                 ImGui::Spacing();
                 if (ImGui::Button("Retry")) {
@@ -7661,7 +7675,7 @@ void render_ui() {
                 const char* named = (i == exit_group && final_core && !final_core->name.empty())
                     ? final_core->name.c_str() : group.label.c_str();
                 if (*named)
-                    ImGui::TextWrapped("%s_ %s", group.position.c_str(), named);
+                    ImGui::TextWrapped("%s_ %s", group.position.c_str(), UiText::rtl(named));
                 else
                     ImGui::TextWrapped("%s_", group.position.c_str());
                 for (const LiveListener& line : group.lines) {
@@ -7687,7 +7701,7 @@ void render_ui() {
 
     // Main navigation is a full-width bottom bar: Settings on the left,
     // Home in the center (the initial page), and Logs on the right.
-    static int main_page = 1; // 0 = Settings, 1 = Home, 2 = Logs
+    int& main_page = s_main_page;
     const ImGuiStyle& page_style = ImGui::GetStyle();
     const float nav_height = std::max(42.0f, ImGui::GetFrameHeight() + 8.0f);
     const float nav_y = ImGui::GetWindowContentRegionMax().y - nav_height;
@@ -7837,8 +7851,8 @@ void render_ui() {
         if (main_page == 0) {
             ImGui::BeginChild("##settings_scroll", ImVec2(0, 0), ImGuiChildFlags_None,
                               ImGuiWindowFlags_AlwaysVerticalScrollbar | ImGuiWindowFlags_HorizontalScrollbar);
-            static int settings_category = 0;
-            static int aether_settings_section = 0;
+            int& settings_category = s_settings_category;
+            int& aether_settings_section = s_aether_settings_section;
             static const char* const aether_settings_sections[] = {
                 "Aether", "Routes", "Tor", "Zero Trust", "Obfuscation", "Scanner",
             };
@@ -7884,16 +7898,16 @@ void render_ui() {
                     bg_list_w = std::min(bg_list_w, std::max(160.0f, ImGui::GetIO().DisplaySize.x * 0.9f));
                     int bg_delete = -1;
                     ImGui::SetNextWindowSizeConstraints(ImVec2(bg_list_w, 0.0f), ImVec2(FLT_MAX, FLT_MAX));
-                    ImGui::SetNextItemWidth(std::clamp(ImGui::CalcTextSize(bg_preview.c_str()).x
+                    ImGui::SetNextItemWidth(std::clamp(ImGui::CalcTextSize(UiText::rtl(bg_preview)).x
                         + ImGui::GetFrameHeight() + bg_style.FramePadding.x * 2.0f, 160.0f, 360.0f));
-                    if (ImGui::BeginCombo("Background", bg_preview.c_str())) {
+                    if (ImGui::BeginCombo("Background", UiText::rtl(bg_preview))) {
                         if (ImGui::Selectable("Mountain", !bg_custom && !bg_none)) bg_choose("mountain", {});
                         if (ImGui::Selectable("None", bg_none)) bg_choose("none", {});
                         for (size_t i = 0; i < g_app.background_images.size(); ++i) {
                             const std::string name = g_app.background_images[i];
                             ImGui::PushID((int)i);
                             const float row_w = ImGui::GetContentRegionAvail().x;
-                            if (ImGui::Selectable(name.c_str(), bg_custom && name == g_app.background_image,
+                            if (ImGui::Selectable(UiText::rtl(name), bg_custom && name == g_app.background_image,
                                     ImGuiSelectableFlags_None,
                                     ImVec2(std::max(1.0f, row_w - bg_delete_w - bg_style.ItemSpacing.x), 0.0f)))
                                 bg_choose("image", name);
@@ -8383,7 +8397,7 @@ void render_ui() {
 
         s_log_scroll_pending = false;
         if (main_page == 2) {
-            static bool follow_tail = true;
+            bool& follow_tail = s_log_follow_tail;
             static bool manual_scroll_last_frame = false;
             static uint64_t rendered_revision = 0;
             if (ImGui::Checkbox("Auto-scroll", &g_app.auto_scroll))
@@ -8469,7 +8483,7 @@ void render_ui() {
                     }
                     ImGui::PushStyleColor(ImGuiCol_Text, c);
                     ImGui::PushID(i);
-                    ImGui::TextUnformatted(msg.empty() ? " " : msg.c_str());
+                    ImGui::TextUnformatted(msg.empty() ? " " : UiText::rtl(msg));
                     if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0)) {
                         ImGui::SetClipboardText(msg.c_str());
                         snprintf(g_app.copy_status, sizeof(g_app.copy_status), "Line copied");
@@ -8608,6 +8622,11 @@ void ui_release_view() {
     g_app.firefox_captcha_id = 0;
     decltype(s_logs_snapshot){}.swap(s_logs_snapshot);
     s_logs_revision = ~0ULL;
+    // The next view opens on Home, on the first settings category, with the
+    // log at its newest line: what a new process shows.
+    s_main_page = 1;
+    s_settings_category = s_aether_settings_section = 0;
+    s_log_follow_tail = true;
     ui_request_redraw();
 }
 #endif

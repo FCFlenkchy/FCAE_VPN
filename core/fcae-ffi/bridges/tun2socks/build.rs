@@ -377,6 +377,10 @@ fn assemble(
                 &shim.with_file_name("cronet_ios.c"),
                 &module.join("cronet_ios.c"),
             );
+            copy(
+                &shim.with_file_name("udp_owner.go"),
+                &module.join("singbox_udp_owner.go"),
+            );
         }
     }
 
@@ -456,6 +460,21 @@ fn assemble(
                 }
                 copy_source_tree(&source, &staged);
                 fcae_build::go::defer_xray_tcp_accept(&staged)
+                    .unwrap_or_else(|error| panic!("{error}"));
+                staged
+            } else if directory == "sing-box"
+                && std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux")
+            {
+                // sing-box finds the owner of a flow over netlink, and a kernel
+                // built without udp_diag lists no UDP socket there: the copy
+                // reads /proc/net when netlink has found nobody
+                // (bridges/singbox/process/udp_proc_linux.go).
+                let staged = module.join("sagernet-sing-box");
+                if staged.exists() {
+                    std::fs::remove_dir_all(&staged).expect("clear staged sing-box");
+                }
+                copy_source_tree(&source, &staged);
+                fcae_build::go::find_singbox_udp_owners_in_proc(&staged)
                     .unwrap_or_else(|error| panic!("{error}"));
                 staged
             } else {
@@ -555,21 +574,29 @@ fn assemble(
             1,
             "Mihomo's early-data peek changed; review the deferred TCP accept"
         );
-        let source = if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-            // With the deferred accept Mihomo looks for the owner of a flow
-            // while the application is still connecting, and its Windows lookup
-            // only reads established connections: no rule for a selected
-            // application matched a TCP flow. The copy reads both states.
+        let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+        let source = if matches!(target_os.as_str(), "windows" | "linux" | "macos") {
+            // Where applications are split, a UDP flow must not pass from the
+            // application it was routed for to the next owner of its port
+            // (bridges/mihomo/tunnel/udp_owner.go).
             let staged = module.join("metacubex-mihomo");
             if staged.exists() {
                 std::fs::remove_dir_all(&staged).expect("clear staged Mihomo");
             }
             copy_source_tree(&source, &staged);
-            fcae_build::go::find_owners_while_connecting(
-                &staged.join("component/process/process_windows.go"),
-                "Mihomo",
-            )
-            .unwrap_or_else(|error| panic!("{error}"));
+            fcae_build::go::follow_mihomo_udp_owners(&staged)
+                .unwrap_or_else(|error| panic!("{error}"));
+            if target_os == "windows" {
+                // With the deferred accept Mihomo looks for the owner of a flow
+                // while the application is still connecting, and its Windows lookup
+                // only reads established connections: no rule for a selected
+                // application matched a TCP flow. The copy reads both states.
+                fcae_build::go::find_owners_while_connecting(
+                    &staged.join("component/process/process_windows.go"),
+                    "Mihomo",
+                )
+                .unwrap_or_else(|error| panic!("{error}"));
+            }
             staged
         } else {
             source

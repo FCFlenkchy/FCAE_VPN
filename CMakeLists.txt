@@ -147,6 +147,20 @@ string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," _mountain_bytes "${_mountain_
 file(WRITE "${CMAKE_BINARY_DIR}/mountain_png.h"
   "#pragma once\nstatic const unsigned char kMountainPng[] = {${_mountain_bytes}};\nstatic const unsigned int kMountainPngSize = sizeof(kMountainPng);\n")
 
+# The UI's typefaces (src_cpp/ui_font.h), embedded the same way. Roboto Medium
+# ships with the Dear ImGui sources, under the Apache License 2.0. Vazirmatn
+# Medium, for Persian and Arabic, is in src_cpp/fonts/vazirmatn with its
+# licence, the SIL Open Font License 1.1.
+set(FCAE_UI_FONT "${CMAKE_SOURCE_DIR}/src_cpp/imgui/misc/fonts/Roboto-Medium.ttf")
+set(FCAE_UI_FONT_ARABIC "${CMAKE_SOURCE_DIR}/src_cpp/fonts/vazirmatn/Vazirmatn-NL-Medium.ttf")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${FCAE_UI_FONT}" "${FCAE_UI_FONT_ARABIC}")
+file(READ "${FCAE_UI_FONT}" _ui_font_hex HEX)
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," _ui_font_bytes "${_ui_font_hex}")
+file(READ "${FCAE_UI_FONT_ARABIC}" _ui_font_arabic_hex HEX)
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," _ui_font_arabic_bytes "${_ui_font_arabic_hex}")
+file(WRITE "${CMAKE_BINARY_DIR}/ui_font_ttf.h"
+  "#pragma once\nstatic const unsigned char kUiFontTtf[] = {${_ui_font_bytes}};\nstatic const unsigned int kUiFontTtfSize = sizeof(kUiFontTtf);\nstatic const unsigned char kUiFontArabicTtf[] = {${_ui_font_arabic_bytes}};\nstatic const unsigned int kUiFontArabicTtfSize = sizeof(kUiFontArabicTtf);\n")
+
 # Source files
 set(IMGUI_DIR ${CMAKE_SOURCE_DIR}/src_cpp/imgui)
 set(IMGUI_BACKEND_DIR ${IMGUI_DIR}/backends)
