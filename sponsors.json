@@ -1,3 +1,22 @@
 {
-  "sponsors": []
+  "sponsors": [
+    {
+      "id": "emwebshare",
+      "enabled": true,
+      "destination_url": "https://github.com/SkillfulElectro/em_webshare",
+      "title": "EMWebShare",
+      "message": "Local sharing & chat",
+      "icon_url": "https://raw.githubusercontent.com/SkillfulElectro/em_webshare/main/branding/emwebshare.png",
+      "icon_x": 0,
+      "icon_y": 50,
+      "icon_scale": 50,
+      "title_x": 73,
+      "title_y": 35,
+      "message_x": 73,
+      "message_y": 65,
+      "title_color": "#BCF5CF",
+      "message_color": "#F1F7F3",
+      "background_color": "#172522"
+    }
+  ]
 }
