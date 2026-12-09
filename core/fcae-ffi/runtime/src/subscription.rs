@@ -23,7 +23,8 @@ pub struct Subscription {
     /// The file name the server sends the document under, without directory
     /// and extension, or empty when it sent none. The panels that serve
     /// Clash-style documents name the feed this way and nowhere else, so the
-    /// UI offers it where the feed has no title.
+    /// UI offers it where the feed has no title. If absent, a URL fragment
+    /// explicitly supplied by the user (not the path or query) is used.
     pub file_name: String,
 }
 
@@ -186,13 +187,35 @@ fn parse_url(text: &str) -> Result<Url, String> {
     {
         return Err("enter a valid HTTPS subscription URL".into());
     }
+    // The URL parser normalizes an empty userinfo marker away. Check the raw
+    // authority too so https://@host is not silently accepted as host-only.
+    let raw_userinfo = text.split_once("://").map(|(_, rest)|
+        rest.split(|c| matches!(c, '/' | '?' | '#')).next().unwrap_or("").contains('@')
+    ).unwrap_or(false);
     let url = Url::parse(text).map_err(|_| "enter a valid HTTPS subscription URL")?;
-    if url.scheme() != "https" || url.host_str().is_none() || has_userinfo(&url) {
+    if url.scheme() != "https" || url.host_str().is_none() || raw_userinfo || has_userinfo(&url) {
         return Err(
             "subscription URLs must use HTTPS and must not contain embedded credentials".into(),
         );
     }
     Ok(url)
+}
+
+/// The URL fragment is a display-only name supplied by the person sharing the
+/// link. Never use a URL path or query as a name: those often contain secrets.
+fn fragment_title(url: &Url) -> String {
+    url.fragment()
+        .map(crate::proxy_cores::profile::percent_decode)
+        .map(|value| label(&value))
+        .unwrap_or_default()
+}
+
+/// Content-Disposition is the provider's name; a link fragment is the fallback.
+fn response_file_name(headers: &reqwest::header::HeaderMap, url: &Url) -> String {
+    headers.get(reqwest::header::CONTENT_DISPOSITION)
+        .map(|value| attachment_name(value.as_bytes()))
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| fragment_title(url))
 }
 
 /// Fetch one subscription document. Redirects stay on HTTPS and are limited to
@@ -206,6 +229,9 @@ pub async fn fetch(url: &str) -> Result<String, String> {
 /// [`fetch`], keeping the title the server names the feed with.
 pub async fn fetch_titled(url: &str) -> Result<Subscription, String> {
     let url = parse_url(url)?;
+    // Keep the original URL's name even if the request redirects. Fragments are
+    // client-side metadata and are not sent in the HTTP request.
+    let original_url = url.clone();
     let client = Client::builder()
         .timeout(Duration::from_secs(25))
         .connect_timeout(Duration::from_secs(8))
@@ -240,11 +266,7 @@ pub async fn fetch_titled(url: &str) -> Result<Subscription, String> {
         .get("profile-title")
         .map(|value| decode_title(value.as_bytes()))
         .unwrap_or_default();
-    let file_name = response
-        .headers()
-        .get(reqwest::header::CONTENT_DISPOSITION)
-        .map(|value| attachment_name(value.as_bytes()))
-        .unwrap_or_default();
+    let file_name = response_file_name(response.headers(), &original_url);
     if response
         .content_length()
         .is_some_and(|length| length > MAX_BODY_BYTES as u64)
@@ -302,6 +324,10 @@ pub fn fetch_blocking_titled(url: &str) -> Result<Subscription, String> {
 }
 
 #[cfg(test)]
+#[path = "subscription_name_tests.rs"]
+mod subscription_name_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -311,6 +337,7 @@ mod tests {
         assert!(parse_url("http://example.test/list.txt").is_err());
         assert!(parse_url("https://user:pass@example.test/list.txt").is_err());
         assert!(parse_url("https://@example.test/list.txt").is_err());
+        assert!(parse_url("https://example.test/list.txt?email=a@b.test").is_ok());
         assert!(parse_url("https://example.test/list.txt\n").is_err());
     }
 

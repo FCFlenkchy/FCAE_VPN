@@ -558,7 +558,7 @@ mod tests {
     async fn facade_accepts_pipeline_but_psiphon_receives_strict_handshake() {
         timeout(Duration::from_secs(3), async {
             let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-            let adapter = Adapter::start(listener.local_addr().unwrap(), Vec::new()).unwrap();
+            let adapter = Adapter::start("test", listener.local_addr().unwrap(), Vec::new()).unwrap();
             let server = tokio::spawn(async move {
                 let mut stream = strict_accept(&listener, "192.0.2.1:443".parse().unwrap()).await;
                 let mut data = [0; 4];
@@ -633,7 +633,7 @@ mod dns_transport_tests {
     async fn udp_and_tcp_dns_share_the_native_gateway_and_keep_query_ids() {
         timeout(Duration::from_secs(3), async {
             let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-            let adapter = Adapter::start(listener.local_addr().unwrap(), Vec::new()).unwrap();
+            let adapter = Adapter::start("test", listener.local_addr().unwrap(), Vec::new()).unwrap();
             let server = tokio::spawn(async move {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let mut greeting = [0; 3];

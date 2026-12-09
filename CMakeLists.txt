@@ -4,6 +4,9 @@ project(fcaevpn LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# All ImGui translation units and hosts must agree on the 32-bit character ABI.
+add_compile_definitions(IMGUI_USE_WCHAR32)
+
 # Options
 option(AETHER_TARGET "Build target" "LINUX_X64")
 
@@ -152,18 +155,71 @@ file(WRITE "${CMAKE_BINARY_DIR}/mountain_png.h"
 # is in src_cpp/fonts/vazirmatn.
 set(FCAE_UI_FONT "${CMAKE_SOURCE_DIR}/src_cpp/imgui/misc/fonts/Roboto-Medium.ttf")
 set(FCAE_UI_FONT_ARABIC "${CMAKE_SOURCE_DIR}/src_cpp/fonts/vazirmatn/Vazirmatn-NL-Medium.ttf")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${FCAE_UI_FONT}" "${FCAE_UI_FONT_ARABIC}")
+set(FCAE_UI_FONT_CODE "${CMAKE_SOURCE_DIR}/src_cpp/fonts/mono/FCAE-Mono.ttf")
+set(FCAE_UI_FONT_EMOJI "${CMAKE_SOURCE_DIR}/src_cpp/fonts/emoji/FCAE-Emoji.ttf")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${FCAE_UI_FONT}" "${FCAE_UI_FONT_ARABIC}" "${FCAE_UI_FONT_CODE}" "${FCAE_UI_FONT_EMOJI}")
 file(READ "${FCAE_UI_FONT}" _ui_font_hex HEX)
 string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," _ui_font_bytes "${_ui_font_hex}")
 file(READ "${FCAE_UI_FONT_ARABIC}" _ui_font_arabic_hex HEX)
+file(READ "${FCAE_UI_FONT_CODE}" _ui_font_code_hex HEX)
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," _ui_font_code_bytes "${_ui_font_code_hex}")
 string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," _ui_font_arabic_bytes "${_ui_font_arabic_hex}")
 file(WRITE "${CMAKE_BINARY_DIR}/ui_font_ttf.h"
-  "#pragma once\nstatic const unsigned char kUiFontTtf[] = {${_ui_font_bytes}};\nstatic const unsigned int kUiFontTtfSize = sizeof(kUiFontTtf);\nstatic const unsigned char kUiFontArabicTtf[] = {${_ui_font_arabic_bytes}};\nstatic const unsigned int kUiFontArabicTtfSize = sizeof(kUiFontArabicTtf);\n")
+  "#pragma once\nstatic const unsigned char kUiFontTtf[] = {${_ui_font_bytes}};\nstatic const unsigned int kUiFontTtfSize = sizeof(kUiFontTtf);\nstatic const unsigned char kUiFontArabicTtf[] = {${_ui_font_arabic_bytes}};\nstatic const unsigned int kUiFontArabicTtfSize = sizeof(kUiFontArabicTtf);\nstatic const unsigned char kUiCodeFontTtf[] = {${_ui_font_code_bytes}};\nstatic const unsigned int kUiCodeFontTtfSize = sizeof(kUiCodeFontTtf);\n")
+
+# Large CJK face: embed as chunked hexadecimal string, not millions of C++
+# integer initializers. The shared decoder gives both UIs stable owned bytes.
+set(_language_header "${CMAKE_BINARY_DIR}/ui_cjk_font_data.h")
+file(WRITE "${_language_header}" "#pragma once\n")
+foreach(_face IN ITEMS cjk korean hebrew scripts shaping emoji)
+  if(_face STREQUAL "cjk")
+    set(_face_file "${CMAKE_SOURCE_DIR}/src_cpp/fonts/cjk/FCAE-CJK.ttf")
+  elseif(_face STREQUAL "korean")
+    set(_face_file "${CMAKE_SOURCE_DIR}/src_cpp/fonts/languages/FCAE-Korean.ttf")
+  elseif(_face STREQUAL "hebrew")
+    set(_face_file "${CMAKE_SOURCE_DIR}/src_cpp/fonts/languages/FCAE-Hebrew.ttf")
+  elseif(_face STREQUAL "scripts")
+    set(_face_file "${CMAKE_SOURCE_DIR}/src_cpp/fonts/languages/FCAE-Scripts.ttf")
+  elseif(_face STREQUAL "shaping")
+    set(_face_file "${CMAKE_SOURCE_DIR}/src_cpp/fonts/languages/FCAE-Shaping.ttf")
+  else()
+    set(_face_file "${FCAE_UI_FONT_EMOJI}")
+  endif()
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_face_file}")
+  file(READ "${_face_file}" _font_hex HEX)
+  string(LENGTH "${_font_hex}" _font_len)
+  file(APPEND "${_language_header}" "inline const char* const* fcae_${_face}_hex() {\n  static const char* const chunks[] = {\n")
+  set(_pos 0)
+  while(_pos LESS _font_len)
+    string(SUBSTRING "${_font_hex}" ${_pos} 8000 _chunk)
+    file(APPEND "${_language_header}" "\"${_chunk}\",\n")
+    math(EXPR _pos "${_pos}+8000")
+  endwhile()
+  file(APPEND "${_language_header}" "nullptr};\n  return chunks;\n}\n")
+endforeach()
+unset(_font_hex)
+
+# HarfBuzz is compiled as a dependency-free static amalgamation on every
+# platform. It shapes text, independently of the optional FreeType renderer.
+add_library(fcae_shaping STATIC src_cpp/third_party/harfbuzz/src/harfbuzz.cc)
+set_target_properties(fcae_shaping PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(fcae_shaping PUBLIC ${CMAKE_SOURCE_DIR}/src_cpp/third_party/harfbuzz/src)
+target_compile_definitions(fcae_shaping INTERFACE FCAE_USE_HARFBUZZ=1)
+
+# Unicode bidirectional analysis shared by both frontends.
+add_library(fcae_bidi STATIC src_cpp/third_party/sheenbidi/Source/SheenBidi.c)
+set_target_properties(fcae_bidi PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(fcae_bidi PUBLIC ${CMAKE_SOURCE_DIR}/src_cpp/third_party/sheenbidi/Headers
+  PRIVATE ${CMAKE_SOURCE_DIR}/src_cpp/third_party/sheenbidi/Source)
+target_compile_definitions(fcae_bidi PRIVATE SB_CONFIG_UNITY INTERFACE FCAE_USE_SHEENBIDI=1)
+target_link_libraries(fcae_bidi PUBLIC fcae_shaping)
 
 # Source files
 set(IMGUI_DIR ${CMAKE_SOURCE_DIR}/src_cpp/imgui)
 set(IMGUI_BACKEND_DIR ${IMGUI_DIR}/backends)
 
+# Build upstream Dear ImGui widgets normally. FCAE-specific controls are
+# additive in fcae_widgets_extra.h; no upstream ImGui symbols are replaced.
 set(IMGUI_SOURCES
     ${IMGUI_DIR}/imgui.cpp
     ${IMGUI_DIR}/imgui_draw.cpp
@@ -172,8 +228,12 @@ set(IMGUI_SOURCES
 )
 
 set(UI_SOURCES
-    ${CMAKE_SOURCE_DIR}/src_cpp/ui_render.cpp
+    ${CMAKE_SOURCE_DIR}/src_cpp/fcae_ui/imgui/ui_render.cpp
 )
+
+# Headers owned by the FCAE UI layer (fcae_paint.h is included by ui_style.h and
+# and by FCAE-specific controls).
+set(FCAE_UI_DIR ${CMAKE_SOURCE_DIR}/src_cpp/fcae_ui)
 
 # ---------------------------------------------------------------------------
 # FreeType (text rasteriser)
@@ -383,6 +443,73 @@ function(fcae_apply_freetype target_name)
     target_compile_definitions(${target_name} PRIVATE FCAE_HAVE_FREETYPE=1)
 endfunction()
 
+
+# ---------------------------------------------------------------------------
+# RmlUi (optional second interface layer)
+#
+# This is the whole interface rebuilt as documents and style sheets instead of
+# immediate-mode calls: the same three pages, the same palette, the same
+# engine underneath.
+#
+# It is compiled INTO the normal fcaevpn executable, not into a separate one:
+# both layers ship in the same binary and the user picks between them in
+# App Settings ("Rendering layer"), stored as ui_layer in FCAE_VPN.cfg. A
+# separate executable would have meant telling users which file to run, which
+# is the thing the setting exists to avoid.
+#
+# Turn it on with -DFCAE_RMLUI=ON. RmlUi itself is a submodule
+# (src_cpp/rmlui, pinned in .gitmodules), so a normal `git clone --recursive`
+# is the whole setup and there is no path to point at. FCAE_RMLUI_ROOT still
+# overrides the location for a build against a checkout elsewhere.
+#
+# Off by default: RmlUi is a large third-party dependency and a build that does
+# not want it should not pay for it. Without it the executable is ImGui-only and
+# the setting falls back to Dear ImGui rather than failing.
+#
+# FreeType comes from the same vendored target the ImGui build uses, so there
+# is no new system dependency beyond what RmlUi itself needs (zlib).
+# ---------------------------------------------------------------------------
+option(FCAE_RMLUI "Build the RmlUi interface variant" OFF)
+# The submodule is where RmlUi comes from now. A caller can still point
+# FCAE_RMLUI_ROOT somewhere else (a checkout shared between trees, say).
+set(FCAE_RMLUI_SUBMODULE "${CMAKE_SOURCE_DIR}/src_cpp/rmlui")
+set(FCAE_RMLUI_ROOT "" CACHE PATH "Path to an RmlUi source checkout (default: the src_cpp/rmlui submodule)")
+
+if(FCAE_RMLUI)
+  if(NOT FCAE_RMLUI_ROOT)
+    set(FCAE_RMLUI_ROOT "${FCAE_RMLUI_SUBMODULE}")
+  endif()
+  if(NOT EXISTS "${FCAE_RMLUI_ROOT}/Include/RmlUi/Core.h")
+    if(FCAE_RMLUI_ROOT STREQUAL FCAE_RMLUI_SUBMODULE)
+      message(FATAL_ERROR
+        "FCAE_RMLUI=ON but the RmlUi submodule is not checked out. Run:\n"
+        "  git submodule update --init src_cpp/rmlui")
+    endif()
+    message(FATAL_ERROR "FCAE_RMLUI_ROOT=${FCAE_RMLUI_ROOT} has no Include/RmlUi/Core.h")
+  endif()
+  message(STATUS "RmlUi layer: ${FCAE_RMLUI_ROOT}")
+
+  if(NOT FCAE_FREETYPE_ENABLED)
+    message(FATAL_ERROR "FCAE_RMLUI needs the FreeType target (set FCAE_FREETYPE=ON)")
+  endif()
+
+  # RmlUi's core: every translation unit under Source/Core.
+  file(GLOB_RECURSE FCAE_RMLUI_SOURCES CONFIGURE_DEPENDS
+      "${FCAE_RMLUI_ROOT}/Source/Core/*.cpp")
+
+  # RmlUi's core: every translation unit under Source/Core, plus the host and
+  # the OpenGL backend. These are added to the same application target further
+  # down (see FCAE_RMLUI_ATTACH below) rather than to an executable of their own.
+  set(FCAE_RMLUI_ATTACH
+      ${FCAE_RMLUI_SOURCES}
+      ${CMAKE_SOURCE_DIR}/src_cpp/fcae_ui/rml/fcae_rmlui_main.cpp
+      ${CMAKE_SOURCE_DIR}/src_cpp/fcae_ui/backends/gl3/rmlui_renderer.cpp
+  )
+
+  # zlib: RmlUi links images through it.
+  find_package(ZLIB REQUIRED)
+  set(FCAE_RMLUI_LIBS ZLIB::ZLIB)
+endif()
 
 # Public C header for the FFI layer, so sources just #include "fcae.h".
 set(FCAE_FFI_INCLUDE_DIR ${CMAKE_SOURCE_DIR}/core/fcae-ffi/include)
@@ -764,6 +891,7 @@ if(AETHER_TARGET STREQUAL "ANDROID_ARM64")
     target_include_directories(fcaevpn_native PRIVATE
         ${CMAKE_SOURCE_DIR}/include
         ${CMAKE_SOURCE_DIR}/src_cpp
+        ${FCAE_UI_DIR}
     )
 
     target_compile_definitions(fcaevpn_native PRIVATE
@@ -795,6 +923,7 @@ elseif(AETHER_TARGET STREQUAL "ANDROID_ARM32")
     target_include_directories(fcaevpn_native PRIVATE
         ${CMAKE_SOURCE_DIR}/include
         ${CMAKE_SOURCE_DIR}/src_cpp
+        ${FCAE_UI_DIR}
     )
 
     target_compile_definitions(fcaevpn_native PRIVATE
@@ -826,6 +955,7 @@ elseif(AETHER_TARGET STREQUAL "ANDROID_X86_64")
     target_include_directories(fcaevpn_native PRIVATE
         ${CMAKE_SOURCE_DIR}/include
         ${CMAKE_SOURCE_DIR}/src_cpp
+        ${FCAE_UI_DIR}
     )
 
     target_compile_definitions(fcaevpn_native PRIVATE
@@ -860,6 +990,7 @@ elseif(AETHER_TARGET STREQUAL "ANDROID_UNIVERSAL")
     target_include_directories(fcaevpn_native PRIVATE
         ${CMAKE_SOURCE_DIR}/include
         ${CMAKE_SOURCE_DIR}/src_cpp
+        ${FCAE_UI_DIR}
     )
 
     target_compile_definitions(fcaevpn_native PRIVATE
@@ -901,9 +1032,23 @@ elseif(WIN32 OR AETHER_TARGET STREQUAL "WIN_X64")
         ${CMAKE_SOURCE_DIR}/src_cpp/icon.rc
     )
     fcae_apply_freetype(fcaevpn)
+    target_link_libraries(fcaevpn PRIVATE fcae_bidi)
+
+    if(FCAE_RMLUI)
+      target_sources(fcaevpn PRIVATE ${FCAE_RMLUI_SOURCES}
+        ${CMAKE_SOURCE_DIR}/src_cpp/fcae_ui/rml/fcae_rmlui_main.cpp
+        ${CMAKE_SOURCE_DIR}/src_cpp/fcae_ui/backends/dx11/rmlui_renderer.cpp
+        ${CMAKE_SOURCE_DIR}/src_cpp/fcae_ui/backends/dx11/RmlUi_Renderer_DX11.cpp
+        ${CMAKE_SOURCE_DIR}/src_cpp/fcae_ui/rml/fcae_rmlui_platform_win32.cpp)
+      target_include_directories(fcaevpn PRIVATE ${FCAE_RMLUI_ROOT}/Include ${FCAE_RMLUI_ROOT}/Source ${FCAE_RMLUI_ROOT}/Backends)
+      target_compile_definitions(fcaevpn PRIVATE FCAE_RMLUI_ENABLED=1 FCAE_RMLUI_DX11=1 RMLUI_FONT_ENGINE_FREETYPE RMLUI_STATIC_LIB)
+      target_link_libraries(fcaevpn PRIVATE ${FCAE_RMLUI_LIBS} imm32)
+      add_custom_command(TARGET fcaevpn POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/src_cpp/fcae_ui/rml" "$<TARGET_FILE_DIR:fcaevpn>/fcae_ui")
+    endif()
 
     target_include_directories(fcaevpn PRIVATE
-        ${IMGUI_DIR} ${IMGUI_BACKEND_DIR}
+        ${IMGUI_DIR} ${IMGUI_BACKEND_DIR} ${FCAE_UI_DIR}
         ${CMAKE_SOURCE_DIR}/include
         ${CMAKE_SOURCE_DIR}/src_cpp
         ${CMAKE_BINARY_DIR}
@@ -1026,9 +1171,20 @@ elseif(APPLE OR AETHER_TARGET STREQUAL "MACOS_ARM64" OR AETHER_TARGET STREQUAL "
     endif()
 
     fcae_apply_freetype(fcaevpn)
+    target_link_libraries(fcaevpn PRIVATE fcae_bidi)
+    if(FCAE_RMLUI)
+      target_sources(fcaevpn PRIVATE ${FCAE_RMLUI_SOURCES}
+        ${CMAKE_SOURCE_DIR}/src_cpp/fcae_ui/rml/fcae_rmlui_main.cpp
+        ${CMAKE_SOURCE_DIR}/src_cpp/fcae_ui/backends/metal/rmlui_renderer.mm)
+      target_include_directories(fcaevpn PRIVATE ${FCAE_RMLUI_ROOT}/Include ${FCAE_RMLUI_ROOT}/Source)
+      target_compile_definitions(fcaevpn PRIVATE FCAE_RMLUI_ENABLED=1 FCAE_RMLUI_METAL=1 RMLUI_FONT_ENGINE_FREETYPE RMLUI_STATIC_LIB)
+      target_link_libraries(fcaevpn PRIVATE ${FCAE_RMLUI_LIBS})
+      add_custom_command(TARGET fcaevpn POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/src_cpp/fcae_ui/rml" "$<TARGET_FILE_DIR:fcaevpn>/fcae_ui")
+    endif()
 
     target_include_directories(fcaevpn PRIVATE
-        ${IMGUI_DIR} ${IMGUI_BACKEND_DIR}
+        ${IMGUI_DIR} ${IMGUI_BACKEND_DIR} ${FCAE_UI_DIR}
         ${CMAKE_SOURCE_DIR}/include
         ${CMAKE_SOURCE_DIR}/src_cpp
         ${CMAKE_BINARY_DIR}
@@ -1187,11 +1343,31 @@ elseif(UNIX)
         ${IMGUI_BACKEND_DIR}/imgui_impl_opengl3.cpp
         ${CMAKE_SOURCE_DIR}/src_cpp/main_linux_glfw.cpp
         ${UI_SOURCES}
+        ${FCAE_RMLUI_ATTACH}
     )
     fcae_apply_freetype(fcaevpn)
+    target_link_libraries(fcaevpn PRIVATE fcae_bidi)
+
+    if(FCAE_RMLUI)
+      # Both layers in one binary: the documents are staged beside it, and the
+      # RmlUi layer is compiled against the GL the host already links.
+      target_sources(fcaevpn PRIVATE ${FCAE_RMLUI_ROOT}/Backends/RmlUi_Platform_GLFW.cpp)
+      target_include_directories(fcaevpn PRIVATE ${FCAE_RMLUI_ROOT}/Include ${FCAE_RMLUI_ROOT}/Source ${FCAE_RMLUI_ROOT}/Backends)
+      target_compile_definitions(fcaevpn PRIVATE
+          RMLUI_FONT_ENGINE_FREETYPE
+          FCAE_RMLUI_GL=1)
+      target_link_libraries(fcaevpn PRIVATE ${FCAE_RMLUI_LIBS})
+      add_custom_command(TARGET fcaevpn POST_BUILD
+          COMMAND ${CMAKE_COMMAND} -E make_directory
+              "$<TARGET_FILE_DIR:fcaevpn>/fcae_ui"
+          COMMAND ${CMAKE_COMMAND} -E copy_directory
+              "${CMAKE_SOURCE_DIR}/src_cpp/fcae_ui/rml"
+              "$<TARGET_FILE_DIR:fcaevpn>/fcae_ui"
+          COMMENT "Staging the RmlUi documents beside the executable")
+    endif()
 
     target_include_directories(fcaevpn PRIVATE
-        ${IMGUI_DIR} ${IMGUI_BACKEND_DIR}
+        ${IMGUI_DIR} ${IMGUI_BACKEND_DIR} ${FCAE_UI_DIR}
         ${CMAKE_SOURCE_DIR}/include
         ${CMAKE_SOURCE_DIR}/src_cpp
         ${CMAKE_BINARY_DIR}
@@ -1258,13 +1434,20 @@ if(AETHER_TARGET STREQUAL "ANDROID_ARM64" OR AETHER_TARGET STREQUAL "ANDROID_ARM
         ${IMGUI_SOURCES} ${UI_SOURCES}
         ${CMAKE_SOURCE_DIR}/src_cpp/main_android_gles.cpp
         ${IMGUI_BACKEND_DIR}/imgui_impl_opengl3.cpp)
-    target_include_directories(fcaevpn_native PRIVATE ${IMGUI_DIR} ${IMGUI_BACKEND_DIR})
+    target_include_directories(fcaevpn_native PRIVATE ${IMGUI_DIR} ${IMGUI_BACKEND_DIR} ${FCAE_UI_DIR})
     target_compile_definitions(fcaevpn_native PRIVATE IMGUI_IMPL_OPENGL_ES3 FCAE_VERSION="${FCAE_VERSION}")
     if(FCAE_IS_PRERELEASE)
         target_compile_definitions(fcaevpn_native PRIVATE FCAE_IS_PRERELEASE)
     endif()
     target_link_libraries(fcaevpn_native PRIVATE EGL GLESv3)
     fcae_apply_freetype(fcaevpn_native)
+    target_link_libraries(fcaevpn_native PRIVATE fcae_bidi)
+    if(FCAE_RMLUI)
+        target_sources(fcaevpn_native PRIVATE ${FCAE_RMLUI_ATTACH})
+        target_include_directories(fcaevpn_native PRIVATE ${FCAE_RMLUI_ROOT}/Include ${FCAE_RMLUI_ROOT}/Source)
+        target_compile_definitions(fcaevpn_native PRIVATE FCAE_RMLUI_GL=1 RMLUI_FONT_ENGINE_FREETYPE)
+        target_link_libraries(fcaevpn_native PRIVATE ${FCAE_RMLUI_LIBS})
+    endif()
     set(AETHER_COMPILE_TARGET fcaevpn_native)
 else()
     set(AETHER_COMPILE_TARGET fcaevpn)

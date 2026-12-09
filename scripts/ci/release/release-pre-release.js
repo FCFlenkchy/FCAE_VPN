@@ -5,6 +5,8 @@ module.exports = async ({ github, context, core }) => {
   const tag = process.env.FCAE_VERSION;
   const isPrerelease = process.env.FCAE_IS_PRERELEASE === 'true';
   const extraNotes = process.env.FCAE_RELEASE_NOTES;
+  // Default on for older callers and preserve manual notes alongside generated notes.
+  const generateChangelog = process.env.FCAE_GENERATE_CHANGELOG !== 'false';
 
   const parseVersion = (version) => {
     const match = /^((?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2,3})(_pre-release(?:\.(?:0|[1-9][0-9]*))?)?$/.exec(version);
@@ -29,19 +31,20 @@ module.exports = async ({ github, context, core }) => {
   };
 
   let changelog = '';
-  try {
-    const notes = await github.rest.repos.generateReleaseNotes({
-      owner: context.repo.owner,
-      repo: context.repo.repo,
-      tag_name: tag,
-      target_commitish: context.sha,
-    });
-    changelog = notes.data.body;
-  } catch (e) {
-    console.log(`Could not generate release notes: ${e.message}`);
+  if (generateChangelog) {
+    try {
+      const notes = await github.rest.repos.generateReleaseNotes({
+        owner: context.repo.owner,
+        repo: context.repo.repo,
+        tag_name: tag,
+        target_commitish: context.sha,
+      });
+      changelog = notes.data.body || '';
+    } catch (e) {
+      core.warning(`Could not generate release notes: ${e.message}`);
+    }
   }
-
-  const body = (extraNotes || '').trim() ? extraNotes.trim() : changelog;
+  const body = [extraNotes, changelog].map(value => (value || '').trim()).filter(Boolean).join('\n\n');
 
   const release = await github.rest.repos.createRelease({
     owner: context.repo.owner,

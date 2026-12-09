@@ -37,6 +37,7 @@
 #include <thread>
 
 #include "imgui.h"
+#include "imgui_internal.h"
 #include "ui_frame_pacing.h"
 #if defined(FCAE_HAVE_FREETYPE)
 #include "imgui_freetype.h"
@@ -45,7 +46,61 @@
 #include "imgui_impl_osx.h"
 
 #include "ui_render.h"
+#include "fcae_logo.h"
 #include "ui_font.h"
+#include "fcae_ui_layer.h"
+#if FCAE_RMLUI_COMPILED
+#include <RmlUi/Core.h>
+#endif
+
+#if FCAE_RMLUI_COMPILED
+static std::string rml_clipboard;
+static void rml_copy(const char* text) { NSPasteboard* p=[NSPasteboard generalPasteboard];[p clearContents];[p setString:[NSString stringWithUTF8String:text?text:""] forType:NSPasteboardTypeString]; }
+static const char* rml_paste() { NSString* value=[[NSPasteboard generalPasteboard] stringForType:NSPasteboardTypeString];rml_clipboard=value ? value.UTF8String : "";return rml_clipboard.c_str(); }
+static Rml::Input::KeyIdentifier rml_key(NSEvent* event) {
+    using namespace Rml::Input;
+    switch(event.keyCode) {
+        case 51:return KI_BACK;case 48:return KI_TAB;case 36:case 76:return KI_RETURN;case 53:return KI_ESCAPE;
+        case 117:return KI_DELETE;case 123:return KI_LEFT;case 124:return KI_RIGHT;case 125:return KI_DOWN;case 126:return KI_UP;
+        case 115:return KI_HOME;case 119:return KI_END;case 116:return KI_PRIOR;case 121:return KI_NEXT;case 49:return KI_SPACE;
+    }
+    NSString* chars=event.charactersIgnoringModifiers;
+    if(chars.length) { unichar ch=[chars characterAtIndex:0];if(ch>='a'&&ch<='z')return static_cast<KeyIdentifier>(KI_A+ch-'a');
+        if(ch>='A'&&ch<='Z')return static_cast<KeyIdentifier>(KI_A+ch-'A');
+        if(ch>='0'&&ch<='9')return static_cast<KeyIdentifier>(KI_0+ch-'0'); }
+    return KI_UNKNOWN;
+}
+static int rml_modifiers(NSEventModifierFlags f) {
+    return ((f & NSEventModifierFlagShift)?Rml::Input::KM_SHIFT:0) |
+        ((f & (NSEventModifierFlagControl|NSEventModifierFlagCommand))?Rml::Input::KM_CTRL:0) |
+        ((f & NSEventModifierFlagOption)?Rml::Input::KM_ALT:0);
+}
+static bool rml_event(NSEvent* event,MTKView* view) {
+    auto* c=fcae_rmlui::Context(); if(!c || event.window!=view.window)return false;
+    const int mods=rml_modifiers(event.modifierFlags);
+    switch(event.type) {
+        case NSEventTypeMouseMoved:case NSEventTypeLeftMouseDragged:case NSEventTypeRightMouseDragged:case NSEventTypeOtherMouseDragged: {
+            NSPoint p=[view convertPoint:event.locationInWindow fromView:nil];
+            c->ProcessMouseMove(int(p.x),int(view.bounds.size.height-p.y),mods);return true; }
+        case NSEventTypeLeftMouseDown:case NSEventTypeLeftMouseUp:case NSEventTypeRightMouseDown:case NSEventTypeRightMouseUp:
+        case NSEventTypeOtherMouseDown:case NSEventTypeOtherMouseUp: {
+            NSPoint p=[view convertPoint:event.locationInWindow fromView:nil];c->ProcessMouseMove(int(p.x),int(view.bounds.size.height-p.y),mods);
+            int button=(event.type==NSEventTypeRightMouseDown||event.type==NSEventTypeRightMouseUp)?1:(event.buttonNumber==2?2:0);
+            if(event.type==NSEventTypeLeftMouseDown||event.type==NSEventTypeRightMouseDown||event.type==NSEventTypeOtherMouseDown)c->ProcessMouseButtonDown(button,mods);
+            else c->ProcessMouseButtonUp(button,mods);return true; }
+        case NSEventTypeScrollWheel:c->ProcessMouseWheel(Rml::Vector2f(-event.scrollingDeltaX/10.f,-event.scrollingDeltaY/10.f),mods);return true;
+        case NSEventTypeKeyDown:case NSEventTypeKeyUp: {
+            // Preserve system shortcuts, especially Cmd+Q and Cmd+H.
+            if ((event.modifierFlags & NSEventModifierFlagCommand) && (event.keyCode==12 || event.keyCode==4)) return false;
+            auto key=rml_key(event);if(key!=Rml::Input::KI_UNKNOWN) { if(event.type==NSEventTypeKeyDown)c->ProcessKeyDown(key,mods);else c->ProcessKeyUp(key,mods); }
+            // Deliver the event to AppKit's text input responder as well. Its
+            // committed text is forwarded from ImGui's input queue each frame,
+            // preserving keyboard layouts and composed text without doubling it.
+            return false; }
+        default:return false;
+    }
+}
+#endif
 
 // The designed window size, in AppKit points: larger than the original
 // 1024x700, which was cramped once the settings pages and the log tail were both
@@ -78,9 +133,9 @@ static constexpr double kHiddenWakeSeconds = 1.0;
 //
 // ui_render.cpp only ever sees an opaque ImTextureID. The Metal renderer
 // resolves that ID to a texture with `(__bridge id<MTLTexture>)(void*)tex_id`,
-// so the ID is the MTLTexture pointer itself. Four slots, exactly as the
-// OpenGL and D3D11 hosts use: sponsor foreground, sponsor background, Firefox
-// CAPTCHA and the mountain background. Called from the UI thread only.
+// so the ID is the MTLTexture pointer itself. The shared slot count covers
+// sponsor media, CAPTCHA, backdrop and icon textures, as on GL and D3D11.
+// Called from the UI thread only.
 // ---------------------------------------------------------------------------
 
 struct MetalTextureSlot {
@@ -90,8 +145,23 @@ struct MetalTextureSlot {
     int height;
 };
 
-static MetalTextureSlot g_slots[4];
+static MetalTextureSlot g_slots[kUiTextureSlotCount];
 static id<MTLDevice> g_device = nil;
+static id<MTLTexture> g_logo_texture = nil;
+
+ImTextureID ui_logo_texture() {
+    if (!g_logo_texture && g_device) {
+        MTLTextureDescriptor* descriptor = [MTLTextureDescriptor
+            texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+            width:fcae_logo::kSize height:fcae_logo::kSize mipmapped:NO];
+        descriptor.storageMode = MTLStorageModeManaged;
+        descriptor.usage = MTLTextureUsageShaderRead;
+        g_logo_texture = [g_device newTextureWithDescriptor:descriptor];
+        [g_logo_texture replaceRegion:MTLRegionMake2D(0, 0, fcae_logo::kSize, fcae_logo::kSize)
+                           mipmapLevel:0 withBytes:fcae_logo::kRgba bytesPerRow:fcae_logo::kSize * 4];
+    }
+    return (ImTextureID)(intptr_t)(__bridge void*)g_logo_texture;
+}
 
 // "+ Add image..." in the Background setting: the system's open panel, for one
 // image. It is opened from the main queue, not from inside the frame that asked
@@ -144,7 +214,7 @@ ImTextureID app_routing_icon(const std::string& executable){
 }
 
 ImTextureID sponsor_texture_update(const uint8_t* rgba, int width, int height, uint64_t generation, int slot) {
-    const int index = (slot >= 0 && slot < 4) ? slot : 0;
+    const int index = (slot >= 0 && slot < kUiTextureSlotCount) ? slot : 0;
     MetalTextureSlot& entry = g_slots[index];
     if (!rgba || width <= 0 || height <= 0 || g_device == nil) return (ImTextureID)0;
     if (entry.texture != nil && entry.loaded == generation) {
@@ -178,8 +248,10 @@ ImTextureID sponsor_texture_update(const uint8_t* rgba, int width, int height, u
 }
 
 static void release_sponsor_textures(void) {
+    [g_logo_texture release];
+    g_logo_texture = nil;
     release_app_icons();
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < kUiTextureSlotCount; ++i) {
         [g_slots[i].texture release];
         g_slots[i].texture = nil;
         g_slots[i].loaded = 0;
@@ -245,6 +317,9 @@ static id g_eventMonitor = nil;
     g_eventMonitor = [[NSEvent addLocalMonitorForEventsMatchingMask:mask
                                                            handler:^NSEvent*(NSEvent* event) {
         delegate.lastEventTime = [delegate now];
+#if FCAE_RMLUI_COMPILED
+        if (fcae_ui_layer::UsingRmlUi() && rml_event(event,delegate.view)) { ui_request_redraw(); return nil; }
+#endif
         return event;
     }] retain];
 }
@@ -389,18 +464,40 @@ static id g_eventMonitor = nil;
     id<MTLCommandBuffer> commandBuffer = [self.commandQueue commandBuffer];
     if (drawable == nil || pass == nil || commandBuffer == nil) return NO;
 
-    ImGui_ImplMetal_NewFrame(pass);
-    ImGui_ImplOSX_NewFrame(self.view);
-    ImGui::NewFrame();
-
-    ui_frame();
-
-    ImGui::Render();
-
-    // The clear colour every desktop front end uses.
+#if FCAE_RMLUI_COMPILED
+    if(ui_runtime_ready()) {
+        const bool want=fcae_ui_layer::FromSettings()==fcae_ui_layer::kRmlUi;
+        if(want!=fcae_ui_layer::UsingRmlUi()) {
+            if(want) {
+                fcae_rmlui::RendererSetMetalDevice((__bridge void*)self.device);
+                fcae_rmlui::SetClipboardWriter(rml_copy);fcae_rmlui::SetClipboardReader(rml_paste);
+                NSString* directory=[[[NSBundle mainBundle] executablePath].stringByDeletingLastPathComponent stringByAppendingPathComponent:@"fcae_ui"];
+                if(!fcae_ui_layer::InitialiseRmlUi(directory.UTF8String,std::max(1,(int)self.view.bounds.size.width),std::max(1,(int)self.view.bounds.size.height))) {
+                    g_app.add_log(FCAE_LOG_ERROR,fcae_ui_layer::LastError());g_app.ui_layer=0;ui_save_config();
+                }
+            } else fcae_ui_layer::ShutdownRmlUi();
+        }
+    }
+#endif
     pass.colorAttachments[0].clearColor = MTLClearColorMake(0.05, 0.05, 0.08, 1.0);
     id<MTLRenderCommandEncoder> encoder = [commandBuffer renderCommandEncoderWithDescriptor:pass];
-    ImGui_ImplMetal_RenderDrawData(ImGui::GetDrawData(), commandBuffer, encoder);
+#if FCAE_RMLUI_COMPILED
+    if(fcae_ui_layer::UsingRmlUi()) {
+        for (const ImGuiInputEvent& input : GImGui->InputEventsQueue)
+            if (input.Type==ImGuiInputEventType_Text && input.Text.Char>=32)
+                fcae_rmlui::Context()->ProcessTextInput(static_cast<Rml::Character>(input.Text.Char));
+        ImGui::GetIO().ClearEventsQueue();
+        const int w=std::max(1,(int)self.view.bounds.size.width), h=std::max(1,(int)self.view.bounds.size.height);
+        fcae_rmlui::Context()->SetDimensions({w,h});
+        fcae_rmlui::RendererSetPixelScale((float)(self.view.drawableSize.width/w));
+        fcae_rmlui::RendererSetMetalEncoder((__bridge void*)encoder,(int)self.view.drawableSize.width,(int)self.view.drawableSize.height);
+        fcae_ui_layer::RenderRmlUiFrame(1.0/60.0,w,h);
+    } else
+#endif
+    {
+        ImGui_ImplMetal_NewFrame(pass);ImGui_ImplOSX_NewFrame(self.view);ImGui::NewFrame();ui_frame();ImGui::Render();
+        ImGui_ImplMetal_RenderDrawData(ImGui::GetDrawData(), commandBuffer, encoder);
+    }
     [encoder endEncoding];
     [commandBuffer presentDrawable:drawable];
     [commandBuffer commit];
@@ -463,6 +560,9 @@ static id g_eventMonitor = nil;
         }
     }
 
+#if FCAE_RMLUI_COMPILED
+    fcae_ui_layer::ShutdownRmlUi();
+#endif
     ui_shutdown();
     ImGui_ImplOSX_Shutdown();
     ImGui_ImplMetal_Shutdown();

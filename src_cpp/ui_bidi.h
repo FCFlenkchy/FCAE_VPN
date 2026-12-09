@@ -11,8 +11,9 @@
 //     Lam followed by alef becomes their ligature.
 //   * Order. The letters run right to left, around the numbers and the Latin
 //     words among them, which keep running left to right. That is the Unicode
-//     bidirectional algorithm (UAX #9), followed here without the explicit
-//     embedding and isolate controls, which are dropped.
+//     bidirectional algorithm (UAX #9). Production builds use SheenBidi for
+//     paragraph levels, including embeddings and isolates. The small fallback
+//     remains available for standalone tools that do not link the library.
 //
 // What comes out is a string in the order of its glyphs across the line, which
 // ImGui draws as it is. A shaping engine would do more -- kerning, marks set
@@ -22,11 +23,21 @@
 //
 // Nothing in this file knows ImGui: ui_text_input.h puts it to use.
 
+#include "fonts/emoji/flag_map.h"
+#include "fonts/emoji/sequence_map.h"
 #include <algorithm>
 #include <cstring>
 #include <string>
 #include <utility>
 #include <vector>
+#if defined(FCAE_USE_SHEENBIDI)
+#include <SheenBidi/SheenBidi.h>
+#endif
+#if defined(FCAE_USE_HARFBUZZ)
+#include "ui_cjk_font.h"
+#include <hb.h>
+#include <hb-ot.h>
+#endif
 
 namespace UiBidi {
 
@@ -62,11 +73,80 @@ inline void append_utf8(std::string& out, char32_t c) {
     }
 }
 
-// Bidirectional classes (UAX #9, table 4). The explicit embedding and isolate
-// controls count as BN, which drops them.
+// A flag's regional-indicator pair is one visual glyph in the shared font.
+// This maps only known pairs; the original UTF-8 remains in all data/editors.
+inline char32_t flag_glyph(char32_t a, char32_t b) {
+    constexpr char32_t first=0x1F1E6;
+    if(a<first || a>=first+26 || b<first || b>=first+26) return 0;
+    const unsigned index=(unsigned)(a-first)*26+(unsigned)(b-first);
+    return kFcaeFlagPairs[index] ? (char32_t)(0xE000+index) : 0;
+}
+inline bool has_flag(const char* p, const char* end) {
+    while (p<end) {
+        const char32_t c=next_char(p,end);
+        if(p<end && c>=0x1F1E6 && c<0x1F200) {
+            const char* q=p; if(flag_glyph(c,next_char(q,end))) return true;
+        }
+    }
+    return false;
+}
+
+// Longest complete emoji ligature in the bundled Noto Emoji GSUB table. A
+// variation selector is presentation-only and may appear after components.
+// The returned endpoint is a byte offset into the original logical UTF-8.
+inline char32_t emoji_sequence(const char* begin, const char* end, const char** matched_end) {
+    const FcaeEmojiNode* node = &kFcaeEmojiTrie[0];
+    const char* p=begin; const char* best=begin; char32_t glyph=0;
+    while (p<end) {
+        const char* after=p; const char32_t c=next_char(after,end);
+        if (c==0xfe0f && p!=begin) { p=after; if (glyph) best=p; continue; }
+        uint32_t lo=node->first, hi=lo+node->count;
+        while (lo<hi) { const uint32_t mid=lo+(hi-lo)/2;
+            if (kFcaeEmojiTrie[mid].code<c) lo=mid+1; else hi=mid; }
+        if (lo>=node->first+node->count || kFcaeEmojiTrie[lo].code!=c) break;
+        node=&kFcaeEmojiTrie[lo]; p=after;
+        if(node->glyph) {glyph=node->glyph;best=p;}
+    }
+    if (matched_end) *matched_end=best;
+    return glyph;
+}
+inline bool has_emoji_sequence(const char* p,const char* end) {
+    while(p<end) { const char* after=nullptr; if(emoji_sequence(p,end,&after))return true; next_char(p,end); }
+    return false;
+}
+
+// Scripts currently covered by the embedded OpenType shaping face. Different
+// blocks are kept in separate HarfBuzz buffers so script inference is correct.
+inline int shaping_script(char32_t c) {
+    if (c>=0x0900 && c<=0x0dff) return 1+(int)((c-0x0900)/0x80);
+    if (c>=0x0e00 && c<=0x0eff) return 20+(int)((c-0x0e00)/0x80);
+    if (c>=0x1000 && c<=0x109f) return 22;
+    if (c>=0x1780 && c<=0x17ff) return 23;
+    return 0;
+}
+inline bool has_shaping_script(const char* p,const char* end) {
+#if defined(FCAE_USE_HARFBUZZ)
+    while(p<end) if(shaping_script(next_char(p,end))) return true;
+#else
+    (void)p;(void)end;
+#endif
+    return false;
+}
+
+// Bidirectional classes. Formatting controls draw no glyph; the full Unicode
+// analysis still consumes them before the display string is constructed.
 enum Class : unsigned char { L, R, AL, EN, ES, ET, AN, CS, NSM, BN, B, S, WS, ON };
 
 inline Class bidi_class(char32_t c) {
+#if defined(FCAE_USE_SHEENBIDI)
+    switch (SBCodepointGetBidiType((SBCodepoint)c)) {
+      case SBBidiTypeL: return L; case SBBidiTypeR: return R; case SBBidiTypeAL: return AL;
+      case SBBidiTypeEN: return EN; case SBBidiTypeES: return ES; case SBBidiTypeET: return ET;
+      case SBBidiTypeAN: return AN; case SBBidiTypeCS: return CS; case SBBidiTypeNSM: return NSM;
+      case SBBidiTypeB: return B; case SBBidiTypeS: return S; case SBBidiTypeWS: return WS;
+      case SBBidiTypeON: return ON; default: return BN;
+    }
+#else
     static const unsigned char kAscii[128] = {
         BN, BN, BN, BN, BN, BN, BN, BN, BN, S,  B,  S,  WS, B,  BN, BN,
         BN, BN, BN, BN, BN, BN, BN, BN, BN, BN, BN, BN, B,  B,  B,  S,
@@ -144,6 +224,7 @@ inline Class bidi_class(char32_t c) {
     if (c >= 0x1EE00 && c <= 0x1EEFF) return AL;
     if (c >= 0x1F000 && c <= 0x1FAFF) return ON; // Pictographs.
     return L;
+#endif
 }
 
 /// Whether there is anything to do for the text: it holds a character that
@@ -152,8 +233,9 @@ inline Class bidi_class(char32_t c) {
 inline bool has_rtl(const char* p, const char* end) {
     while (p < end) {
         if ((unsigned char)*p < 0xD6) { ++p; continue; } // Below U+0580.
-        const Class cls = bidi_class(next_char(p, end));
-        if (cls == R || cls == AL || cls == AN) return true;
+        const char32_t cp=next_char(p, end);
+        const Class cls = bidi_class(cp);
+        if (cls == R || cls == AL || cls == AN || (cp>=0x202A && cp<=0x202E) || (cp>=0x2066 && cp<=0x2069)) return true;
     }
     return false;
 }
@@ -164,6 +246,10 @@ struct Char {
     int begin, end;      // Its bytes in the paragraph.
     unsigned char cls;   // Its class as written.
     unsigned char level; // Its embedding level once resolved: odd runs right to left.
+    // HarfBuzz positions normalized to the shaping font's units per em.
+    // A zero advance is meaningful for marks, hence the separate flag.
+    bool positioned = false;
+    float x_advance = 0, x_offset = 0, y_offset = 0;
 };
 
 // A letter that has contextual forms: the isolated one, then the final, then
@@ -280,7 +366,28 @@ inline void shape(std::vector<Char>& chars, HasGlyph&& has_glyph) {
 
 /// The direction of a paragraph: that of its first letter (rules P2 and P3).
 /// 1 is right to left; 0, left to right, is also the answer without a letter.
+#if defined(FCAE_USE_SHEENBIDI)
+inline int unicode_levels(const char* begin,const char* end,std::vector<Char>* chars) {
+    if(begin==end) return 0;
+    const SBCodepointSequence text{SBStringEncodingUTF8,begin,(SBUInteger)(end-begin)};
+    SBAlgorithmRef algorithm=SBAlgorithmCreate(&text);
+    if(!algorithm) return -1;
+    SBParagraphRef paragraph=SBAlgorithmCreateParagraph(algorithm,0,text.stringLength,SBLevelDefaultLTR);
+    if(!paragraph) {SBAlgorithmRelease(algorithm);return -1;}
+    const int base=(int)SBParagraphGetBaseLevel(paragraph);
+    const SBLevel* levels=SBParagraphGetLevelsPtr(paragraph);
+    const SBUInteger length=SBParagraphGetLength(paragraph);
+    if(chars && levels) for(Char& c:*chars) if((SBUInteger)c.begin<length) c.level=levels[c.begin];
+    SBParagraphRelease(paragraph); SBAlgorithmRelease(algorithm);
+    return base;
+}
+#endif
+
 inline int base_level(const char* p, const char* end) {
+#if defined(FCAE_USE_SHEENBIDI)
+    const int base=unicode_levels(p,end,nullptr);
+    if(base>=0) return base;
+#endif
     while (p < end) {
         const Class cls = bidi_class(next_char(p, end));
         if (cls == L) return 0;
@@ -417,6 +524,59 @@ inline void resolve_levels(std::vector<Char>& chars, int base) {
     }
 }
 
+#if defined(FCAE_USE_HARFBUZZ)
+// The bundled font has every glyph also mapped at U+100000 + glyph ID. This
+// lets the existing ImGui and RmlUi renderers draw HarfBuzz substitutions
+// without altering saved UTF-8. Cluster byte spans are preserved for editors.
+inline hb_font_t* shaping_font() {
+    static hb_font_t* font=[] {
+        const auto& bytes=ui_shaping_font();
+        hb_blob_t* blob=hb_blob_create(reinterpret_cast<const char*>(bytes.data()),(unsigned)bytes.size(),HB_MEMORY_MODE_READONLY,nullptr,nullptr);
+        hb_face_t* face=hb_face_create(blob,0);hb_blob_destroy(blob);
+        hb_font_t* result=hb_font_create(face);hb_face_destroy(face);hb_ot_font_set_funcs(result);
+        return result;
+    }();
+    return font;
+}
+inline void shape_script_runs(const char* begin,std::vector<Char>& chars) {
+    std::vector<Char> output;output.reserve(chars.size());
+    for(size_t i=0;i<chars.size();) {
+        const int script=shaping_script(chars[i].code);
+        if(!script) {output.push_back(chars[i++]);continue;}
+        size_t j=i+1;
+        while(j<chars.size()) {
+            if(shaping_script(chars[j].code)==script) {++j;continue;}
+            if((chars[j].code==0x200c || chars[j].code==0x200d) && j+1<chars.size() && shaping_script(chars[j+1].code)==script) {++j;continue;}
+            break;
+        }
+        const int start=chars[i].begin,end=chars[j-1].end;
+        hb_buffer_t* buffer=hb_buffer_create();
+        hb_buffer_set_cluster_level(buffer,HB_BUFFER_CLUSTER_LEVEL_MONOTONE_CHARACTERS);
+        hb_buffer_set_direction(buffer,HB_DIRECTION_LTR);
+        hb_buffer_add_utf8(buffer,begin+start,end-start,0,end-start);
+        hb_buffer_guess_segment_properties(buffer);hb_shape(shaping_font(),buffer,nullptr,0);
+        unsigned count=0;const hb_glyph_info_t* info=hb_buffer_get_glyph_infos(buffer,&count);
+        const hb_glyph_position_t* positions=hb_buffer_get_glyph_positions(buffer,nullptr);
+        const float units=(float)hb_face_get_upem(hb_font_get_face(shaping_font()));
+        bool valid=count>0 && positions && units>0;
+        for(unsigned k=0;k<count;++k) if(info[k].codepoint==0 || info[k].codepoint>0xffff || info[k].cluster>=(unsigned)(end-start)) valid=false;
+        if(!valid) {output.insert(output.end(),chars.begin()+i,chars.begin()+j);hb_buffer_destroy(buffer);i=j;continue;}
+        for(unsigned k=0;k<count;++k) {
+            const int cluster=start+(int)info[k].cluster;
+            int cluster_end=end;
+            for(unsigned n=k+1;n<count;++n) if(info[n].cluster>info[k].cluster) {cluster_end=start+(int)info[n].cluster;break;}
+            size_t source=i;while(source+1<j && chars[source+1].begin<=cluster)++source;
+            Char c=chars[source];c.code=(char32_t)(0x100000+info[k].codepoint);c.begin=cluster;c.end=cluster_end;
+            c.positioned=true;c.x_advance=positions[k].x_advance/units;
+            c.x_offset=positions[k].x_offset/units;c.y_offset=positions[k].y_offset/units;
+            if(c.cls==BN)c.cls=NSM;output.push_back(c);
+        }
+        hb_buffer_destroy(buffer);i=j;
+    }
+    chars.swap(output);
+}
+#endif
+
 /// Reads one paragraph -- text without a line break in it -- into `chars`:
 /// shaped, with its levels resolved. Returns its direction.
 template <class HasGlyph>
@@ -424,12 +584,29 @@ inline int paragraph(const char* begin, const char* end, std::vector<Char>& char
     chars.clear();
     for (const char* p = begin; p < end;) {
         const char* const at = p;
-        const char32_t c = next_char(p, end);
-        chars.push_back(Char{c, (int)(at - begin), (int)(p - begin), (unsigned char)bidi_class(c), 0});
+        char32_t c = next_char(p, end);
+        if (p<end && c>=0x1F1E6 && c<0x1F200) {
+            const char* next=p; const char32_t pair=flag_glyph(c,next_char(next,end));
+            if (pair) { c=pair; p=next; }
+        }
+        if (!(c>=0xE000 && c<0xE000+676)) {
+            const char* sequence_end=nullptr; const char32_t sequence=emoji_sequence(at,end,&sequence_end);
+            if (sequence) { c=sequence; p=sequence_end; }
+        }
+        const unsigned char cls = ((c>=0xE000 && c<0xE000+676) || (c>=0xF0000 && c<0x100000)) ? ON : (unsigned char)bidi_class(c);
+        chars.push_back(Char{c, (int)(at - begin), (int)(p - begin), cls, 0});
     }
-    const int base = base_level(begin, end);
+#if defined(FCAE_USE_SHEENBIDI)
+    int base=unicode_levels(begin,end,&chars);
+    if (base<0) { base=base_level(begin,end); resolve_levels(chars,base); }
+#else
+    const int base=base_level(begin,end);
     resolve_levels(chars, base);
+#endif
     shape(chars, has_glyph);
+#if defined(FCAE_USE_HARFBUZZ)
+    shape_script_runs(begin,chars);
+#endif
     // Format characters have done what they are for, and a font need not have
     // a glyph for them: joiners, direction marks, the dropped controls.
     for (Char& c : chars)

@@ -1,0 +1,231 @@
+<rml>
+<head>
+	<link type="text/css" href="fcae_theme.rcss"/>
+</head>
+<body>
+<div id="art"></div>
+<div id="scrim"></div>
+
+<div id="main">
+
+	<!-- header: mark, name, version, release state -->
+	<div id="title-bar">
+		<div id="brand">
+			<div id="brand-mark"></div>
+			<span id="app-name">FCAE VPN</span>
+			<span id="app-version">1.6.0 · release</span>
+		</div>
+		<div class="spacer"></div>
+		<!-- The corner holds the build's state and the way into its About panel,
+		     side by side: the update pill, then the (i). The update state used to
+		     be a full-width button under the numbers, twice the width of the word
+		     it said, a page away from the version it was about. -->
+		<div class="pill update-pill idle" id="update-pill" title="Check for updates" tab-index="auto">
+			<span class="dot"></span>
+			<span class="label" id="update-label">CHECK</span>
+		</div>
+		<div class="icon-button icon-help" title="About FCAE VPN"></div>
+	</div>
+
+	<!-- Everything below the header is one grid that fills the window. The
+	     previous layout stacked fixed-height blocks and left a third of the
+	     screen empty above the footer; a grid with a flexible row spends that
+	     space on telemetry instead of on nothing. -->
+	<div id="layout">
+
+		<!-- The connect control.
+
+		     One rhombus, cut across its horizontal diagonal: the upper
+		     triangle is the session (connect / disconnect) and the lower one
+		     is the tunnel (start / stop), which is exactly how the Dear ImGui
+		     page draws it. In Proxy mode there is no tunnel to start, so the
+		     lower triangle is not drawn at all and the upper one takes the
+		     whole shape -- a control that offers half of itself as a dead
+		     target is a control that lies about what it can do.
+
+		     The triangles are two rotated squares, each clipped by its own
+		     half-height box: a square turned 45 degrees, cut along its
+		     horizontal diagonal, is the upper (or lower) triangle of the
+		     rhombus. RmlUi has no polygon clip and no per-vertex colour, so
+		     this is the one construction that makes the shape out of things
+		     the layer can actually draw. -->
+		<!-- The action row, the way the Android app draws it: one wide primary
+		     button and a narrower one beside it, flat and filled, and the state
+		     written underneath. It replaced a disc cut in half, which put two
+		     verbs and two states inside one circle and made the reader work out
+		     which half was which before pressing it. -->
+		<div id="control">
+			<div id="action-row">
+				<div id="connect-action" class="action-button danger">
+					<span>DISCONNECT</span>
+				</div>
+				<div id="tunnel-action" class="action-button stop">
+					<span>STOP</span>
+				</div>
+			</div>
+		</div>
+
+		<!-- The flexible row: session detail on the left, transport on the
+		     right. `flex: 1` on #detail means these two grow to the footer
+		     rather than leaving a gap. -->
+		<div id="lower">
+
+			<!-- The three rates, as one shape rather than three cards.
+			     They used to be three wide tiles with a coloured rule down the left
+			     edge of each: six hard edges doing the work of two, the full width
+			     of the page spent, and the right third of every tile left empty.
+			     The row is now a triangle divided into three, and each third is the
+			     colour of the number inside it, so the numbers need no rule to say
+			     whose they are. `#left` is still the flex child that grows; the
+			     wedge is what fills it. -->
+			<div id="left">
+				<div id="stats-row">
+					<div id="wedge">
+						<div class="third third-down">
+							<div class="accent"></div>
+							<span class="caption">Download</span>
+							<div class="value-row">
+								<span class="value" id="download-rate">782.20</span>
+								<span class="unit" id="download-unit">KB/s</span>
+							</div>
+							<span class="foot" id="download-total">1.82 GB total</span>
+						</div>
+						<div class="third third-rtt">
+							<div class="accent"></div>
+							<span class="caption state-caption off" id="state-label">DISCONNECTED</span>
+							<div class="value-row">
+								<span class="ping-label">Ping</span>
+								<span class="value" id="rtt">42</span>
+								<span class="unit" id="rtt-unit">ms</span>
+							</div>
+							<span class="foot" id="connection-uptime">Uptime --</span>
+						</div>
+						<div class="third third-up">
+							<div class="accent"></div>
+							<span class="caption">Upload</span>
+							<div class="value-row">
+								<span class="value" id="upload-rate">187.70</span>
+								<span class="unit" id="upload-unit">KB/s</span>
+							</div>
+							<span class="foot" id="upload-total">213.75 MB total</span>
+						</div>
+					</div>
+				</div>
+			</div>
+
+			<!-- Protocol and Mode side by side, half the row each: the two values
+			     that say what the next session is. Protocol is a label button that
+			     opens the editor, because the route is twelve rows and a bookmark
+			     each; Mode is two values and hangs under its own field. -->
+			<div id="transport-block" class="card">
+				<div class="field-row">
+					<div class="field protocol-field">
+						<button class="frame-button" id="protocol-button"><span>Protocol</span></button>
+					</div>
+					<button class="frame-button info-button" id="connection-info"><span>Info</span></button>
+					<div class="field last">
+						<button class="combo" id="mode-combo" title="Connection mode">
+							<span class="value" id="mode-value">TUN</span>
+							<span class="chevron"></span>
+						</button>
+						<div id="mode-menu" class="menu hidden"><div class="menu-rows" id="mode-rows"></div></div>
+					</div>
+				</div>
+
+			</div>
+
+			<div id="sponsor-card">
+				<div id="sponsor-head">
+					<span class="caption" id="sponsor-heading">Sponsors</span>
+					<div class="sponsor-center">
+						<a href="#" class="sponsor-link" id="sponsor-cta" title="Become a sponsor">Sponsor us</a>
+						<span class="sponsor-count" id="sponsor-count"></span>
+					</div>
+					<div class="icon-button icon-refresh" id="sponsor-refresh" title="Refresh sponsor manifest"></div>
+					<div class="icon-button icon-sound off" id="sponsor-audio" title="Sponsor sound"></div>
+				</div>
+				<div id="sponsor-body">
+					<div id="sponsor-media-background" class="sponsor-media hidden"></div>
+					<div id="sponsor-media-foreground" class="sponsor-media hidden"></div>
+					<div id="sponsor-art">
+						<span class="sponsor-title" id="sponsor-title">Become a sponsor</span>
+						<span class="sponsor-message" id="sponsor-message">Click to learn more</span>
+					</div>
+				</div>
+			</div>
+
+		</div>
+
+	<!-- The protocol dialog, over the page: the route, and the chain of extra
+	     exits the session is carried through. RmlUi has no modal window, so this
+	     is a panel hidden by a class, exactly like the Info dialog. The Dear ImGui
+	     page opens its own modal from the same button; the two carry the same two
+	     lists in the same order, and both write the same settings. -->
+
+	<!-- floating segmented navigation -->
+	<div id="nav-frame"></div>
+	<div id="nav">
+		<div class="nav-button" id="nav-settings" title="Settings"><span class="nav-icon nav-icon-settings"></span><span class="nav-label">Settings</span></div>
+		<div class="nav-button selected" id="nav-home" title="Home"><span class="nav-icon nav-icon-home"></span><span class="nav-label">Home</span></div>
+		<div class="nav-button last" id="nav-logs" title="Logs"><span class="nav-icon nav-icon-logs"></span><span class="nav-label">Logs</span></div>
+	</div>
+
+	<!-- The connection details, over the page. RmlUi has no modal window, so
+	     this is a panel that is hidden until the Info button asks for it: the
+	     dialog's contents are written by UpdateConnectionInfo() from the same
+	     numbers the Dear ImGui popup prints.
+	     It comes last in the page, not where it belongs in reading order: RmlUi
+	     paints a child in tree order unless the child is in its own stacking
+	     context, so an overlay placed before the strip and the navigation was
+	     dimmed *under* them. Being last is the reliable way to be on top. Its
+	     `hidden` class is what closes it. -->
+
+
+</div>
+		</div>
+
+	<div id="transport-overlay" class="hidden">
+		<div id="transport-dialog">
+			<div id="transport-head">
+				<span class="title">Protocol</span>
+				<div class="spacer"></div>
+				<div class="icon-button icon-close" id="transport-close" title="Close"></div>
+			</div>
+			<div id="transport-body">
+				<span class="dialog-caption">Route</span>
+				<div id="protocol-list" class="dialog-list"></div>
+				<span class="dialog-caption">Additional exits</span>
+				<div id="chain-list" class="dialog-list"></div>
+			</div>
+			<!-- Test All acts on all routes, not on the Auto card. -->
+			<div id="transport-foot">
+				<button class="tool-button" id="chain-add"><span>Add exit</span></button>
+				<div class="spacer"></div>
+				<button class="tool-button" id="protocol-test-all" data-protocol-test-all="1"><span>Test All</span></button>
+				<button class="tool-button last" id="transport-done"><span>Done</span></button>
+			</div>
+		</div>
+	</div>
+
+	<div id="info-overlay" class="hidden">
+		<div id="info-dialog">
+			<div id="info-head">
+				<span class="title">Connection info</span>
+				<div class="spacer"></div>
+				<div class="icon-button icon-close" id="info-close" title="Close"></div>
+			</div>
+			<div id="info-body"></div>
+		</div>
+	</div>
+
+<div id="connection-error-overlay" class="hidden">
+    <div id="connection-error-dialog" role="dialog" aria-modal="true" aria-labelledby="connection-error-title">
+        <div id="connection-error-title">Connection error</div>
+        <div id="connection-error-intro">The connection encountered a problem.</div>
+        <div id="connection-error-detail"></div>
+        <div id="connection-error-hint">See Logs for more information.</div>
+        <button id="connection-error-close" tab-index="auto">Close</button>
+    </div>
+</div>
+</body>
+</rml>

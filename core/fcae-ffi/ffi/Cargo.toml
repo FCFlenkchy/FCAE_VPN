@@ -63,6 +63,7 @@ tor = ["aether", "fcae-bridge-aether/tor"]
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 fcae-abi.workspace = true
 fcae-runtime.workspace = true
+tokio.workspace = true
 fcae-sponsor.workspace = true
 fcae-go-bridge = { workspace = true, optional = true }
 fcae-bridge-aether = { workspace = true, optional = true }
@@ -82,3 +83,6 @@ serde_json.workspace = true
 
 [build-dependencies]
 fcae-build.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true

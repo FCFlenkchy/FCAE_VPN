@@ -12,6 +12,9 @@ path = "src/lib.rs"
 
 [features]
 default = []
+# Linux live-probe needs the isolated Cronet object at the final link;
+# see tests/live_probe.rs for the explicit cargo rustc invocation.
+live-probe = []
 
 [dependencies]
 fcae-abi.workspace = true
@@ -22,3 +25,6 @@ fcae-go-bridge = { workspace = true, features = ["singbox"] }
 async-trait.workspace = true
 log.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

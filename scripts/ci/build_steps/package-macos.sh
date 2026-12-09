@@ -9,6 +9,7 @@ mkdir -p "$APP/Contents/Resources"
 
 cp build/fcaevpn "$APP/Contents/MacOS/fcaevpn"
 chmod +x "$APP/Contents/MacOS/fcaevpn"
+if [ -d build/fcae_ui ]; then cp -R build/fcae_ui "$APP/Contents/MacOS/fcae_ui"; fi
 # Desktop Psiphon shares the statically linked Go archive with tun2socks.
 
 # cronet, the Chromium network stack behind sing-box's naive outbound, is a

@@ -121,6 +121,12 @@ public:
         ui_.routing();
     }
     void picker() { poll(); ui_.picker(); }
+    void renderer_open() { poll(); const auto support=local_support(); ui_.capabilities(support.enforcement,support.inventory,support.explanation);ui_.renderer_open(); }
+    UiAppRoutingSnapshot renderer_snapshot() { poll(); auto out=ui_.renderer_snapshot();if(!flow_message_.empty())out.message=flow_message_;return out; }
+    bool renderer_mode(int mode) {poll();return ui_.renderer_mode(mode) && ui_.restore_if_unaccepted();}
+    bool renderer_toggle(const std::string& id) {poll();return ui_.renderer_toggle(id) && ui_.restore_if_unaccepted();}
+    bool renderer_add(const std::string& id) {poll();return ui_.renderer_add(id) && ui_.restore_if_unaccepted();}
+
 private:
     AppRoutingUi ui_;
     bool flow_active_ = false;

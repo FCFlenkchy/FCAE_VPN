@@ -28,7 +28,12 @@ for dir in artifacts/*/; do
       # upload/download-artifact do not preserve Unix modes; the
       # unzipped binary must run without a chmod detour.
       find . -maxdepth 1 -type f -name 'FCAE_VPN-*' ! -name '*.asc' ! -name '*.exe' -exec chmod +x {} +
-      zip -9 -j "../../release-zips/${zip_name}" ./*
+      if [ -d fcae_ui ]; then
+        # Windows RmlUi documents retain their relative paths beside the exe.
+        zip -9 -r "../../release-zips/${zip_name}" ./*
+      else
+        zip -9 -j "../../release-zips/${zip_name}" ./*
+      fi
     )
     echo "Created release-zips/${zip_name}"
     unzip -l "release-zips/${zip_name}" | head -20

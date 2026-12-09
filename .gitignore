@@ -52,3 +52,8 @@ target/
 # Generated iOS project and icon assets
 /ios/FCAE.xcodeproj/
 /ios/Assets.xcassets/
+
+# The small, licensed bidirectional engine is vendored with the UI.
+!src_cpp/third_party/
+!src_cpp/third_party/sheenbidi/
+!src_cpp/third_party/sheenbidi/**

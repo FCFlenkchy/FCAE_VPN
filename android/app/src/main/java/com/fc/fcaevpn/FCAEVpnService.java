@@ -73,6 +73,7 @@ public class FCAEVpnService extends VpnService {
     /** Retains a Psiphon TUN start until the Psiphon service supplies live ports, even if the Activity closes. */
     private volatile Intent pendingPsiphonStart;
     private static final String TAG = "FCAE_VPN";
+    private SessionWakeLock sessionWakeLock;
 
     /** A connect may stay unresolved this long before it is declared dead. */
     private static final long CONNECT_WATCHDOG_MS = 60000L;
@@ -605,6 +606,7 @@ public class FCAEVpnService extends VpnService {
      * the tile or the notification died on a toast nobody could act on.
      */
     private void endStartForVpnConsent() {
+        if (sessionWakeLock != null) sessionWakeLock.release();
         Log.w(TAG, "the VPN slot is not ours; only the Activity can ask for it");
         handler.removeCallbacks(connectWatchdog);
         uiConnecting = false;
@@ -829,6 +831,7 @@ public class FCAEVpnService extends VpnService {
     @Override
     public void onCreate() {
         super.onCreate();
+        sessionWakeLock = new SessionWakeLock(this, "tun");
         ProxyNotification.clearLegacyPsiphonNotification(this);
         instance = this;
 
@@ -1226,6 +1229,7 @@ public class FCAEVpnService extends VpnService {
             return;
         }
 
+        sessionWakeLock.acquire();
         synchronized (cmdLock) {
             if (vpnPaused) {
                 if (engineOpInFlight) {
@@ -1283,6 +1287,8 @@ public class FCAEVpnService extends VpnService {
     }
 
     private void showReady() {
+        if (!running && !vpnPaused && vpnThread == null && sessionWakeLock != null)
+            sessionWakeLock.release();
         uiConnecting = false;
         notification.show(VpnNotification.zeroTrafficText(), VpnNotification.BUTTONS_PAUSED);
         startFg(notification.build(VpnNotification.zeroTrafficText(), VpnNotification.BUTTONS_PAUSED));
@@ -1343,6 +1349,7 @@ public class FCAEVpnService extends VpnService {
 
     private void preparePsiphonConnect(Intent intent) {
         if (running || vpnThread != null) return;
+        sessionWakeLock.acquire();
         disconnectFromUi = false;
         remoteDisconnect = false;
         killProcessOnCleanup = false;
@@ -1374,6 +1381,9 @@ public class FCAEVpnService extends VpnService {
         final int tunMtu = intent.getIntExtra("tunMtu", 1500);
         if (tunMtu < 1280 || tunMtu > 9000) {
             Log.e(TAG, "Invalid TUN MTU: " + tunMtu);
+            if (sessionWakeLock != null) sessionWakeLock.release();
+            synchronized (cmdLock) { engineOpInFlight = false; }
+            showReady();
             return;
         }
 
@@ -1681,6 +1691,7 @@ public class FCAEVpnService extends VpnService {
     }
 
     private synchronized void fullShutdown(boolean fromUi) {
+        if (sessionWakeLock != null) sessionWakeLock.release();
         if (fromUi) disconnectFromUi = true;
         notificationPause = false;
         holdConnectedUi = false;
@@ -2422,6 +2433,7 @@ public class FCAEVpnService extends VpnService {
 
     @Override
     public void onDestroy() {
+        if (sessionWakeLock != null) sessionWakeLock.release();
         replayLoading = false;
         ++replayLoadGeneration;
         replayDeferredStart = null;

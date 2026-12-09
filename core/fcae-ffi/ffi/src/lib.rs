@@ -31,6 +31,7 @@ use once_cell::sync::OnceCell;
 use parking_lot::Mutex;
 
 mod logger;
+mod profile_test_jobs;
 #[cfg(target_os="macos")]
 mod macos_app_routing;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -897,9 +898,15 @@ pub unsafe extern "C" fn fcae_start(cfg: *const FcaeConfig) -> FcaeStatus {
 #[no_mangle]
 pub unsafe extern "C" fn fcae_start_with_app_routing(cfg:*const FcaeConfig,routing:*const c_char)->FcaeStatus {
     guard("fcae_start_with_app_routing", move || {
-        log::info!("[session] start requested; parsing configuration");
+        let parsed = config::parse(cfg)?;
+        start_parsed_session(parsed, routing)
+    })
+}
+
+// Shared by normal starts and retained Auto attempts. `routing` remains valid
+// for this synchronous call and is copied before the session worker starts.
+unsafe fn start_parsed_session(mut parsed: config::SessionConfig, routing: *const c_char) -> Result<(), CoreError> {
         let rt = runtime()?;
-        let mut parsed = config::parse(cfg)?;
         if parsed.destinations.is_some(){
             if !fcae_destination_routing_available(){return Err(CoreError::BackendUnavailable("destination routing requires embedded sing-box and a packet/flow bridge"));}
             if parsed.mode!=FcaeMode::Tun{return Err(CoreError::InvalidConfig("destination split routing requires VPN/TUN mode".into()));}
@@ -944,7 +951,7 @@ pub unsafe extern "C" fn fcae_start_with_app_routing(cfg:*const FcaeConfig,routi
         fcae_sponsor::set_proxy(sponsor_proxy);
         fcae_sponsor::set_connected(false);
         Ok(())
-    })
+
 }
 
 /// Cancel the session and abort TUN descriptors without waiting for native
@@ -1548,8 +1555,8 @@ pub unsafe extern "C" fn fcae_fetch_subscription(
 /// [`fcae_fetch_subscription`], which also writes the names the server gives
 /// the feed: its `profile-title` response header, decoded, into `title`, and
 /// the file name it sends the document under (`Content-Disposition`, without
-/// directory and extension) into `file_name`. Each receives "" when the server
-/// sent none or the fetch failed. The UI names an imported group after them.
+/// directory and extension) into `file_name`, falling back to an explicit URL
+/// fragment. Each receives "" when unavailable or the fetch failed. The UI names an imported group after them.
 ///
 /// # Safety
 /// As [`fcae_fetch_subscription`]; `title` must be NULL or point to `title_cap`
@@ -1614,6 +1621,318 @@ unsafe fn fetch_subscription(
         }
     }
     fits
+}
+
+/// Probe an existing IPv4 loopback SOCKS5 endpoint. This does not start a
+/// session or reserve its engines; its caller owns the endpoint and must keep
+/// it alive throughout the call. A failed HTTP check returns UINT32_MAX.
+/// # Safety
+/// `out_ms` must point to a writable u32. This blocks and belongs on a worker.
+#[no_mangle]
+pub unsafe extern "C" fn fcae_probe_loopback_socks(port: u16, out_ms: *mut u32) -> FcaeStatus {
+    guard("fcae_probe_loopback_socks", || {
+        if out_ms.is_null() { return Err(CoreError::NullArgument("out_ms")); }
+        *out_ms = u32::MAX;
+        if port == 0 { return Err(CoreError::InvalidConfig("SOCKS port must not be zero".into())); }
+        let address = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port));
+        if let Some(ms) = fcae_runtime::proxy_cores::measure_socks_request_rtt(address) {
+            *out_ms = ms;
+        }
+        Ok(())
+    })
+}
+
+/// Start and probe a complete temporary route while the primary session is idle.
+fn test_route_config(mut candidate: config::SessionConfig) -> Result<Option<u32>, CoreError> {
+    // No TUN/routes are installed by an isolated check. Native core
+    // documents may contain other services or fixed listeners, so refuse
+    // them rather than pretending they are safe isolated instances.
+    let native = |profile: &fcae_runtime::proxy_cores::CoreProfile|
+        !matches!(profile, fcae_runtime::proxy_cores::CoreProfile::Link(_));
+    if candidate.core.profile.as_ref().is_some_and(native)
+        || candidate.chain.iter().any(|hop| hop.core.as_ref().is_some_and(|entry| native(&entry.profile))) {
+        return Err(CoreError::InvalidConfig("Testing native core documents safely is not supported yet".into()));
+    }
+    let timeout = candidate.tor_start_timeout().max(candidate.start_timeout()) + std::time::Duration::from_secs(15);
+    candidate.mode = FcaeMode::Proxy;
+    candidate.lan_sharing = false;
+    candidate.http_port = 0;
+    if candidate.socks_port == 0 { candidate.internal_socks = true; }
+    runtime()?.supervisor.with_idle_engines(|| {
+        let telemetry = std::sync::Arc::new(fcae_runtime::telemetry::TelemetryCell::new());
+        let mut supervisor_config = fcae_runtime::session::SupervisorConfig::default();
+        supervisor_config.auto_reconnect = false;
+        let temporary = fcae_runtime::session::Supervisor::new(telemetry.clone(), supervisor_config);
+        temporary.start(candidate)?;
+        struct TemporaryGuard<'a>(&'a fcae_runtime::session::Supervisor);
+        impl Drop for TemporaryGuard<'_> {
+        fn drop(&mut self) {
+            let _ = self.0.stop();
+            // The primary engine barrier remains held until cleanup
+            // finishes, including during panic unwinding.
+            while !self.0.wait_stopped(std::time::Duration::from_secs(1)) {}
+        }
+        }
+        let _cleanup = TemporaryGuard(&temporary);
+        let start = std::time::Instant::now();
+        let result = loop {
+        let snapshot = telemetry.snapshot();
+        if snapshot.state == FcaeState::Connected {
+            // A carrier can report Connected before its downstream
+            // chain has published the final endpoint.
+            if let Some(endpoint) = temporary.final_socks_endpoint() {
+            break Ok(fcae_runtime::proxy_cores::measure_socks_request_rtt(endpoint));
+            }
+        }
+        if snapshot.state == FcaeState::Error || !temporary.is_running() {
+            let message = if snapshot.last_error.is_empty() { "The route failed to start".to_string() } else { snapshot.last_error };
+            break Err(CoreError::StartFailed(message));
+        }
+        if start.elapsed() >= timeout {
+            break Err(CoreError::Timeout(timeout));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        result
+    })
+}
+
+/// Blocking complete-route test. The input storage must stay live for this call.
+/// # Safety
+/// `cfg` points to a readable FcaeConfig and `out_ms` to a writable u32.
+#[no_mangle]
+pub unsafe extern "C" fn fcae_test_route(cfg: *const FcaeConfig, out_ms: *mut u32) -> FcaeStatus {
+    guard("fcae_test_route", || {
+        if out_ms.is_null() { return Err(CoreError::NullArgument("out_ms")); }
+        *out_ms = u32::MAX;
+        let candidate = config::parse(cfg)?;
+        if let Some(ms) = test_route_config(candidate)? { *out_ms = ms; }
+        Ok(())
+    })
+}
+
+/// Start a prepared real session and retain it only if its final SOCKS proxy
+/// answers the check. On failure the session is stopped and fully drained
+/// before the next candidate can start. The handle is always consumed.
+/// Desktop hosts use this only when they own the actual session lifecycle.
+/// # Safety
+/// `handle` is a uniquely owned prepared snapshot; `routing` is null or valid
+/// UTF-8 JSON; `out_ms` is writable.
+#[no_mangle]
+pub unsafe extern "C" fn fcae_auto_route_run(
+    handle: *mut std::ffi::c_void, routing: *const c_char, out_ms: *mut u32,
+) -> FcaeStatus {
+    guard("fcae_auto_route_run", || {
+        if handle.is_null() { return Err(CoreError::NullArgument("handle")); }
+        let mut candidate = *Box::from_raw(handle.cast::<config::SessionConfig>());
+        if out_ms.is_null() { return Err(CoreError::NullArgument("out_ms")); }
+        *out_ms = u32::MAX;
+        if candidate.socks_port == 0 { candidate.internal_socks = true; }
+        let timeout = candidate.tor_start_timeout().max(candidate.start_timeout()) + std::time::Duration::from_secs(15);
+        let rt = runtime()?;
+        start_parsed_session(candidate, routing)?;
+        struct FailedAttempt<'a> { rt: &'a Runtime, keep: bool }
+        impl Drop for FailedAttempt<'_> {
+            fn drop(&mut self) {
+                if !self.keep {
+                    let _ = self.rt.supervisor.stop();
+                    while !self.rt.supervisor.wait_stopped(std::time::Duration::from_secs(1)) {}
+                    fcae_sponsor::set_connected(false);
+                    fcae_sponsor::set_proxy(None);
+                }
+            }
+        }
+        let mut cleanup = FailedAttempt { rt, keep: false };
+        let begin = std::time::Instant::now();
+        loop {
+            let snapshot = rt.telemetry.snapshot();
+            if snapshot.state == FcaeState::Connected {
+                if let Some(endpoint) = rt.supervisor.final_socks_endpoint() {
+                    if let Some(ms) = fcae_runtime::proxy_cores::measure_socks_request_rtt(endpoint) {
+                        // A stop concurrent with the probe cannot be promoted.
+                        if rt.supervisor.is_running() && rt.telemetry.snapshot().state == FcaeState::Connected {
+                            *out_ms = ms; cleanup.keep = true;
+                        }
+                    }
+                    return Ok(());
+                }
+            }
+            if snapshot.state == FcaeState::Error || !rt.supervisor.is_running() { return Ok(()); }
+            if begin.elapsed() >= timeout { return Ok(()); }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    })
+}
+
+/// Parse and own a route snapshot synchronously so it can move to a worker.
+/// # Safety
+/// `cfg` and its strings must be readable for this call; `out` writable.
+#[no_mangle]
+pub unsafe extern "C" fn fcae_test_route_prepare(cfg: *const FcaeConfig, out: *mut *mut std::ffi::c_void) -> FcaeStatus {
+    guard("fcae_test_route_prepare", || {
+        if out.is_null() { return Err(CoreError::NullArgument("out")); }
+        *out = std::ptr::null_mut();
+        let candidate = config::parse(cfg)?;
+        *out = Box::into_raw(Box::new(candidate)).cast();
+        Ok(())
+    })
+}
+
+/// Run and consume a prepared snapshot on a worker, even on failure.
+/// # Safety
+/// `handle` must be a live, uniquely owned pointer returned by prepare.
+#[no_mangle]
+pub unsafe extern "C" fn fcae_test_route_run(handle: *mut std::ffi::c_void, out_ms: *mut u32) -> FcaeStatus {
+    guard("fcae_test_route_run", || {
+        if handle.is_null() { return Err(CoreError::NullArgument("handle")); }
+        let candidate = *Box::from_raw(handle.cast::<config::SessionConfig>());
+        if out_ms.is_null() { return Err(CoreError::NullArgument("out_ms")); }
+        *out_ms = u32::MAX;
+        if let Some(ms) = test_route_config(candidate)? { *out_ms = ms; }
+        Ok(())
+    })
+}
+
+/// Discard an unused snapshot. NULL is accepted.
+/// # Safety
+/// Non-NULL handle must be a uniquely owned pointer returned by prepare.
+#[no_mangle]
+pub unsafe extern "C" fn fcae_test_route_discard(handle: *mut std::ffi::c_void) {
+    if !handle.is_null() { drop(Box::from_raw(handle.cast::<config::SessionConfig>())); }
+}
+
+/// Blocking test of a saved share-link profile. Call from a worker thread.
+/// On a successful call UINT32_MAX means the request did not succeed.
+#[no_mangle]
+pub unsafe extern "C" fn fcae_core_test_profile(
+    text: *const c_char, backend: i32, out_ms: *mut u32,
+) -> FcaeStatus {
+    guard("fcae_core_test_profile", || {
+        if text.is_null() { return Err(CoreError::NullArgument("text")); }
+        if out_ms.is_null() { return Err(CoreError::NullArgument("out_ms")); }
+        *out_ms = u32::MAX;
+        let backend = FcaeBackend::try_from(backend as u32)
+            .map_err(|_| CoreError::InvalidConfig("invalid core backend".into()))?;
+        let input = CStr::from_ptr(text).to_str()
+            .map_err(|_| CoreError::InvalidConfig("config is not UTF-8".into()))?;
+        let profile = fcae_runtime::saved_configs::check_config(backend, input)
+            .map_err(CoreError::InvalidConfig)?;
+        runtime()?.supervisor.with_idle_engines(|| {
+            let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()
+                .map_err(|e| CoreError::Internal(format!("cannot create test runtime: {e}")))?;
+            #[cfg(feature = "mihomo")]
+            if backend == FcaeBackend::Mihomo {
+                fcae_bridge_mihomo::prepare_tun(&fcae_runtime::config::SessionConfig::default())?;
+            }
+            let result: Result<Option<u32>, CoreError> = match backend {
+                #[cfg(feature = "xray")]
+                FcaeBackend::Xray => rt.block_on(fcae_runtime::proxy_cores::test_saved_profile::<fcae_bridge_xray::XrayDialect>(backend, profile)),
+                #[cfg(feature = "singbox")]
+                FcaeBackend::SingBox => rt.block_on(fcae_runtime::proxy_cores::test_saved_profile::<fcae_bridge_singbox::SingBoxDialect>(backend, profile)),
+                #[cfg(feature = "mihomo")]
+                FcaeBackend::Mihomo => rt.block_on(fcae_runtime::proxy_cores::test_saved_profile::<fcae_bridge_mihomo::MihomoDialect>(backend, profile)),
+                _ => Err(CoreError::BackendUnavailable("selected test core")),
+            };
+            if let Some(ms) = result? { *out_ms = ms; }
+            Ok(())
+        })
+    })
+}
+
+// Result/lease access is intentionally independent of the engine lifetime:
+// the UI can restore saved results before fcae_init.
+#[no_mangle]
+pub extern "C" fn fcae_core_test_try_begin() -> bool { guard_value("test lease", false, profile_test_jobs::try_begin) }
+#[no_mangle]
+pub extern "C" fn fcae_core_test_finish() { guard_value("test lease finish", (), profile_test_jobs::finish) }
+#[no_mangle]
+pub extern "C" fn fcae_core_test_busy() -> bool { guard_value("test lease busy", true, profile_test_jobs::busy) }
+#[no_mangle]
+pub extern "C" fn fcae_core_test_results_clear() { guard_value("test results clear", (), profile_test_jobs::clear) }
+#[no_mangle]
+pub unsafe extern "C" fn fcae_core_test_result_put(backend:i32, config:*const c_char, ms:i64, error:*const c_char) -> bool {
+    guard_value("test result put", false, || {
+        if config.is_null() { return false; }
+        let error=if error.is_null() { String::new() } else { CStr::from_ptr(error).to_string_lossy().into_owned() };
+        profile_test_jobs::put(backend,CStr::from_ptr(config),ms,error); true
+    })
+}
+#[no_mangle]
+pub unsafe extern "C" fn fcae_core_test_result_get(backend:i32, config:*const c_char, ms:*mut i64, error:*mut c_char, capacity:u32) -> bool {
+    guard_value("test result get", false, || {
+        if config.is_null() || ms.is_null() || (capacity>0 && error.is_null()) { return false; }
+        let Some((value,message))=profile_test_jobs::get(backend,CStr::from_ptr(config)) else { return false; };
+        *ms=value;
+        if capacity>0 {
+            let bytes=message.as_bytes(); let count=bytes.len().min((capacity-1) as usize);
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(),error.cast::<u8>(),count); *error.add(count)=0;
+        }
+        true
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn fcae_route_test_result_put(route:i32, ms:i64) -> bool {
+    guard_value("route result put", false, || { if route<0 { return false; } profile_test_jobs::route_put(route,ms); true })
+}
+#[no_mangle]
+pub unsafe extern "C" fn fcae_route_test_result_get(route:i32, ms:*mut i64) -> bool {
+    guard_value("route result get", false, || {
+        if route<0 || ms.is_null() { return false; }
+        let Some(value)=profile_test_jobs::route_get(route) else { return false; }; *ms=value; true
+    })
+}
+
+/// One saved-profile test submitted to the background worker.
+#[repr(C)]
+pub struct FcaeCoreTestRequest { config: *const c_char, backend: i32 }
+type FcaeCoreTestCallback = unsafe extern "C" fn(u32, u32, *const c_char, *mut c_void);
+
+/// Copy a batch and run it sequentially on a Rust-owned thread.
+/// # Safety
+/// jobs points to count valid entries and NUL-terminated config strings. The
+/// callback and user_data stay valid until the final UINT32_MAX callback. The
+/// callback must not unwind across the C ABI.
+#[no_mangle]
+pub unsafe extern "C" fn fcae_core_test_profiles_async(
+    jobs: *const FcaeCoreTestRequest, count: u32,
+    callback: Option<FcaeCoreTestCallback>, user_data: *mut c_void,
+) -> FcaeStatus {
+    guard("fcae_core_test_profiles_async", || {
+        if jobs.is_null() { return Err(CoreError::NullArgument("jobs")); }
+        let callback = callback.ok_or(CoreError::NullArgument("callback"))?;
+        if count == 0 || count > 10000 { return Err(CoreError::InvalidConfig("invalid test batch size".into())); }
+        let mut copied = Vec::with_capacity(count as usize);
+        for job in std::slice::from_raw_parts(jobs, count as usize) {
+            if job.config.is_null() { return Err(CoreError::NullArgument("config")); }
+            copied.push(profile_test_jobs::Profile { backend: job.backend, text: CStr::from_ptr(job.config).to_owned() });
+        }
+        let keys = copied.clone();
+        if !profile_test_jobs::try_begin() { return Err(CoreError::AlreadyRunning); }
+        // Opaque data belongs to the C caller. It must remain valid to completion.
+        let context = user_data as usize;
+        let spawned = profile_test_jobs::spawn(copied,
+            |job| {
+                let mut ms=u32::MAX;
+                let status=unsafe { fcae_core_test_profile(job.text.as_ptr(),job.backend,&mut ms) };
+                if matches!(status,FcaeStatus::Ok) { Ok(ms) } else {
+                    let p=fcae_last_error();
+                    Err(if p.is_null() { "Test failed".to_owned() } else { unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned() })
+                }
+            },
+            move |index, result| {
+                let (ms, error)=match result { Ok(ms)=>(ms,String::new()), Err(e)=>(u32::MAX,e) };
+                if let Some(key)=keys.get(index as usize) {
+                    profile_test_jobs::put(key.backend,&key.text,if ms==u32::MAX {-1} else {i64::from(ms)},error.clone());
+                }
+                let error=CString::new(error.replace('\0', " ")).unwrap_or_default();
+                unsafe { callback(index,ms,error.as_ptr(),context as *mut c_void); }
+            },
+            move || { profile_test_jobs::finish(); unsafe { callback(u32::MAX,u32::MAX,std::ptr::null(),context as *mut c_void); } },
+        );
+        if let Err(e)=spawned { profile_test_jobs::finish(); return Err(CoreError::Internal(format!("cannot start profile test worker: {e}"))); }
+        Ok(())
+    })
 }
 
 /// Preflights one saved core config without starting a runtime, so the config
@@ -2746,3 +3065,139 @@ pub extern "system" fn fcae_wintun_load_library() -> *mut std::ffi::c_void {
         Err(error)=>{log::error!("[tun] shared Wintun loader failed: {error}");std::ptr::null_mut()}
     }
 }
+
+#[cfg(test)]
+mod loopback_probe_ffi_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::{Ipv4Addr, TcpListener};
+    use std::time::Duration;
+
+    #[test]
+    fn route_test_rejects_null_arguments() {
+        let mut latency = 0;
+        assert_eq!(unsafe { fcae_test_route(std::ptr::null(), &mut latency) }, FcaeStatus::NullArgument);
+        assert_eq!(latency, u32::MAX);
+        assert_eq!(unsafe { fcae_test_route(std::ptr::null(), std::ptr::null_mut()) }, FcaeStatus::NullArgument);
+    }
+
+    // Real supervisor and C ABI, with an in-process fake backend/SOCKS peer.
+    // This checks ownership and teardown, not a public VPN or TUN device.
+    #[cfg(not(feature = "aether"))]
+    #[test]
+    fn auto_retains_passing_session_and_drains_failure() {
+        use async_trait::async_trait;
+        use fcae_runtime::backend::{Backend, BackendContext, BackendHandle, BackendId, Capabilities, Endpoints};
+        use fcae_runtime::error::Result as RuntimeResult;
+        use std::sync::{Arc, atomic::{AtomicBool, AtomicUsize, Ordering}};
+        static GOOD: AtomicBool = AtomicBool::new(false);
+        static STARTS: AtomicUsize = AtomicUsize::new(0);
+        static STOPS: AtomicUsize = AtomicUsize::new(0);
+        struct Fixture;
+        struct Handle { addr: std::net::SocketAddr }
+        #[async_trait]
+        impl BackendHandle for Handle {
+            fn endpoints(&self) -> Endpoints { Endpoints { socks: Some(self.addr), http: None, peer_ip: None, udp: false, psiphon_dns: false } }
+            async fn wait(&self) -> RuntimeResult<()> { std::future::pending().await }
+            async fn stop(&self, _: Duration) -> RuntimeResult<()> { STOPS.fetch_add(1, Ordering::SeqCst); Ok(()) }
+        }
+        #[async_trait]
+        impl Backend for Fixture {
+            fn id(&self) -> BackendId { BackendId::Aether }
+            fn capabilities(&self) -> Capabilities { Capabilities { socks: true, ..Capabilities::NONE } }
+            async fn start(&self, _: BackendContext) -> RuntimeResult<Box<dyn BackendHandle>> {
+                STARTS.fetch_add(1, Ordering::SeqCst);
+                let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+                let addr = listener.local_addr().unwrap();
+                let good = GOOD.load(Ordering::SeqCst);
+                std::thread::spawn(move || {
+                    for _ in 0..if good { 1 } else { 3 } {
+                        let (mut stream, _) = listener.accept().unwrap();
+                        stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                        let mut greeting = [0;3]; stream.read_exact(&mut greeting).unwrap();
+                        stream.write_all(&[5,0]).unwrap();
+                        let mut request = [0;5]; stream.read_exact(&mut request).unwrap();
+                        let mut tail = vec![0;request[4] as usize+2]; stream.read_exact(&mut tail).unwrap();
+                        stream.write_all(&[5,0,0,1,127,0,0,1,0,80]).unwrap();
+                        for _ in 0..if good { 2 } else { 1 } {
+                            let mut header = Vec::new();
+                            while !header.ends_with(b"\r\n\r\n") {
+                                let mut ch=[0]; stream.read_exact(&mut ch).unwrap(); header.push(ch[0]);
+                            }
+                            stream.write_all(if good { b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n" } else { b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n" }).unwrap();
+                        }
+                    }
+                });
+                Ok(Box::new(Handle { addr }))
+            }
+        }
+        let options = FcaeInitOptions {
+            struct_size: std::mem::size_of::<FcaeInitOptions>() as u32,
+            abi_version: fcae_abi::FCAE_ABI_VERSION,
+            log_cb: None, state_cb: None, user_data: std::ptr::null_mut(),
+            max_log_level: fcae_abi::FcaeLogLevel::Info,
+            native_lib_dir: std::ptr::null(), _reserved: [0; 4],
+        };
+        assert_eq!(unsafe { fcae_init(&options) }, FcaeStatus::Ok);
+        fcae_runtime::registry::register(FcaeBackend::Aether, || Arc::new(Fixture));
+        let run = || {
+            let mut cfg = config::SessionConfig::default(); cfg.mode = FcaeMode::Proxy;
+            let handle = Box::into_raw(Box::new(cfg)).cast();
+            let mut ms = u32::MAX;
+            assert_eq!(unsafe { fcae_auto_route_run(handle, std::ptr::null(), &mut ms) }, FcaeStatus::Ok);
+            ms
+        };
+        assert_eq!(run(), u32::MAX);
+        assert!(!runtime().unwrap().supervisor.is_running());
+        assert_eq!(STOPS.load(Ordering::SeqCst), 1);
+        GOOD.store(true, Ordering::SeqCst);
+        assert_ne!(run(), u32::MAX);
+        assert!(runtime().unwrap().supervisor.is_running());
+        assert_eq!(STARTS.load(Ordering::SeqCst), 2);
+        assert_eq!(STOPS.load(Ordering::SeqCst), 1);
+        assert_eq!(fcae_stop(), FcaeStatus::Ok);
+        assert!(runtime().unwrap().supervisor.wait_stopped(Duration::from_secs(5)));
+        assert_eq!(STOPS.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn null_and_zero_are_rejected() {
+        let mut latency = 42;
+        assert_eq!(unsafe { fcae_probe_loopback_socks(0, &mut latency) }, FcaeStatus::InvalidConfig);
+        assert_eq!(latency, u32::MAX);
+        assert_eq!(unsafe { fcae_probe_loopback_socks(1, std::ptr::null_mut()) }, FcaeStatus::NullArgument);
+    }
+
+    #[test]
+    fn sends_actual_http_request_via_socks() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut greeting = [0; 3]; stream.read_exact(&mut greeting).unwrap();
+            assert_eq!(greeting, [5,1,0]); stream.write_all(&[5,0]).unwrap();
+            let mut request = [0; 5]; stream.read_exact(&mut request).unwrap();
+            assert_eq!(&request[..4], &[5,1,0,3]);
+            let mut rest = vec![0; request[4] as usize + 2]; stream.read_exact(&mut rest).unwrap();
+            stream.write_all(&[5,0,0,1,127,0,0,1,0,80]).unwrap();
+            for _ in 0..2 {
+                let mut headers = Vec::new();
+                while !headers.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0]; stream.read_exact(&mut byte).unwrap(); headers.push(byte[0]);
+                    assert!(headers.len() < 4096);
+                }
+                assert!(headers.starts_with(b"GET /generate_204 HTTP/1.1\r\n"));
+                stream.write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n").unwrap();
+            }
+        });
+        let mut latency = u32::MAX;
+        assert_eq!(unsafe { fcae_probe_loopback_socks(port, &mut latency) }, FcaeStatus::Ok);
+        assert_ne!(latency, u32::MAX);
+        server.join().unwrap();
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/support/profile_test_ffi.rs"]
+mod profile_test_ffi_tests;

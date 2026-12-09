@@ -35,6 +35,13 @@ public:
     void discard_inventory() { routing_.discard_inventory(); }
     void routing() { routing_.routing(); }
     void picker() { routing_.picker(); }
+    void renderer_open() { routing_.renderer_open(); }
+    UiAppRoutingSnapshot renderer_snapshot() { auto out=routing_.renderer_snapshot();out.android_controls=true;out.tile=tile_;out.widgets=widgets_;return out; }
+    bool renderer_control(bool tile,bool enabled) { if(!routing_.loaded())return false;if(tile)tile_=enabled;else widgets_=enabled;routing_.commit();return true; }
+    bool renderer_mode(int mode) { return routing_.renderer_mode(mode); }
+    bool renderer_toggle(const std::string& id) { return routing_.renderer_toggle(id); }
+    bool renderer_add(const std::string& id) { return routing_.renderer_add(id); }
+
     void controls() {
         routing_.ensure_loaded();
         ImGui::BeginDisabled(!routing_.loaded());

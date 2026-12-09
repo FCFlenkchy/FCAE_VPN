@@ -186,7 +186,16 @@ fn routable(ip: IpAddr) -> bool {
 pub fn bypass_peers(peer_ip: Option<&str>) -> Vec<IpAddr> {
     let mut peers: Vec<IpAddr> = Vec::new();
     for entry in peer_ip.unwrap_or_default().split(',') {
-        let Ok(ip) = entry.trim().parse::<IpAddr>() else { continue };
+        let entry = entry.trim();
+        // Engines may report either an address or a socket endpoint. Both
+        // must bypass the TUN or carrier traffic can loop into itself.
+        let ip = match entry.parse::<IpAddr>() {
+            Ok(ip) => ip,
+            Err(_) => match entry.parse::<std::net::SocketAddr>() {
+                Ok(endpoint) => endpoint.ip(),
+                Err(_) => continue,
+            },
+        };
         if !routable(ip) || peers.contains(&ip) {
             continue;
         }
@@ -199,8 +208,10 @@ pub fn bypass_peers(peer_ip: Option<&str>) -> Vec<IpAddr> {
 /// pinned carrier endpoint keeps the first position.
 pub fn append_bypass(peer_ip: Option<&str>, extra: &[IpAddr]) -> Option<String> {
     let mut list = peer_ip.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
-    let present = bypass_peers(peer_ip);
-    for ip in extra.iter().filter(|ip| routable(**ip) && !present.contains(ip)) {
+    let mut present = bypass_peers(peer_ip);
+    for ip in extra.iter().filter(|ip| routable(**ip)) {
+        if present.contains(ip) { continue; }
+        present.push(*ip);
         let list = list.get_or_insert_with(String::new);
         if !list.is_empty() {
             list.push(',');
@@ -330,6 +341,7 @@ mod tests {
         );
         assert!(bypass_peers(None).is_empty());
         assert!(bypass_peers(Some("")).is_empty());
+        assert_eq!(bypass_peers(Some("[2001:db8::1]:443,2001:db8::1,127.0.0.1:1")), vec!["2001:db8::1".parse::<IpAddr>().unwrap()]);
     }
 
     #[test]
@@ -342,5 +354,6 @@ mod tests {
         assert_eq!(append_bypass(None, &proxy[..1]).as_deref(), Some("10.0.0.1"));
         assert_eq!(append_bypass(None, &[IpAddr::from([127, 0, 0, 1])]), None);
         assert_eq!(append_bypass(Some(" "), &[]), None);
+        assert_eq!(append_bypass(Some("188.114.96.1:443"), &[IpAddr::from([188,114,96,1]),IpAddr::from([192,0,2,1]),IpAddr::from([192,0,2,1])]).as_deref(), Some("188.114.96.1:443,192.0.2.1"));
     }
 }

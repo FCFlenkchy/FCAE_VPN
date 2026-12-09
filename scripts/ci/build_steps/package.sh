@@ -6,7 +6,9 @@ mkdir -p package
 # so there is no zeptun binary or DLL to ship on any platform.
 ARTIFACT="FCAE_VPN-${FCAE_MATRIX_NAME}"
 case "${FCAE_MATRIX_NAME}" in
-  windows-x64) cp build/fcaevpn.exe "package/$ARTIFACT.exe" ;;
+  windows-x64)
+    cp build/fcaevpn.exe "package/$ARTIFACT.exe"
+    if [ -d build/fcae_ui ]; then cp -R build/fcae_ui package/fcae_ui; fi ;;
   *)           cp build/fcaevpn     "package/$ARTIFACT" ;;
 esac
 chmod +x package/* 2>/dev/null || true

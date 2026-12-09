@@ -1,4 +1,5 @@
 #pragma once
+#include "fcae_ui/fcae_widgets_extra.h"
 #include "ui_text_input.h"
 #include "destination_routing_ui.h"
 
@@ -65,6 +66,14 @@ public:
     void draft_only(bool enabled) { draft_only_ = enabled; }
     void deferred_apply(bool enabled) { deferred_apply_ = enabled; }
     void accepted() { saved_mode_ = mode_; saved_selected_ = selected_; dirty_ = false; }
+    // Desktop and iOS policy writes acknowledge synchronously. Do not leave a
+    // rejected draft looking like the active policy in the RmlUi picker.
+    bool restore_if_unaccepted() {
+        if (mode_ == saved_mode_ && selected_ == saved_selected_) return true;
+        mode_ = saved_mode_; selected_ = saved_selected_; dirty_ = false;
+        retain_selected_rows(); filter_dirty_ = true;
+        return false;
+    }
     void manual_executable_selection(bool enabled) { manual_executable_ = enabled; }
     int mode() const { return mode_; }
     std::vector<std::string> selected() const { return {selected_.begin(), selected_.end()}; }
@@ -78,6 +87,21 @@ public:
         action_label_ = label ? label : ""; application_action_ = std::move(action);
     }
     void platform_controls(std::function<void()> render) { platform_controls_ = std::move(render); }
+    void renderer_open() { ensure_loaded(); if(inventory_ && !loading_apps_){loading_apps_=true;command_("appsLoad", "");} }
+    UiAppRoutingSnapshot renderer_snapshot() const {
+        UiAppRoutingSnapshot out;out.loaded=loaded_;out.editable=editable_;out.loading=loading_apps_;out.draft_only=draft_only_;out.mode=mode_;out.message=inventory_status_.empty()?capability_reason_:inventory_status_;
+        for(const auto& app:apps_)out.apps.push_back({app.id,app.label,app.search,selected_.count(app.id)!=0});return out;
+    }
+    bool renderer_mode(int mode) { if(!loaded_||!editable_||mode<0||mode>2||!(allowed_modes_&(1u<<mode)))return false;mode_=mode;save();return true; }
+    bool renderer_toggle(const std::string& id) {
+        if(!loaded_||!editable_||std::none_of(apps_.begin(),apps_.end(),[&](const App& app){return app.id==id;}))return false;
+        if(selected_.count(id))selected_.erase(id);else selected_.insert(id);filter_dirty_=true;save();return true;
+    }
+    bool renderer_add(const std::string& id) {
+        if(!loaded_||!editable_||!manual_executable_||id.empty()||id.size()>4096)return false;
+        selected_.insert(id);retain_selected_rows();filter_dirty_=true;save();return true;
+    }
+
 
     void routing() {
         ensure_loaded();
@@ -102,7 +126,7 @@ public:
         if (inventory_) {
             const std::string label = editable_ ? std::string(draft_only_ ? "Edit app draft (" : "Select Apps (") + std::to_string(selected_.size()) + ")"
                                                : (application_action_ ? "Choose application for controlled launch" : "View running applications");
-            if (ImGui::Button(label.c_str())) open_picker_ = true;
+            if (fcae::Button(label.c_str())) open_picker_ = true;
         }
         if (ImGui::GetContentRegionAvail().x > ImGui::CalcTextSize("Add destination").x + ImGui::GetStyle().FramePadding.x*2 + ImGui::GetStyle().ItemSpacing.x) ImGui::SameLine();
         destination_routing_ui();
@@ -130,7 +154,7 @@ public:
         ImGui::SetNextWindowSizeConstraints(ImVec2(1, 1), room);
         // No close box in the title bar: like every other dialog, this one is
         // left by its Close button.
-        if (!ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize)) return;
+        if (!fcae_fullscreen_modal(title, nullptr, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize, true)) return;
         if (inventory_stale_) {
             inventory_stale_ = false;
             loading_apps_ = true;
@@ -148,7 +172,7 @@ public:
                 ImGui::SetNextItemWidth(-FLT_MIN);
                 UiText::InputTextWithHint("##manual_app", "Bundle identifier", manual_path_, sizeof(manual_path_));
                 ImGui::BeginDisabled(!manual_path_[0]);
-                if (ImGui::Button("Add bundle identifier")) {
+                if (fcae::Button("Add bundle identifier")) {
                     selected_.insert(manual_path_);
                     retain_selected_rows(); manual_path_[0] = 0; filter_dirty_ = true; save();
                 }
@@ -214,7 +238,7 @@ public:
             application_action_(app);
             ImGui::CloseCurrentPopup();
         }
-        if (ImGui::Button("Close")) ImGui::CloseCurrentPopup();
+        if (fcae::Button("Close")) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
 

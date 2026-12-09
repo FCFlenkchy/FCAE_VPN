@@ -65,6 +65,7 @@ val androidVersionCode = System.getenv("FCAE_ANDROID_VERSION_CODE")?.takeIf { it
 
 android {
     namespace = "com.fc.fcaevpn"
+    sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/rml-assets"))
     compileSdk = 36
     // Pinned to the NDK CI installs (`setup-ndk` "r30", Pkg.Revision
     // 30.0.16248370), so Gradle's CMake build, the Rust FFI and the Go archive
@@ -137,7 +138,8 @@ android {
                     // r27+; CMakeLists.txt also passes the raw linker flags
                     // for older NDKs.
                     "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON",
-                    "-DAETHER_TARGET=${cmakeTarget}"
+                    "-DAETHER_TARGET=${cmakeTarget}",
+                    "-DFCAE_RMLUI=ON"
                 )
             }
         }
@@ -222,3 +224,14 @@ tasks.withType<JavaCompile>().configureEach {
 dependencies {
     implementation("androidx.appcompat:appcompat:1.6.1")
 }
+
+// Ship only RmlUi's runtime documents and fonts, not the C++ sources. The
+// native host reads files from app-private storage after the view stages them.
+val stageRmlUiAssets by tasks.registering(Sync::class) {
+    from("../../src_cpp/fcae_ui/rml") {
+        include("*.rml", "*.rcss", "*.ttf")
+        into("fcae_ui")
+    }
+    into(layout.buildDirectory.dir("generated/rml-assets"))
+}
+tasks.named("preBuild").configure { dependsOn(stageRmlUiAssets) }

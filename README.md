@@ -105,6 +105,33 @@ cmake --build build --config Release
 
 Targets: `LINUX_X64`, `WIN_X64`, `MACOS_ARM64`, `MACOS_X64`, `ANDROID_ARM64`.
 
+### The second interface layer (RmlUi)
+
+The application ships two rendering layers over the same engine: the Dear ImGui
+interface, and the same three pages rebuilt as documents and style sheets with
+RmlUi. When the optional layer is enabled, both are in the same application;
+*App Settings → Rendering layer* switches without restarting the connection.
+Linux and Android use GL/GLES; the Windows host uses Direct3D 11 and the Apple
+hosts use Metal. The Windows and Apple integrations require platform validation.
+
+RmlUi is a submodule, so the normal `git submodule update --init --recursive`
+step is all the setup it needs. It is off by default in the build:
+
+```bash
+cmake -B build -DAETHER_TARGET=LINUX_X64 -DFCAE_FREETYPE=ON -DFCAE_RMLUI=ON
+cmake --build build --config Release
+```
+
+Use `-DFCAE_RMLUI=ON` in Windows and macOS CMake builds as well; desktop builds
+must ship the generated `fcae_ui` directory beside the executable. Android
+Gradle enables the layer and stages the assets. The iOS XcodeGen project builds
+the pinned FreeType release for the app and stages the documents in the bundle.
+
+That compiles the pinned `src_cpp/rmlui` submodule into the same binary.
+If the submodule is not checked out, CMake stops with the one command needed to
+fix it rather than failing to link. `-DFCAE_RMLUI_ROOT=/path/to/RmlUi` still
+builds against a checkout elsewhere.
+
 ### Android
 
 Open `android/` in Android Studio and build. The Gradle config invokes CMake with `ANDROID_ARM64` automatically.
@@ -161,6 +188,7 @@ Outputs:
 - **Firefox IP Protection** — Implemented in Rust. See the [Firefox IP Protection source code](https://searchfox.org/firefox-main/source/toolkit/components/ipprotection/) (used [Arman VPN](https://github.com/armanlife/arman-vpn-client) and [FoxyVPN](https://github.com/Vauth/FoxyVPN) as references).
 - **[Aether](https://github.com/CluvexStudio/aether)** — The core censorship circumvention engine by CluvexStudio. Provides MASQUE, WireGuard, WARP-in-WARP and WARP-in-MASQUE protocols.
 - **[Dear ImGui](https://github.com/ocornut/imgui)** — Immediate-mode GUI library Used for the shared desktop and Android interface.
+- **[RmlUi](https://github.com/mikke89/RmlUi)** — HTML/CSS interface library, the engine behind the optional second rendering layer. MIT License; vendored as the `src_cpp/rmlui` submodule.
 - **[Roboto](https://fonts.google.com/specimen/Roboto)** — The interface typeface, by Christian Robertson. Apache License 2.0; built in from the copy that ships with Dear ImGui.
 - **[Vazirmatn](https://github.com/rastikerdar/vazirmatn)** — The Persian and Arabic typeface of the interface, by Saber Rastikerdar. SIL Open Font License 1.1; built in from `src_cpp/fonts/vazirmatn`.
 - **[hev-socks5-tunnel](https://github.com/heiher/hev-socks5-tunnel)** — C SOCKS5 tunnel engine, runs in-process.
@@ -207,6 +235,31 @@ Interested in sponsoring FCAE? Read the **[Sponsor Policy](SPONSOR_POLICY.md)** 
 
 Contributions are welcome! Whether it's bug reports, feature requests, documentation improvements, or code contributions — feel free to open an issue or pull request.
 
+### Auto route and route checks
+
+The protocol editor offers **Auto** for the main route only. It tries saved
+configs (including subscription entries), then built-in routes, in sequence,
+with the configured additional exits. Each attempt must answer an HTTP 204
+check through the final local SOCKS endpoint. On desktop, the successful
+session itself is retained; Auto does not continue checking other candidates.
+A failed attempt is stopped and drained before the next one. Cancel prevents
+subsequent attempts, although cleanup of the current engine may take time.
+Auto in desktop TUN mode requires starting the application with the necessary
+administrator privileges.
+
+Individual **Test** and **Test All** checks use temporary proxy-mode sessions
+and require the app's engines to be idle. They save the latest result alongside
+saved-config results. Native Xray, sing-box and Mihomo documents are currently
+not supported by these isolated checks because they may open their own services;
+share links are supported. Auto on desktop starts the configured real session
+and can try native documents, subject to the core's capabilities.
+
+On Android and iOS, the VPN service/extension owns the real TUN session. Auto
+currently probes an isolated proxy and then asks that platform service to start
+the winner; it cannot transfer the exact tested session across that boundary.
+Some platform-specific engines, especially external Psiphon, may not support
+an isolated probe. These paths need real-device verification.
+
 ### How to Contribute
 
 For questions and general discussion, see the [Community](#community) section.
@@ -236,3 +289,12 @@ If this project helped you bypass censorship or just saved you some time, consid
 **Other languages:** [فارسی](READMEFA.md) | [中文](READMECH.md)
 
 </div>
+
+### Release notes in CI
+
+When running the **build** workflow manually, enable `generate_changelog` to
+include GitHub-generated notes in either a release or a pre-release. The
+option defaults to enabled; `extra_notes` are kept above generated notes. Turn
+it off to publish only the manually entered notes. Notes are generated only
+when `publish` is enabled and the build succeeds; if GitHub cannot generate
+them, the workflow warns and keeps any manual notes.

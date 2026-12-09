@@ -255,6 +255,10 @@ pub fn forward_log(core: &str, level: c_int, message: *const c_char) {
 /// Load the core, start it on the generated config and wait until its listeners
 /// answer.
 pub async fn start<D: Dialect>(cx: &BackendContext) -> CoreResult<Running> {
+    start_impl::<D>(cx, true).await
+}
+
+async fn start_impl<D: Dialect>(cx: &BackendContext, session: bool) -> CoreResult<Running> {
     let config = &cx.config;
     // Parsed and validated with the rest of the session config; missing here
     // means the route has no core, which the supervisor never starts.
@@ -408,11 +412,13 @@ pub async fn start<D: Dialect>(cx: &BackendContext) -> CoreResult<Running> {
     // Published under the handle that now owns it, so the connection info lists
     // this instance under the user's own name for the config it runs, in the
     // place the route started it — and only stopping it takes it back out.
-    publish_live(
-        config.backend,
-        handle,
-        config.core.selection_name().unwrap_or_default().to_owned(),
-    );
+    if session {
+        publish_live(
+            config.backend,
+            handle,
+            config.core.selection_name().unwrap_or_default().to_owned(),
+        );
+    }
     let running = Running {
         ffi,
         backend: config.backend,
@@ -435,11 +441,42 @@ pub async fn start<D: Dialect>(cx: &BackendContext) -> CoreResult<Running> {
     // connect does not wait to find out: that is measured behind it and
     // published as the latency, or as a failed one ([`RTT_FAILED`]) for as long
     // as nothing has come back through it.
-    if let Err(error) = running.spawn_rtt() {
-        running.halt().await;
-        return Err(error);
+    if session {
+        if let Err(error) = running.spawn_rtt() {
+            running.halt().await;
+            return Err(error);
+        }
     }
     Ok(running)
+}
+
+/// Run a share-link profile through a temporary loopback listener.
+/// Caller must serialize this against session start, stop and cleanup.
+/// Native documents can contain extra listeners or services and are rejected
+/// until their isolation can be guaranteed without changing their semantics.
+pub async fn test_saved_profile<D: Dialect>(backend: FcaeBackend, profile: CoreProfile) -> CoreResult<Option<u32>> {
+    if !matches!(profile, CoreProfile::Link(_)) {
+        return Err(CoreError::InvalidConfig("Testing native core documents safely is not supported yet".into()));
+    }
+    let mut config = crate::config::SessionConfig::default();
+    config.backend = backend;
+    config.socks_port = 0;
+    config.http_port = 0;
+    config.internal_socks = true;
+    config.lan_sharing = false;
+    config.core.profile = Some(profile);
+    let telemetry = crate::telemetry::TelemetrySink::new(Arc::new(crate::telemetry::TelemetryCell::new()));
+    let cx = BackendContext::new(config, telemetry, crate::backend::CancelToken::new());
+    let running = start_impl::<D>(&cx, false).await?;
+    // Always halt after startup, including a malformed/missing listener and a
+    // panicking probe worker. Otherwise the supposedly temporary core leaks.
+    let measured = match running.endpoints.socks {
+        Some(listener) => tokio::task::spawn_blocking(move || measure_socks_request_rtt(listener))
+            .await.map_err(|err| CoreError::Internal(format!("test worker failed: {err}"))),
+        None => Err(CoreError::Internal("test listener missing".into())),
+    };
+    running.halt().await;
+    measured
 }
 
 /// Why a start call failed.
@@ -1107,6 +1144,18 @@ fn through_tunnel(through: &Through) -> Option<u32> {
     })
 }
 
+/// Measure an HTTP request through an already-running, loopback SOCKS5
+/// listener. This is a building block for a configuration test, not a config
+/// test itself: callers must own and stop the temporary core. Refuse non-local
+/// listeners so this API cannot accidentally probe an unrelated remote proxy.
+/// This is blocking; call it from a worker, never from the UI or Tokio reactor.
+pub fn measure_socks_request_rtt(listener: SocketAddr) -> Option<u32> {
+    if !listener.ip().is_loopback() || listener.port() == 0 {
+        return None;
+    }
+    through_tunnel(&Through { listener, socks: true })
+}
+
 /// Send one probe request and time it to the first byte of the answer, then read
 /// to the end of that answer's header block so the connection can carry the next
 /// one.
@@ -1118,14 +1167,19 @@ fn exchange(stream: &mut std::net::TcpStream, host: &str, path: &str) -> Option<
     stream.write_all(request.as_bytes()).ok()?;
     let mut first = [0u8; 1];
     stream.read_exact(&mut first).ok()?;
-    // A status line, and an HTTP one: an error page from the proxy itself would
-    // be an answer to the proxy, not through the tunnel.
-    if first[0] != b'H' {
+    let waited = started.elapsed();
+    // An HTTP-looking proxy error or captive-portal page is not proof that
+    // the generate_204 target answered. Read and validate the status line
+    // before accepting the sample; the clock still ends at the first byte.
+    let mut status = [0u8; 13];
+    status[0] = first[0];
+    stream.read_exact(&mut status[1..]).ok()?;
+    if !(status.starts_with(b"HTTP/1.0 ") || status.starts_with(b"HTTP/1.1 "))
+        || &status[9..12] != b"204" || !matches!(status[12], b' ' | b'\r') {
         return None;
     }
-    let waited = started.elapsed();
     let mut window = [0u8; 4];
-    window[3] = first[0];
+    window.copy_from_slice(&status[9..13]);
     skip_headers(stream, window)?;
     Some(waited)
 }
@@ -2146,6 +2200,7 @@ mod tests {
 
     #[test]
     fn a_tunnel_that_carries_nothing_yields_no_measurement() {
+        use std::io::{Read, Write};
         // The listener accepts the greeting and the CONNECT — as Xray does
         // before it has dialled anything — and then has nothing to answer with.
         let dead = serve(|mut stream| {

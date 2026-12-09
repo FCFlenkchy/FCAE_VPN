@@ -26,6 +26,19 @@ extern "C" {
 /// is (main protocol and chain hop alike).
 static constexpr int kCoreTransportBase = FCAE_CORE_TRANSPORT_BASE;
 
+// The protocol list Home shows, and the choice behind it. Declared here -- and
+// defined in ui_render.cpp -- because the RmlUi page draws the same list: the
+// two layers must name a session the same way, so they read one list, not two.
+struct TransportLabels
+{
+    std::vector<std::string> names;
+    std::vector<const char*> pointers;
+};
+void transport_labels(TransportLabels& labels, bool visual_order = true);
+bool transport_is_core(int transport);
+int current_transport();
+void apply_transport(int transport);
+
 /// Largest saved-configs document the engine accepts, mirroring fcae-runtime's
 /// library limit. The document is what crosses the ABI, so it is bounded as a
 /// whole and not only per config.
@@ -81,6 +94,13 @@ struct AppState {
     // oldest first, and the one of them that is drawn.
     std::vector<std::string> background_images;
     std::string background_image;
+    // How far the artwork is pushed down towards the interface's own black, 0
+    // (as drawn) to 100 (almost black). One number, read by both render layers:
+    // the Dear ImGui layer tints the picture, the RmlUi layer sizes the scrim
+    // over it, so the two interfaces darken by the same amount.
+    int background_dim = 40;
+    // Opacity of black UI surfaces, independent of the wallpaper dimmer.
+    int ui_background_opacity = 40;
     bool dns_firewall = true;
     std::atomic<bool> running{true};
     std::atomic<int>  ffi_state{FCAE_STATE_DISCONNECTED};
@@ -92,7 +112,10 @@ struct AppState {
     /// minimized/occluded period. Starts true so the first frame always draws.
     std::atomic<bool> redraw_requested{true};
 
+    // Auto is a main-route choice, not a transport or chain index.
+    bool auto_route = false;
     int  protocol        = 0;
+    int64_t builtin_ping_ms[kCoreTransportBase] = { -2,-2,-2,-2,-2,-2,-2,-2,-2,-2,-2,-2 };
     // 0 = Aether, 1 = Psiphon, 2 = Firefox (FcaeBackend).
     int  backend         = 0;
     int firefox_log = 0, urnetwork_log = 0;
@@ -120,6 +143,8 @@ struct AppState {
         // from, or -1 for one the user added by hand. The engine never sees it:
         // a group only decides what a refresh replaces and how the lists read.
         int group = -1;
+        // -2 means never tested; -1 is the latest failed check.
+        int64_t last_test_ms = -2;
     };
     std::vector<CoreConfigEntry> core_configs;
     // A subscription: the URL a set of saved configs came from, kept so the set
@@ -165,6 +190,10 @@ struct AppState {
     int ios_app_draft_mode = 0;
     std::vector<std::string> ios_app_draft_ids;
     bool lan_sharing     = false;
+    // Which rendering layer draws the interface: 0 = the Dear ImGui pages in
+    // this file, 1 = the RmlUi documents in fcae_ui/rml. Read once at startup
+    // (the host picks its loop from it) and changed from either interface.
+    int  ui_layer        = 0;
     int  scan_mode       = 0;
     int  ip_version      = 4;
     bool quick_reconnect = false;
@@ -992,11 +1021,52 @@ void log_callback(FcaeLogLevel level, const char* message, void* user_data);
 /// Polls telemetry and sponsor state when due and returns true when the
 /// painted content would differ, for a pending redraw request, a running
 /// connect spinner, or while `interacting` is true.
+// Connection errors are observed once per distinct error episode on the UI
+// thread. The pending notice survives page / renderer changes until dismissed.
+void ui_observe_connection_error(const FcaeTelemetry& telemetry);
+// Safe for a worker thread reporting an immediate connection-start failure.
+void ui_post_connection_error(const char* message);
+bool ui_connection_error_pending();
+const char* ui_connection_error_message();
+void ui_dismiss_connection_error();
 bool ui_should_render(bool interacting);
 void ui_autosave_tick();
 
+// Stores the interface layer choice now. The value itself lives in g_app.ui_layer;
+// this exists because save_config() is private to ui_render.cpp but the RmlUi
+// layer writes the same setting from its own page.
+void ui_save_config();
+void ui_update_channel_changed();
+// Shared saved-config operations for non-ImGui frontends; UI thread only.
+bool ui_core_save(int row, const std::string& name, int backend, const std::string& text, std::string& error);
+bool ui_core_remove(int row);
+void ui_core_import_text(const char* text);
+void ui_core_import_tick();
+std::string ui_core_import_status();
+void ui_apply_backend_log_level(int backend, int level);
+// Snapshot and test exactly the configs belonging to one subscription group.
+bool ui_core_test_group(int group);
+bool ui_core_group_busy();
+bool ui_core_group_fetch(int group, const std::string& url, const std::string& name, std::string& error);
+bool ui_core_group_save(int group, const std::string& url, const std::string& name, std::string& error);
+bool ui_core_group_remove(int group, std::string& error);
+
+
 // Implemented by each desktop renderer (OpenGL or DX11).
+// Shared backend texture slots: sponsor foreground/background, CAPTCHA,
+// backdrop, and the shared About, refresh and sound glyphs. Hosts release all slots.
+constexpr int kUiSoundOnIconSlot = 6;
+constexpr int kUiSoundOffIconSlot = 7;
+constexpr int kUiTextureSlotCount = 8;
+constexpr int kUiAboutIconSlot = 4;
+constexpr int kUiRefreshIconSlot = 5;
 ImTextureID sponsor_texture_update(const uint8_t* rgba, int width, int height, uint64_t generation, int slot);
+
+/// The app's own mark, uploaded once and shared by every consumer that draws
+/// it: the title bar and the About dialog. Both render layers show the same
+/// texture, so they cannot disagree about what the logo looks like. Returns a
+/// null texture if the backend has not created its device yet.
+ImTextureID ui_logo_texture();
 
 /// How long (ms) the platform waits before calling ui_should_render() again:
 /// one 30 FPS frame while animating, longer when idle or unfocused.
@@ -1004,11 +1074,29 @@ unsigned ui_sleep_ms();
 
 /// Request one extra repaint (call from window event handlers).
 void ui_request_redraw();
+
+/// Connect or disconnect, whichever the current state calls for. Both render
+/// layers call this, so the two interfaces perform the same action.
+void ui_toggle_connection(double now);
+
+/// The age of the current session in seconds: the engine's own count when it
+/// reports one, otherwise how long this process has been showing the session.
+/// Both render layers format from this, so their counters cannot disagree.
+unsigned long long telemetry_uptime_seconds(unsigned long long reported);
+
+/// A session's age, formatted for display: "42s", "30m 47s", "1h 04m",
+/// "3d 06h", "1y 005d" (365-day years). One formatter for both widget layers, so the two pages cannot
+/// print a different string for the same second.
+// Shared IEC-scaled display for transfer totals and rates (up to EB).
+void telemetry_format_quantity(char* buf, size_t len, uint64_t value, bool rate);
+void telemetry_format_duration(unsigned long long seconds, char* out, size_t cap);
 /// Register the platform window a redraw request must wake (nullptr clears it).
 void ui_set_window_handle(void* window);
 /// Act on a pending elevation hand-off; called by the frame loop.
 void ui_handoff_tick();
 bool ui_runtime_ready();
+bool ui_runtime_finished();
+void ui_show_settings();
 
 /// Bookkeeping after a frame was actually painted. Called by ui_frame().
 void ui_note_frame_drawn();
@@ -1023,12 +1111,116 @@ void ui_set_window_focused(bool focused);
 /// Monotonic clock in seconds, shared by the telemetry poll and the render gate.
 double ui_now_seconds();
 
+// ---- The background picker, for both widget layers ------------------------
+//
+// Round B asked for the same background control on both layers, and it is the
+// same setting: two drawings of one list. These calls are the whole contract --
+// the Dear ImGui page uses them for nothing (it draws the list itself), and the
+// RmlUi page uses them to build its markup. Nothing here touches the window.
+
+/// 0 = the built-in picture, 1 = none, 2 = one the user added.
+// Decoded custom artwork shared by both renderers. The pointer is borrowed
+// until the next background selection; generation changes on each new image.
+bool ui_background_custom_pixels(const uint8_t*& rgba, int& width, int& height, uint64_t& generation);
+int ui_background_mode();
+/// How many pictures the user has added.
+int ui_background_image_count();
+/// The file name of the picture at `index`, or "" when there is none.
+const char* ui_background_image_name(int index);
+/// Whether `index` is the picture being drawn.
+bool ui_background_image_active(int index);
+/// Choose the built-in picture (0) or none (1).
+void ui_background_choose_preset(int preset);
+/// Draw the added picture at `index`.
+void ui_background_choose_image(int index);
+/// Forget the added picture at `index`, deleting its file.
+void ui_background_remove_image(int index);
+/// Open the system's file picker; the answer arrives through
+/// ui_background_image_picked(), exactly as it does for the Dear ImGui page.
+void ui_background_add_image();
+/// The one line the picker has to say (a failure, usually), or "".
+const char* ui_background_note();
+
 /// What the system's file picker answered to "+ Add image...": the UTF-8 path
 /// of the file the user chose. Safe to call from any thread. An empty path says
 /// that no picker could be opened; a cancelled one answers nothing.
 void ui_background_image_picked(const char* path);
+// Drain asynchronous picker results on the active UI's main thread.
+void ui_process_background_selection();
 #if defined(__APPLE__) && !defined(FCAE_IOS)
 /// Implemented by the macOS host: opens the system's open panel for one image
 /// and answers through ui_background_image_picked().
 void mac_pick_background_image();
 #endif
+
+// Live listener records for UI layers.
+uint32_t fcae_ui_live_listeners(char* out, uint32_t capacity);
+
+// Borrowed on the UI thread; frame pointers remain valid until the next poll.
+struct UiSponsorSnapshot {
+    FcaeSponsorInfo info;
+    const uint8_t* foreground;
+    const uint8_t* background;
+    size_t foreground_size;
+    size_t background_size;
+    uint64_t foreground_generation;
+    uint64_t background_generation;
+};
+UiSponsorSnapshot ui_sponsor_snapshot();
+float ui_sponsor_card_height(unsigned message_scale);
+void ui_open_sponsor_link(bool policy);
+
+// Build identity shared by both interface layers.
+const char* fcae_display_version();
+bool build_is_prerelease();
+
+// Firefox relay override shares the account backend's persisted store.
+bool ui_firefox_relay_get(std::string& value);
+bool ui_firefox_relay_set(const std::string& value);
+
+// Renderer-neutral access to the existing URnetwork account job state.
+// Auto followed by cached/discovered Psiphon region IDs; preserves custom selection.
+std::vector<std::string> ui_psiphon_regions();
+struct UiUrAccount { std::string id, email, usage; };
+struct UiUrSnapshot {
+    bool busy=false, verify=false, signed_in=false;
+    std::string status, selected, region;
+    int transport=0;
+    std::vector<UiUrAccount> accounts;
+    std::vector<std::pair<std::string,std::string>> regions;
+};
+void ui_ur_tick();
+UiUrSnapshot ui_ur_snapshot();
+bool ui_ur_command(const std::string& action, const std::string& first={}, const std::string& second={});
+void ui_ur_feedback(const char* text);
+struct UiFirefoxAccount { std::string id, email, usage; };
+struct UiFirefoxSnapshot {
+    bool busy=false, verification=false, unblock=false, email_link=false, totp=false, completed=false;
+    uint64_t captcha=0;
+    std::string status, selected, location;
+    std::vector<UiFirefoxAccount> accounts;
+    std::vector<std::pair<std::string,std::string>> locations;
+};
+void ui_firefox_tick();
+UiFirefoxSnapshot ui_firefox_snapshot();
+bool ui_firefox_command(const std::string& action, const std::string& first={}, const std::string& second={});
+bool ui_firefox_captcha_pixels(const uint8_t*& rgba, int& width, int& height, uint64_t& generation);
+struct UiAppRoutingEntry { std::string id, label, search; bool selected=false; };
+struct UiAppRoutingSnapshot { bool loaded=false, editable=false, loading=false, draft_only=false, android_controls=false, tile=false, widgets=false; int mode=0; std::string message; std::vector<UiAppRoutingEntry> apps; };
+void ui_app_routing_open();
+UiAppRoutingSnapshot ui_app_routing_snapshot();
+bool ui_app_routing_mode(int mode);
+bool ui_app_routing_toggle(const std::string& id);
+bool ui_app_routing_add(const std::string& id);
+
+bool ui_app_routing_android_control(bool tile, bool enabled);
+void ui_firefox_feedback(const char* text);
+void ui_open_account_signup(bool firefox);
+
+// Publish completed saved-profile measurements to persistent config on the UI thread.
+void ui_sync_core_test_results();
+
+// Start real temporary-route checks; called on the UI thread.
+bool ui_test_protocol(int transport);
+bool ui_test_all_protocols();
+bool ui_protocol_test_result(int transport, int64_t& ms);

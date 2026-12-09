@@ -632,6 +632,51 @@ bool fcae_normalize_upstream_proxy(const char *text, char *out, uint32_t cap);
  * for the given backend (Xray, sing-box or Mihomo). Returns true and writes
  * "" into `out`, or false and writes the reason there. */
 bool fcae_core_check_profile(const char *config, int32_t backend, char *out, uint32_t cap);
+/* Blocking; call off the UI thread. UINT32_MAX indicates no response. */
+FcaeStatus fcae_core_test_profile(const char *config, int32_t backend, uint32_t *out_ms);
+
+/* Sequential saved-profile worker owned by Rust. The request array and strings
+ * are copied before return. callback runs on the worker, never the UI thread;
+ * index UINT32_MAX is the final completion notification. For a result, ms is
+ * UINT32_MAX on failure and error is borrowed only until callback returns.
+ * After successful submission the caller must keep user_data and the callback
+ * valid until completion; callback must not throw or unwind across this ABI. */
+typedef struct FcaeCoreTestRequest { const char *config; int32_t backend; } FcaeCoreTestRequest;
+typedef void (*FcaeCoreTestCallback)(uint32_t index, uint32_t ms, const char *error, void *user_data);
+FcaeStatus fcae_core_test_profiles_async(const FcaeCoreTestRequest *jobs, uint32_t count,
+                                         FcaeCoreTestCallback callback, void *user_data);
+/* Process-local saved-profile result cache and a shared exclusive test lease.
+ * get copies a result/error into caller-owned buffers; false means no result.
+ * No disk persistence is implied. A successful try_begin must be paired with
+ * finish; async submission acquires/releases the same lease internally. */
+bool fcae_core_test_try_begin(void);
+void fcae_core_test_finish(void);
+bool fcae_core_test_busy(void);
+void fcae_core_test_results_clear(void);
+bool fcae_core_test_result_put(int32_t backend, const char *config, int64_t ms, const char *error);
+bool fcae_core_test_result_get(int32_t backend, const char *config, int64_t *ms, char *error, uint32_t capacity);
+/* In-memory built-in route results, keyed by transport. */
+bool fcae_route_test_result_put(int32_t route, int64_t ms);
+bool fcae_route_test_result_get(int32_t route, int64_t *ms);
+
+
+/* Probe an already-running IPv4 loopback SOCKS5 endpoint using an HTTP 204
+ * request through the proxy. Blocking: call on a worker. This does not start,
+ * stop, or select a route. UINT32_MAX means the check did not succeed. */
+FcaeStatus fcae_probe_loopback_socks(uint16_t port, uint32_t *out_ms);
+/* Experimental temporary full-route test. Blocking: use a worker thread and
+ * keep config/string storage alive for the call. Requires the process session
+ * and its engines to be idle. Starts the requested carrier and chain in proxy
+ * mode, probes the final loopback SOCKS endpoint, then drains the session.
+ * Returns UINT32_MAX for a check that did not answer. It does not select Auto. */
+FcaeStatus fcae_test_route(const FcaeConfig *config, uint32_t *out_ms);
+/* prepare copies the complete config; run consumes the handle on all results.
+ * Discard unused handles. These are experimental and require an idle session. */
+/* Consume a prepared snapshot, test the real session, retain it on success. */
+FcaeStatus fcae_auto_route_run(void *handle, const char *routing, uint32_t *out_ms);
+FcaeStatus fcae_test_route_prepare(const FcaeConfig *config, void **out_handle);
+FcaeStatus fcae_test_route_run(void *handle, uint32_t *out_ms);
+void fcae_test_route_discard(void *handle);
 
 /* Fetch an HTTPS subscription as UTF-8 text. All platforms use this same
  * implementation. Call from a worker thread: it blocks up to 25 seconds.
@@ -642,8 +687,9 @@ bool fcae_fetch_subscription(const char *url, char *out, uint32_t cap);
 /* fcae_fetch_subscription(), which also writes the names the server gives the
  * feed: its `profile-title` response header, decoded, into `title`, and the
  * file name it sends the document under (`Content-Disposition`, without
- * directory and extension) into `file_name`. Each receives "" when the server
- * sent none or the fetch failed, and each may be NULL. */
+ * directory and extension) into `file_name`, or the explicit URL #fragment
+ * when no usable filename exists. Each receives "" when unavailable or when
+ * the fetch failed, and each may be NULL. */
 bool fcae_fetch_subscription_titled(const char *url, char *out, uint32_t cap,
                                     char *title, uint32_t title_cap,
                                     char *file_name, uint32_t file_name_cap);

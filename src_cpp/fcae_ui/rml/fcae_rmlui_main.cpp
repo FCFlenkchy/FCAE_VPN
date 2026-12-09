@@ -1,0 +1,3824 @@
+// FCAE VPN -- RmlUi host.
+//
+// This is the entry point for the RmlUi variant of the interface. It owns an
+// RmlUi context for the window, loads the documents beside the executable, and
+// drives the same application state the Dear ImGui build drives.
+//
+// The renderer is intentionally small and complete: RmlUi's RenderInterface is
+// a leaf, so a backend (OpenGL, Metal, D3D11) only has to supply the eleven
+// entry points below. This file implements the parts that are engine
+// independent (document lifetime, the three pages, the page switch) and leaves
+// the geometry submission to fcae_rmlui_render_*(), which each platform
+// frontend provides.
+//
+// Anything the interface needs from the engine goes through fcae.h, exactly as
+// ui_render.cpp does, so a change to a setting on the RmlUi page is stored by
+// the same code as a change on the Dear ImGui page.
+
+#include "RmlUi/Core.h"
+#include "RmlUi/Core/TextInputHandler.h"
+
+#include "fcae.h"
+#if defined(ANDROID)
+#include "android_ui.h"
+#elif defined(FCAE_IOS)
+#include "Platform.h"
+#define fcae_get_telemetry ios_telemetry
+#define fcae_tun_paused ios_tun_paused
+#define fcae_pause_tun ios_tun_control
+#define fcae_resume_tun ios_tun_control
+#endif
+
+extern "C" void fcae_ui_diagnostic(uint32_t event, uint32_t value);
+#include "ui_render.h"
+#include "fcae_ui/shared/profile_test_ui_state.h"
+#include "fcae_rmlui_host.h"
+#include "fcae_ui_layer.h"
+#include "fcae_rmlui_settings.h"
+#include "fcae_rmlui_bidi.h"
+#include "ui_cjk_font.h"
+#include "fcae_ui/shared/region_labels.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cctype>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <set>
+#include <thread>
+#include <utility>
+#include <vector>
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+namespace fcae_rmlui {
+
+// Seconds since the layer started. Used for the chart's one-sample-a-second
+// cadence, so it is monotonic and never jumps with a system clock change.
+double Now();
+
+} // namespace fcae_rmlui
+
+namespace {
+
+// Defined further down; Pages::Show() binds every page it loads.
+class SettingsBinder;
+class TextCommitter;
+struct Binding;
+
+// The definitions are below Pages; these are the only members it calls.
+void BindDocument(Rml::ElementDocument* document);
+
+// ---------------------------------------------------------------------------
+// Settings the three pages change. These are the values the engine is told
+// about; the documents only display and edit them.
+// ---------------------------------------------------------------------------
+struct UiState
+{
+    bool connected = false;
+    bool tun_running = true;   // the secondary control below the ring
+    int page = 1; // 0 = settings, 1 = home, 2 = logs
+    bool auto_update = true;
+    bool pre_releases = false;
+    bool lan_sharing = false;
+    bool logging = true;
+    int ip_version = 0; // 0 = IPv4, 1 = IPv6, 2 = dual stack
+    std::string upstream_proxy;
+};
+
+UiState g_state;
+
+// Defined with the rest of the page updates below; the click handler needs it.
+void UpdateHomeControls(Rml::ElementDocument* document);
+void UpdateConnectionInfo(Rml::ElementDocument* document, bool open);
+static std::set<std::string> s_protocol_groups_open;
+void BuildProtocolMenu(Rml::ElementDocument* document);
+void BuildModeMenu(Rml::ElementDocument* document);
+void BuildTransportDialog(Rml::ElementDocument* document);
+void UpdateTransportLine(Rml::ElementDocument* document);
+
+/// Pins the panel to its last line. The panel is rebuilt whole whenever a line
+/// arrives, which resets the scroll offset, so this is also the only thing that
+/// has to run for a live page: the rebuild puts the newest line at the bottom
+/// and the offset follows it.
+void ScrollLogToTail(Rml::Element* panel);
+
+// Defined with the binder below; the page handler above calls it so that a
+// control drawn from AppState (the slider's fill) is redrawn whenever the page
+// changes, not only when a document is first loaded.
+void RefreshBindings();
+void UpdateScrim(Rml::ElementDocument* document);
+void UpdateActivity(Rml::ElementDocument* document);
+
+// Defined with the rest of the page updates below; the click handler needs it.
+void UpdateHomeControls(Rml::ElementDocument* document);
+void UpdateConnectionInfo(Rml::ElementDocument* document, bool open);
+void BuildProtocolMenu(Rml::ElementDocument* document);
+void BuildModeMenu(Rml::ElementDocument* document);
+void BuildTransportDialog(Rml::ElementDocument* document);
+void UpdateTransportLine(Rml::ElementDocument* document);
+
+/// Pins the panel to its last line. The panel is rebuilt whole whenever a line
+/// arrives, which resets the scroll offset, so this is also the only thing that
+/// has to run for a live page: the rebuild puts the newest line at the bottom
+/// and the offset follows it.
+void ScrollLogToTail(Rml::Element* panel);
+
+// Defined with the binder below; the page handler above calls it so that a
+// control drawn from AppState (the slider's fill) is redrawn whenever the page
+// changes, not only when a document is first loaded.
+void RefreshBindings();
+void UpdateScrim(Rml::ElementDocument* document);
+void UpdateActivity(Rml::ElementDocument* document);
+void UpdateLogFollow(Rml::ElementDocument* document);
+void ScrollLogToTail(Rml::Element* panel);
+
+// Whether the view is pinned to the newest line. A setting says what should
+// happen when a line arrives (`g_app.auto_scroll`); this says where the view
+// actually is, and a wheel or a drag that moves it up clears it -- the same
+// distinction the Dear ImGui page draws between its switch and its "following"
+// word, so the two pages cannot disagree about what is on screen.
+bool s_log_follow = true;
+
+// Set by a wheel over the log, cleared once the frame has looked at where the
+// panel ended up. RmlUi scrolls a box while it dispatches the event, so the
+// offset read inside the listener can be the one from before the notch; the
+// reading that matters is the one after layout, which is where this is used.
+bool s_log_wheel = false;
+// How many frames the wheel has been waiting for the panel to move. RmlUi scrolls
+// smoothly, so the notch's travel arrives over the next few updates rather than
+// during the event; this is the patience, not the state.
+int s_log_wheel_frames = 0;
+void SyncLogFollow(Rml::ElementDocument* document);
+
+const char* PageDocument(int page)
+{
+    switch (page)
+    {
+    case 0: return "settings.rml";
+    case 2: return "logs.rml";
+    default: return "home.rml";
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Document switching. One document is alive at a time; the navigation bar is
+// the only thing that ever asks for a different one.
+// ---------------------------------------------------------------------------
+// A press on the footer's button scrolls the log body back to its last line.
+class LogJump : public Rml::EventListener
+{
+public:
+    void ProcessEvent(Rml::Event&) override
+    {
+        Rml::Context* context = Rml::GetContext("fcae");
+        if (!context)
+            return;
+        Rml::ElementDocument* document = context->GetDocument(0);
+        if (!document)
+            return;
+        // The jump is the one press that both moves the view and re-arms the
+        // setting: a person who presses it wants the live tail back, not one
+        // scroll to the bottom followed by a page that stops following again.
+        g_app.auto_scroll = true;
+        s_log_follow = true;
+        s_log_wheel = false;
+        if (Rml::Element* panel = document->GetElementById("log-panel"))
+            ScrollLogToTail(panel);
+        UpdateLogFollow(document);
+        ui_request_redraw();
+    }
+};
+
+// Text selection in the RmlUi log, so the reader can take a line and keep it.
+//
+// RmlUi selects text only inside a form control: an <input> or a <textarea>.
+// Its Element has no selection model at all, and `user-select` is not one of its
+// properties, so a log drawn as ordinary markup -- which is the right way to
+// draw a list of a thousand lines -- cannot be swept with the pointer no matter
+// what the stylesheet says.
+//
+// So this is the same model the Dear ImGui page uses, written once for the same
+// three inputs: a press, a drag and a release. The two ends are a row and a
+// character inside it, the highlight is a rectangle positioned over each
+// affected row, and the text reaching the clipboard is the part of the buffer
+// between the two ends. It works identically with a mouse and with a finger --
+// a touch drag arrives as mousedown/ mousemove/mouseup on RmlUi's input path,
+// which is exactly the sequence a desktop produces.
+class LogSelection : public Rml::EventListener
+{
+public:
+    /// The rows as last written by UpdateLogs(), so a selection can be turned
+    /// back into text without walking the document.
+    void SetLines(const std::vector<std::pair<int, std::string>>* lines) { rows = lines; }
+
+    void Collect(Rml::Element* panel)
+    {
+        this->panel = panel;
+        if (panel)
+        {
+            panel->AddEventListener("mousedown", this);
+            panel->AddEventListener("mouseover", this);
+            panel->AddEventListener("mousemove", this);
+            if (auto* owner = panel->GetOwnerDocument()) owner->AddEventListener("mouseup", this);
+        }
+        Clear();
+    }
+
+    void ProcessEvent(Rml::Event& event) override
+    {
+        if (!panel)
+            return;
+        if (event.GetType() == "mouseup") { Finish(); return; }
+        Rml::Element* row = RowUnder(event);
+        if (!row)
+        {
+            // A press on the padding, below the last line, drops the selection
+            // the way a click outside the text does in any text control.
+            if (event.GetType() == "mousedown")
+                Clear();
+            return;
+        }
+        const int index = IndexOf(row);
+        if (index < 0)
+            return;
+
+        if (event.GetType() == "mousedown")
+        {
+            Rml::Element* clicked = event.GetTargetElement();
+            if (clicked && clicked->GetTagName() == "scrollbar")
+                return;
+            host_button_down = true;
+            Begin(index, Caret(row, XInside(event, row)));
+            press_time = std::chrono::steady_clock::now();
+            press_x = event.GetParameter("mouse_x", 0.0f);
+            press_y = event.GetParameter("mouse_y", 0.0f);
+            moved = false;
+            dragging = true;
+            Apply();
+            return;
+        }
+        if (dragging) {
+            const float dx = event.GetParameter("mouse_x", 0.0f) - press_x;
+            const float dy = event.GetParameter("mouse_y", 0.0f) - press_y;
+            if (dx*dx + dy*dy > 64.0f) moved = true;
+        }
+        if (dragging && (index != focus_row || Caret(row, XInside(event, row)) != focus_col))
+        {
+            Extend(index, Caret(row, XInside(event, row)));
+            Apply();
+        }
+    }
+
+    /// Ends the gesture and takes what it covered.
+    ///
+    /// A release over the panel arrives as an event. A release *outside* it
+    /// arrives at no element of this document at all, so the host calls Tick()
+    /// once a frame as well and this is idempotent between them.
+    ///
+    /// It cannot simply be driven from Tick(): the host's signal for "the
+    /// button is down" is Context::IsMouseInteracting(), which stays true
+    /// while the pointer merely hovers a row. A drag that ended over the lines
+    /// it was selecting -- every drag that works -- never looked finished, so
+    /// nothing was ever copied.
+    void Tick(bool pointer_down)
+    {
+        if (pointer_down)
+        {
+            host_button_down = true;
+            return;
+        }
+        // Nothing to end if no press was ever seen here: the pointer can be
+        // "not interacting" simply because it is nowhere near the panel.
+        if (!host_button_down)
+            return;
+        host_button_down = false;
+        Finish();
+    }
+
+private:
+    void Finish()
+    {
+        if (!dragging)
+            return;
+        dragging = false;
+        host_button_down = false;
+        const auto elapsed = std::chrono::steady_clock::now() - press_time;
+        if (!moved && elapsed >= std::chrono::milliseconds(550) && rows &&
+            anchor_row >= 0 && anchor_row < (int)rows->size()) {
+            // A stationary long press selects the complete row. A normal tap
+            // clears selection and a drag continues to select a range.
+            anchor_col = 0;
+            focus_row = anchor_row;
+            focus_col = CharacterCount((*rows)[(size_t)anchor_row].second);
+        } else if (focus_row == anchor_row && focus_col == anchor_col) {
+            Clear();
+            return;
+        }
+        Apply();
+        copied = Selected();
+        if (!copied.empty())
+        {
+            // Do not copy a trailing empty line after a range ending at row start.
+            while (!copied.empty() && copied.back() == '\n') copied.pop_back();
+            if (!copied.empty()) fcae_rmlui::CopyToClipboard(copied.c_str());
+        }
+    }
+
+public:
+
+    bool dragging = false;
+    /// A press the host has reported and no release yet, so the fallback in
+    /// Tick() does not answer to the very press that started the selection.
+    bool host_button_down = false;
+    int anchor_row = -1, anchor_col = 0;
+    int focus_row = -1, focus_col = 0;
+    /// What the last gesture copied, so the footer can say so next to the
+    /// buttons the way the Dear ImGui page does.
+    std::string copied;
+
+private:
+    void Clear()
+    {
+        anchor_row = focus_row = -1;
+        anchor_col = focus_col = 0;
+        dragging = false;
+        host_button_down = false;
+        if (!panel)
+            return;
+        Rml::ElementList rows;
+        PanelRows(panel, rows);
+        for (Rml::Element* row : rows)
+        {
+            Rml::ElementList marks;
+            row->GetElementsByClassName(marks, "sel-mark");
+            for (Rml::Element* stale : marks)
+                row->RemoveChild(stale);
+        }
+    }
+
+    void Begin(int row, int column) { anchor_row = focus_row = row; anchor_col = focus_col = column; }
+    void Extend(int row, int column) { focus_row = row; focus_col = column; }
+
+    static bool OrBefore(int row_a, int col_a, int row_b, int col_b)
+    {
+        return row_a < row_b || (row_a == row_b && col_a <= col_b);
+    }
+
+    /// The x of a character column within a row, measured the same way the
+    /// caret was: the text element's left edge plus the width of the prefix.
+    float ColumnX(Rml::Element* row, int column) const
+    {
+        Rml::Element* text = TextOf(row);
+        if (!text)
+            return 0.0f;
+        const float left = text->GetAbsoluteOffset(Rml::BoxArea::Border).x
+            - row->GetAbsoluteOffset(Rml::BoxArea::Border).x;
+        const int index = IndexOf(row);
+        if (!rows || index < 0 || index >= (int)rows->size()) return left;
+        const std::string& content = (*rows)[(size_t)index].second;
+        const size_t upto = ByteFloor(content, column);
+        return left + (float)Rml::ElementUtilities::GetStringWidth(
+            text, Rml::StringView(content.c_str(), content.c_str() + upto));
+    }
+
+    static Rml::Element* TextOf(Rml::Element* row)
+    {
+        Rml::ElementList kids;
+        row->GetElementsByClassName(kids, "log-text");
+        return kids.empty() ? nullptr : kids[0];
+    }
+
+    /// The rows of the panel, in the order they are drawn. A log line is the
+    /// only div directly under the panel; the level tag and the message inside
+    /// one are spans, so the class lookup alone cannot over-collect.
+    static void PanelRows(Rml::Element* panel, Rml::ElementList& out)
+    {
+        out.clear();
+        Rml::ElementList lines;
+        panel->GetElementsByClassName(lines, "log-line");
+        for (Rml::Element* line : lines)
+            if (line->GetParentNode() == panel)
+                out.push_back(line);
+    }
+
+    /// Paints the selection: whole rows between the two ends, and the two rows
+    /// the gesture really started and stopped on covered only from the
+    /// character it stopped at, so the highlight does not lie about what will
+    /// be copied. The mark is an element positioned over the line -- RmlUi has
+    /// no text-selection paint of its own to lean on.
+    void Apply()
+    {
+        if (!panel)
+            return;
+        const bool forward = OrBefore(anchor_row, anchor_col, focus_row, focus_col);
+        const int first = forward ? anchor_row : focus_row;
+        const int last = forward ? focus_row : anchor_row;
+        const int first_col = forward ? anchor_col : focus_col;
+        const int last_col = forward ? focus_col : anchor_col;
+
+        Rml::ElementDocument* document = panel->GetOwnerDocument();
+        if (!document)
+            return;
+        Rml::ElementList rows;
+        PanelRows(panel, rows);
+        for (Rml::Element* row : rows)
+        {
+            // One marker per row, replaced in place: rows are rebuilt whenever
+            // a line arrives, so they cannot be cached across frames.
+            Rml::ElementList marks;
+            row->GetElementsByClassName(marks, "sel-mark");
+            for (Rml::Element* stale : marks)
+                row->RemoveChild(stale);
+
+            const int index = IndexOf(row);
+            if (index < first || index > last)
+                continue;
+            const float from = (index == first) ? ColumnX(row, first_col) : 0.0f;
+            const float to = (index == last) ? ColumnX(row, last_col) : ColumnX(row, 1000000);
+            if (to <= from)
+                continue;
+            Rml::ElementPtr mark = document->CreateElement("div");
+            if (!mark)
+                continue;
+            Rml::Element* placed = mark.get();
+            placed->SetClass("sel-mark", true);
+            placed->SetProperty(Rml::PropertyId::Left, Rml::Property(from, Rml::Unit::PX));
+            placed->SetProperty(Rml::PropertyId::Width, Rml::Property(to - from, Rml::Unit::PX));
+            row->AppendChild(std::move(mark));
+        }
+    }
+
+    /// The text the selection covers, one line per row, each newline-terminated.
+    std::string Selected() const
+    {
+        if (!rows || anchor_row < 0 || focus_row < 0)
+            return std::string();
+        const bool forward = OrBefore(anchor_row, anchor_col, focus_row, focus_col);
+        const int first = forward ? anchor_row : focus_row;
+        const int last = forward ? focus_row : anchor_row;
+        const int first_col = forward ? anchor_col : focus_col;
+        const int last_col = forward ? focus_col : anchor_col;
+        std::string picked;
+        for (int row = std::max(0, first); row <= last && row < (int)rows->size(); row++)
+        {
+            const std::string& line = (*rows)[(size_t)row].second;
+            const size_t from = (row == first) ? ByteFloor(line, first_col) : 0;
+            const size_t to = (row == last) ? ByteFloor(line, last_col) : line.size();
+            if (to > from)
+                picked.append(line, from, to - from);
+            if (row != last)
+                picked.push_back('\n');
+        }
+        return picked;
+    }
+
+    /// The byte boundary at or below a character column, so a slice never falls
+    /// inside a UTF-8 sequence and the clipboard gets whole characters.
+    static size_t ByteFloor(const std::string& text, int column)
+    {
+        size_t byte = 0;
+        int seen = 0;
+        while (byte < text.size() && seen < column)
+        {
+            const unsigned char c = (unsigned char)text[byte];
+            byte += (c < 0x80) ? 1 : (c < 0xE0) ? 2 : (c < 0xF0) ? 3 : 4;
+            seen++;
+        }
+        return std::min(byte, text.size());
+    }
+
+    Rml::Element* RowUnder(Rml::Event& event)
+    {
+        Rml::Element* element = event.GetTargetElement();
+        while (element && element != panel)
+        {
+            if (element->GetClassNames().find("log-line") != Rml::String::npos)
+                return element;
+            element = element->GetParentNode();
+        }
+        return nullptr;
+    }
+
+    int IndexOf(Rml::Element* row) const
+    {
+        if (!panel || !row)
+            return -1;
+        Rml::ElementList rows;
+        PanelRows(panel, rows);
+        for (int i = 0; i < (int)rows.size(); i++)
+            if (rows[i] == row)
+                return i;
+        return -1;
+    }
+
+    /// Where the pointer is, across the row, in the row's own coordinates.
+    static float XInside(Rml::Event& event, Rml::Element* row)
+    {
+        const float x = event.GetParameter("mouse_x", 0.0f);
+        Rml::Vector2f origin = row->GetAbsoluteOffset(Rml::BoxArea::Border);
+        return x - origin.x;
+    }
+
+    /// The character under `x` in a row, by measuring the line's prefix: exact
+    /// for any font, and it is the same measurement RmlUi laid the glyphs out
+    /// with, so the caret lands where the pointer looks like it is pointing.
+    int Caret(Rml::Element* row, float x) const
+    {
+        if (x <= 0.0f)
+            return 0;
+        Rml::Element* text = TextOf(row);
+        if (!text)
+            return 0;
+        // The text element's own left edge, not the row's: the level tag sits
+        // between them, and it is as wide as the glyph in it.
+        const float left = text->GetAbsoluteOffset(Rml::BoxArea::Border).x
+            - row->GetAbsoluteOffset(Rml::BoxArea::Border).x;
+        const int index = IndexOf(row);
+        if (!rows || index < 0 || index >= (int)rows->size()) return 0;
+        const std::string& content = (*rows)[(size_t)index].second;
+        const float local = x - left;
+        if (local <= 0.0f)
+            return 0;
+        int best = 0;
+        float best_w = -1.0f;
+        for (int i = 0, end = CharacterCount(content); i <= end; i++)
+        {
+            const size_t byte = ByteFloor(content, i);
+            const float width = (float)Rml::ElementUtilities::GetStringWidth(
+                text, Rml::StringView(content.c_str(), content.c_str() + byte));
+            if (width <= local && width > best_w)
+            {
+                best_w = width;
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    static int CharacterCount(const std::string& text) {
+        int n = 0;
+        for (unsigned char c : text) if ((c & 0xc0) != 0x80) ++n;
+        return n;
+    }
+    std::chrono::steady_clock::time_point press_time{};
+    float press_x = 0, press_y = 0;
+    bool moved = false;
+    Rml::Element* panel = nullptr;
+    const std::vector<std::pair<int, std::string>>* rows = nullptr;
+};
+
+// Clear and copy, the two actions the toolbar offers on the log buffer.
+//
+// They were buttons in the markup with no listener attached: pressing either
+// one did nothing at all. The buffer lives in AppState, so both go through the
+// same two calls the Dear ImGui page makes (g_app.clear_logs() and
+// logs_as_text()), which is why the two layers can no longer disagree about
+// what clearing or copying means.
+/// The follow switch, and the two presses that return the view to the tail.
+///
+/// "Following" is a setting and a state, and they are not the same thing: the
+/// switch says whether new lines pull the view along, and the view is at the
+/// tail or it is not. Scrolling away turns the state off without touching the
+/// setting, which is what the Dear ImGui page does -- the two agree because
+/// both read `g_app.auto_scroll` and both re-pin the panel when it is on.
+class LogActions : public Rml::EventListener
+{
+public:
+    void ProcessEvent(Rml::Event& event) override
+    {
+        // A wheel over the log body is the one gesture that takes the view off
+        // the tail: the panel scrolls itself, and this only records where it
+        // ended up, so the caption and the jump agree with what is on screen.
+        if (event.GetType() == "wheel" || event.GetType() == "mousescroll")
+        {
+            // Where the panel lands is read after layout, in SyncLogFollow():
+            // the scroll RmlUi applies for this notch may come after this call,
+            // and a reading taken now would be the position it is leaving.
+            s_log_wheel = true;
+            s_log_wheel_frames = 0;
+            return;
+        }
+        Rml::Element* target = event.GetTargetElement();
+        Rml::Element* button = target;
+        while (button && button->GetId() != "log-clear" && button->GetId() != "log-copy"
+               && button->GetId() != "auto-scroll")
+            button = button->GetParentNode();
+        if (!button)
+            return;
+        if (button->GetId() == "auto-scroll")
+        {
+            g_app.auto_scroll = !g_app.auto_scroll;
+            ui_save_config();
+            UpdateLogFollow(document);
+            ui_request_redraw();
+            return;
+        }
+        if (button->GetId() == "log-clear")
+        {
+            g_app.clear_logs();
+            ui_request_redraw();
+            return;
+        }
+        const std::string text = g_app.logs_as_text();
+        if (text.empty())
+            return;
+        fcae_rmlui::CopyToClipboard(text.c_str());
+        if (Rml::Element* status = document ? document->GetElementById("log-follow") : nullptr)
+        {
+            status->SetInnerRML("copied");
+            status->SetClass("copied", true);
+        }
+        ui_request_redraw();
+    }
+
+    Rml::ElementDocument* document = nullptr;
+};
+
+// One listener for the whole picker: the presets, every chip, every x, and the
+// add button. The markup is rebuilt whenever the list changes, so the handler is
+// attached to the container elements, which outlive their children.
+void UpdateBackgroundPicker(Rml::ElementDocument* document);
+
+class BackgroundPicker : public Rml::EventListener
+{
+public:
+    void Collect(Rml::ElementDocument* document)
+    {
+        document_ = document;
+        for (const char* id : { "background-preset", "background-images", "background-add" })
+            if (Rml::Element* element = document->GetElementById(id))
+                element->AddEventListener(id == Rml::String("background-preset") ? "change" : "click", this);
+    }
+
+    void ProcessEvent(Rml::Event& event) override
+    {
+        Rml::Element* clicked = event.GetTargetElement();
+        if (!clicked || !document_)
+            return;
+        if (event.GetType() == "change" && clicked->GetId() == "background-preset") {
+            if (auto* select = dynamic_cast<Rml::ElementFormControl*>(clicked)) {
+                const Rml::String value = select->GetValue();
+                if (value == "p0") ui_background_choose_preset(0);
+                else if (value == "p1") ui_background_choose_preset(1);
+                else if (value.size() > 1 && value[0] == 'i') ui_background_choose_image(std::atoi(value.c_str()+1));
+                Refresh();
+            }
+            return;
+        }
+
+        // A chip's x first: it sits inside the chip that would otherwise take
+        // the press and select the picture.
+        for (Rml::Element* hit = clicked; hit; hit = hit->GetParentNode())
+        {
+            const Rml::String remove = hit->GetAttribute<Rml::String>("data-remove", "");
+            if (!remove.empty())
+            {
+                ui_background_remove_image(std::atoi(remove.c_str()));
+                Refresh();
+                return;
+            }
+            const Rml::String pick = hit->GetAttribute<Rml::String>("data-pick", "");
+            if (!pick.empty())
+            {
+                ui_background_choose_image(std::atoi(pick.c_str()));
+                Refresh();
+                return;
+            }
+        }
+
+        if (Rml::Element* add = document_->GetElementById("background-add"))
+        {
+            for (Rml::Element* hit = clicked; hit; hit = hit->GetParentNode())
+                if (hit == add)
+                {
+                    ui_background_add_image();
+                    return;
+                }
+        }
+    }
+
+    /// Redraw the picker from the setting, and the scrim with it: choosing "none"
+    /// changes what is under the page, so the darkness has to be recomputed.
+    void Refresh()
+    {
+        if (!document_) return;
+        UpdateBackgroundPicker(document_);
+        UpdateScrim(document_);
+        RefreshBindings();
+        ui_request_redraw();
+    }
+
+private:
+    Rml::ElementDocument* document_ = nullptr;
+};
+
+// A single shared notice is rendered on any document; dismissal is shared
+// with ImGui, so changing pages or layers does not reopen the same episode.
+class ConnectionErrorDialog : public Rml::EventListener {
+public:
+    void Wire(Rml::ElementDocument* document) {
+        overlay = document->GetElementById("connection-error-overlay");
+        close = document->GetElementById("connection-error-close");
+        detail = document->GetElementById("connection-error-detail");
+        visible = false;
+        if (overlay) {
+            overlay->AddEventListener("click", this);
+            overlay->AddEventListener("keydown", this);
+        }
+    }
+    void Sync() {
+        if (!overlay || !close || !detail) return;
+        const bool show = ui_connection_error_pending();
+        overlay->SetClass("hidden", !show);
+        if (show) {
+            Rml::String escaped;
+            for (const char* p = ui_connection_error_message(); *p; ++p) {
+                if (*p == '&') escaped += "&amp;";
+                else if (*p == '<') escaped += "&lt;";
+                else if (*p == '>') escaped += "&gt;";
+                else escaped += *p;
+            }
+            if (detail->GetInnerRML() != escaped) detail->SetInnerRML(escaped);
+            if (!visible) close->Focus(true);
+        }
+        visible = show;
+    }
+    void ProcessEvent(Rml::Event& event) override {
+        if (event.GetType() == "keydown") {
+            const int key = event.GetParameter<int>("key_identifier", 0);
+            if (key == Rml::Input::KI_ESCAPE) { ui_dismiss_connection_error(); Sync(); }
+            else if (key == Rml::Input::KI_TAB && close) close->Focus(true);
+            else return;
+        } else {
+            Rml::Element* hit = event.GetTargetElement();
+            while (hit && hit != close && hit != overlay) hit = hit->GetParentNode();
+            if (hit == close) { ui_dismiss_connection_error(); Sync(); }
+        }
+        event.StopPropagation();
+    }
+private:
+    Rml::Element *overlay = nullptr, *close = nullptr, *detail = nullptr;
+    bool visible = false;
+};
+
+void UpdateBrandColour(Rml::ElementDocument* document) {
+    Rml::Element* brand = document->GetElementById("app-name");
+    if (!brand) return;
+    // Connection state is reported by the status panel, not by recolouring
+    // the brand. Keep the header consistent with the ImGui layer.
+    constexpr const char* color = "#c2d1e8";
+    if (brand->GetAttribute<Rml::String>("data-state-color", "") != color) {
+        brand->SetProperty("color", color);
+        brand->SetAttribute("data-state-color", color);
+    }
+}
+
+// Destination rules use the same persisted policy and validator as ImGui.
+// Editing is transactional: a failed validation never replaces saved rules.
+class DestinationSettings : public Rml::EventListener {
+    Rml::ElementDocument* doc = nullptr;
+    int editing = -1;
+    std::string original;
+    std::string get(const char* id) const {
+        auto* e=dynamic_cast<Rml::ElementFormControl*>(doc->GetElementById(id));
+        return e ? e->GetValue().c_str() : "";
+    }
+    void set(const char* id, const std::string& value) {
+        if (auto* e=dynamic_cast<Rml::ElementFormControl*>(doc->GetElementById(id))) e->SetValue(value);
+    }
+    static std::string escape(const std::string& value) {
+        std::string out; for(char c:value) { if(c=='&')out+="&amp;"; else if(c=='<')out+="&lt;"; else if(c=='>')out+="&gt;"; else out+=c; } return out;
+    }
+    static std::vector<std::string> rows() {
+        std::vector<std::string> out; std::string text=g_app.destination_rows; size_t at=0;
+        while(at<text.size()) { auto end=text.find('\n',at); if(end==std::string::npos)end=text.size(); out.push_back(text.substr(at,end-at)); at=end+1; }
+        return out;
+    }
+    void message(const std::string& value) { if(auto* e=doc->GetElementById("destination-message"))e->SetInnerRML(escape(value)); }
+    void reset() { editing=-1; original.clear(); set("destination-target",""); set("destination-ports",""); if(auto* e=doc->GetElementById("destination-save"))e->SetInnerRML("Add rule"); if(auto* e=doc->GetElementById("destination-cancel"))e->SetClass("hidden",true); }
+    void draw() {
+        auto* list=doc->GetElementById("destination-rules"); if(!list)return;
+        std::string html; auto values=rows();
+        for(size_t i=0;i<values.size();++i) {
+            auto a=values[i].find('|'), b=a==std::string::npos?a:values[i].find('|',a+1), c=b==std::string::npos?b:values[i].find('|',b+1);
+            std::string label="Invalid saved rule";
+            if(c!=std::string::npos) {
+                auto target=values[i].substr(c+1), ports=values[i].substr(b+1,c-b-1), proto=values[i].substr(a+1,b-a-1);
+                if(target.empty())target="All destinations"; if(ports.empty())ports="all ports";
+                if(proto=="both")proto="TCP + UDP"; else if(proto=="tcp")proto="TCP"; else if(proto=="udp")proto="UDP";
+                label=target+" · "+ports+" · "+proto;
+            }
+            html+="<div class=\"destination-row\"><div class=\"destination-label\">"+escape(label)+"</div><div class=\"destination-actions\"><button data-destination-edit=\""+std::to_string(i)+"\">Edit</button><button data-destination-remove=\""+std::to_string(i)+"\">Remove</button></div></div>";
+        }
+        if(html.empty())html="<span class=\"note\">No destination rules.</span>";
+        list->SetInnerRML(html);
+    }
+public:
+    void Wire(Rml::ElementDocument* document) {
+        doc=document; editing=-1; original.clear(); if(!doc->GetElementById("destination-mode"))return;
+        set("destination-mode",std::to_string(g_app.destination_mode));
+        for(const char* id:{"destination-open","destination-close","destination-mode-save","destination-save","destination-cancel","destination-rules"}) if(auto* e=doc->GetElementById(id))e->AddEventListener("click",this);
+        if(auto* e=doc->GetElementById("destination-kind"))e->AddEventListener("change",this);
+        if(!fcae_destination_routing_available())message("Destination routing is unavailable in this build; Off remains available.");
+        draw();
+    }
+    void ProcessEvent(Rml::Event& ev) override {
+        auto* clicked=ev.GetTargetElement(); if(!clicked)return;
+        auto id=clicked->GetId();
+        if(id=="destination-kind") {
+            if(auto* row=doc->GetElementById("destination-target-row")) row->SetClass("hidden", get("destination-kind")=="port");
+            return;
+        }
+        if(id=="destination-open") {
+            reset(); set("destination-mode",std::to_string(g_app.destination_mode)); if(auto* row=doc->GetElementById("destination-target-row"))row->SetClass("hidden",get("destination-kind")=="port"); draw();
+            message(fcae_destination_routing_available()?"":"Destination routing is unavailable in this build; Off remains available.");
+            doc->GetElementById("destination-overlay")->SetClass("hidden",false);
+        } else if(id=="destination-close") {
+            reset(); doc->GetElementById("destination-overlay")->SetClass("hidden",true);
+        } else if(id=="destination-mode-save") {
+            const auto value=get("destination-mode"); int mode=value=="1"?1:value=="2"?2:0; int old=g_app.destination_mode;
+            char error[1024]={};
+            if(mode && !fcae_destination_routing_available())message("Destination routing is unavailable; Off remains available.");
+            else {g_app.destination_mode=mode; if(mode && fcae_destination_rules_validate(g_app.destination_policy_json().c_str(),error,sizeof(error))!=FCAE_OK) {g_app.destination_mode=old; message(error);} else {ui_save_config(); message("Mode saved.");}}
+            set("destination-mode",std::to_string(g_app.destination_mode));
+        } else if(id=="destination-cancel") { reset(); message(""); }
+        else if(id=="destination-save") {
+            if(!fcae_destination_routing_available()) {message("Destination routing is unavailable in this build."); return;}
+            auto kind=get("destination-kind"), proto=get("destination-protocol"), target=get("destination-target"), ports=get("destination-ports");
+            auto safe=[](const std::string& value){for(unsigned char c:value)if(c<' '||c=='|'||c==127)return false;return true;};
+            if((kind!="ip"&&kind!="domain"&&kind!="port") || (proto!="both"&&proto!="tcp"&&proto!="udp") || !safe(target)||!safe(ports)){message("Invalid characters in rule.");return;}
+            auto all=rows(); if(editing>=0 && ((size_t)editing>=all.size() || all[(size_t)editing]!=original)){message("Rule changed; select Edit again.");return;}
+            auto row=kind+"|"+proto+"|"+ports+"|"+(kind=="port"?"":target);
+            if(editing<0)all.push_back(row);else all[(size_t)editing]=row;
+            std::string next;for(const auto& value:all)next+=value+"\n";
+            if(next.size()>=sizeof(g_app.destination_rows)){message("Destination storage is full.");return;}
+            std::string old=g_app.destination_rows; snprintf(g_app.destination_rows,sizeof(g_app.destination_rows),"%s",next.c_str()); char error[1024]={};
+            if(fcae_destination_rules_validate(g_app.destination_policy_json().c_str(),error,sizeof(error))!=FCAE_OK){snprintf(g_app.destination_rows,sizeof(g_app.destination_rows),"%s",old.c_str());message(error);}
+            else {ui_save_config();reset();message("Rule saved.");draw();}
+        } else {
+            for(auto* e=clicked;e && e->GetId()!="destination-rules";e=e->GetParentNode()) {
+                bool edit=e->HasAttribute("data-destination-edit"), remove=e->HasAttribute("data-destination-remove"); if(!edit&&!remove)continue;
+                if(!fcae_destination_routing_available()){message("Destination routing is unavailable in this build.");break;}
+                int index=e->GetAttribute<int>(edit?"data-destination-edit":"data-destination-remove",-1);auto all=rows();if(index<0||(size_t)index>=all.size())break;
+                if(remove){all.erase(all.begin()+index);std::string next;for(auto& row:all)next+=row+"\n";snprintf(g_app.destination_rows,sizeof(g_app.destination_rows),"%s",next.c_str());ui_save_config();reset();message("Rule removed.");draw();}
+                else {auto row=all[(size_t)index];auto a=row.find('|'), b=a==std::string::npos?a:row.find('|',a+1), c=b==std::string::npos?b:row.find('|',b+1);if(c==std::string::npos){message("Invalid saved rule.");break;} editing=index;original=row;set("destination-kind",row.substr(0,a));set("destination-protocol",row.substr(a+1,b-a-1));set("destination-ports",row.substr(b+1,c-b-1));set("destination-target",row.substr(c+1));if(auto* save=doc->GetElementById("destination-save"))save->SetInnerRML("Save rule");if(auto* cancel=doc->GetElementById("destination-cancel"))cancel->SetClass("hidden",false);if(auto* target=doc->GetElementById("destination-target-row"))target->SetClass("hidden",get("destination-kind")=="port");message("");}
+                break;
+            }
+        }
+        ev.StopPropagation();
+    }
+};
+
+// Suppress programmatic select rebuild events: only user changes are commits.
+bool g_rebuilding_psiphon_regions = false;
+
+// Preserve complete known emoji clusters on ordinary Backspace/Delete in both
+// single-line and multiline native RmlUi editors. The logical value and undo /
+// change events remain owned by the original control.
+class EmojiEditorKeys final : public Rml::EventListener {
+    // RmlUi exposes sorted selection endpoints, not its anchor or caret.
+    // Retain them only while the observed selection and value still match.
+    Rml::Element* owner = nullptr;
+    Rml::String tracked_value;
+    int anchor = 0, caret = 0, visual_edge = -1;
+public:
+    void ProcessEvent(Rml::Event& event) override {
+        const int key=event.GetParameter<int>("key_identifier",0);
+        if ((key!=Rml::Input::KI_BACK && key!=Rml::Input::KI_DELETE &&
+             key!=Rml::Input::KI_LEFT && key!=Rml::Input::KI_RIGHT) ||
+            event.GetParameter<int>("ctrl_key",0) || event.GetParameter<int>("alt_key",0) ||
+            event.GetParameter<int>("meta_key",0)) { owner=nullptr; return; }
+        const bool shift=event.GetParameter<int>("shift_key",0)!=0;
+        if(shift && key!=Rml::Input::KI_LEFT && key!=Rml::Input::KI_RIGHT) {owner=nullptr;return;}
+        auto* input=dynamic_cast<Rml::ElementFormControlInput*>(event.GetTargetElement());
+        auto* textarea=dynamic_cast<Rml::ElementFormControlTextArea*>(event.GetTargetElement());
+        if (!input && !textarea) return;
+        int start=0,end=0;
+        if (input) input->GetSelection(&start,&end,nullptr); else textarea->GetSelection(&start,&end,nullptr);
+        const auto value=input ? input->GetValue() : textarea->GetValue();
+        const bool tracked=owner==event.GetTargetElement() && tracked_value==value &&
+            std::min(anchor,caret)==start && std::max(anchor,caret)==end;
+        if(!tracked) {owner=nullptr; anchor=start;caret=end;}
+        if(start!=end && (!shift || !tracked)) {owner=nullptr;return;}
+        const char* begin=value.data(); const char* finish=begin+value.size();
+        std::vector<UiBidi::Char> spans;
+        if (key==Rml::Input::KI_LEFT || key==Rml::Input::KI_RIGHT) {
+            // Resolve the current hard line, retaining global character offsets.
+            // Soft-wrapped visual lines still require native layout integration.
+            const char* cursor=begin;
+            for(int n=0;n<caret && cursor<finish;++n) UiBidi::next_char(cursor,finish);
+            const char* line=cursor;
+            while(line>begin && line[-1]!='\n') --line;
+            const char* line_end=cursor;
+            while(line_end<finish && *line_end!='\n') ++line_end;
+            if (!UiBidi::has_rtl(line,line_end) && !UiBidi::has_flag(line,line_end) &&
+                !UiBidi::has_emoji_sequence(line,line_end) && !UiBidi::has_shaping_script(line,line_end)) return;
+            const int base=UiBidi::paragraph(line,line_end,spans,[](char32_t){return true;});
+            const auto offset=[&](int bytes) {
+                const char* at=begin; const char* stop=line+bytes;int n=0;
+                while(at<stop) {UiBidi::next_char(at,stop);++n;}return n;
+            };
+            std::vector<int> order, edges;
+            UiBidi::visual_order(spans,0,(int)spans.size(),base,order);
+            int prior_begin=-1,prior_end=-1;
+            for(int i:order) {
+                const auto& span=spans[(size_t)i];
+                if (!span.code || (span.begin==prior_begin && span.end==prior_end)) continue;
+                prior_begin=span.begin;prior_end=span.end;
+                const bool rtl=(span.level&1)!=0;
+                const int first=offset(rtl?span.end:span.begin),last=offset(rtl?span.begin:span.end);
+                if(edges.empty() || edges.back()!=first)edges.push_back(first);
+                if(edges.back()!=last)edges.push_back(last);
+            }
+            int index=-1;
+            if(tracked && visual_edge>=0 && visual_edge<(int)edges.size() && edges[(size_t)visual_edge]==caret)
+                index=visual_edge;
+            else {
+                const auto at=std::find(edges.begin(),edges.end(),caret);
+                if(at!=edges.end())index=(int)(at-edges.begin());
+            }
+            if(index>=0) {
+                const int pos=index+(key==Rml::Input::KI_LEFT?-1:1);
+                if(pos>=0 && pos<(int)edges.size()) {
+                    caret=edges[(size_t)pos];
+                    if (!shift) anchor=caret;
+                    if(input)input->SetSelectionRange(anchor,caret);
+                    else textarea->SetSelectionRange(anchor,caret);
+                    owner=event.GetTargetElement();tracked_value=value;visual_edge=pos;
+                }
+                if(pos>=0 && pos<(int)edges.size()) {event.StopPropagation();return;}
+            }
+            owner=nullptr;
+            return;
+        }
+        UiBidi::paragraph(begin,finish,spans,[](char32_t){return true;});
+        owner=nullptr;
+        const auto offset=[&](int bytes) {
+            const char* at=begin;const char* stop=begin+bytes;int n=0;
+            while(at<stop) {UiBidi::next_char(at,stop);++n;}return n;
+        };
+        for(const auto& span:spans) {
+            const int first=offset(span.begin),last=offset(span.end);
+            const bool cluster=(span.code>=0xE000 && span.code<0xE000+676) || (span.code>=0xF0000 && span.code<=0x10FFFF);
+            if(cluster && ((key==Rml::Input::KI_BACK && first<start && start<=last) ||
+                           (key==Rml::Input::KI_DELETE && first<=start && start<last))) {
+                if(input)input->SetSelectionRange(first,last); else textarea->SetSelectionRange(first,last);
+                return;
+            }
+        }
+    }
+};
+static EmojiEditorKeys g_emoji_editor_keys;
+
+class Pages : public Rml::EventListener
+{
+    DestinationSettings destination_settings;
+    bool ur_auth_waiting = false;
+    bool fx_auth_waiting = false;
+    uint64_t fx_dismissed_captcha = 0;
+    std::vector<std::string> app_route_rendered_ids, fx_rendered_ids, ur_rendered_ids;
+    int app_route_last_mode = -1;
+    std::string fx_last_location = "\001", fx_location_html, ur_region_html, psiphon_region_html;
+    int ur_last_transport = -1;
+    std::string ur_last_region = "\001";
+public:
+    bool Initialise(Rml::Context* context, const std::string& directory)
+    {
+        this->context = context;
+        this->directory = directory;
+        return Show(g_state.page);
+    }
+
+    bool Show(int page)
+    {
+        fx_location_html.clear(); ur_region_html.clear(); psiphon_region_html.clear();
+        fx_last_location = ur_last_region = "\001";
+        if (document)
+        {
+            // The old panel is about to be destroyed. Cancel any outstanding
+            // gesture before its listener can refer to a stale DOM node.
+            log_selection.Collect(nullptr);
+            document->Close();
+            document = nullptr;
+        }
+
+        g_state.page = page;
+        // A new document starts with every list shut, so the state that tracks
+        // which one is open has to start empty with it -- otherwise the layer
+        // remembers a list that no longer exists.
+        menu_open.clear();
+        transport_open = false;
+        nav_order.clear();
+        document = context->LoadDocument(directory + "/" + PageDocument(page));
+        if (!document)
+            return false;
+
+        document->Show();
+        document->AddEventListener("keydown", &g_emoji_editor_keys, true);
+        WireNavigation();
+        WireHomeControls();
+        WireSponsorControls();
+        WireConnectionInfo();
+        error_dialog.Wire(document);
+        WireLogFooter();
+        background_picker.Collect(document);
+        // Every page is bound the same way: the documents say what they edit,
+        // fcae_rmlui_settings.h says where that lives.
+        BindDocument(document);
+        // Every page draws the same backdrop, so it is the same darkness.
+        UpdateScrim(document);
+        WireSettingsScroll();
+        destination_settings.Wire(document);
+        for(const char* id:{"app-route-open","app-route-close","app-route-apply","app-route-refresh","app-route-add","app-route-list","app-route-tile","app-route-widgets"})if(auto* e=document->GetElementById(id))e->AddEventListener("click",this);
+#if defined(FCAE_IOS) || defined(__IPHONE_OS_VERSION_MIN_REQUIRED)
+        if(auto* e=document->GetElementById("app-route-manual"))e->SetClass("hidden",false);
+#endif
+        for(const char* id:{"fx-open","fx-close","fx-add","fx-signup","fx-continue","fx-captcha-continue","fx-login-cancel","fx-verify-cancel","fx-captcha-close","fx-location-save","fx-login","fx-verify","fx-resend","fx-cancel-verification","fx-captcha-submit","fx-accounts"})if(auto* e=document->GetElementById(id))e->AddEventListener("click",this);
+        for (const char* id : {"ur-open","ur-close","ur-save","ur-refresh","ur-add","ur-signup","ur-continue","ur-login-cancel","ur-verify-cancel","ur-login","ur-code-login","ur-verify","ur-resend","ur-accounts"})
+            if(auto* e=document->GetElementById(id))e->AddEventListener("click",this);
+        if (auto* save=document->GetElementById("firefox-relay-save")) {
+            save->AddEventListener("click",this);
+            std::string value;
+            if (ui_firefox_relay_get(value)) {
+                if(auto* input=dynamic_cast<Rml::ElementFormControl*>(document->GetElementById("firefox-relay-url")))input->SetValue(value);
+            } else if(auto* message=document->GetElementById("firefox-relay-message")) message->SetInnerRML("Could not load the relay URL.");
+        }
+        for (const char* id : {"core-config-open", "core-config-close", "core-test-all", "core-config-list", "core-config-overlay", "core-tab-saved", "core-tab-listeners", "core-add", "core-editor-save", "core-editor-cancel", "core-paste", "core-import", "core-import-submit", "core-import-cancel", "core-group-save", "core-group-remove", "core-group-confirm-remove", "core-group-confirm-cancel"})
+            if (Rml::Element* e = document->GetElementById(id)) e->AddEventListener("click", this);
+        return true;
+    }
+
+    Rml::ElementDocument* Get() const { return document; }
+
+    LogSelection& LogSelectionHost() { return log_selection; }
+
+    void SetCorePage(const char* page) {
+        for (const char* id : {"core-test-all", "core-add", "core-paste", "core-import"})
+            if (auto* e=document->GetElementById(id)) e->SetClass("hidden", Rml::String(page)!="core-library-page");
+        for (const char* id : {"core-library-page", "core-listeners-page", "core-editor-page", "core-import-page"})
+            if (auto* e=document->GetElementById(id)) e->SetClass("hidden", Rml::String(id)!=page);
+        if (auto* e=document->GetElementById("core-tab-saved")) e->SetClass("selected", Rml::String(page)=="core-library-page");
+        if (auto* e=document->GetElementById("core-tab-listeners")) e->SetClass("selected", Rml::String(page)=="core-listeners-page");
+    }
+    void OpenCoreEditor(int row) {
+        core_editor_row=row;
+        core_editor_original = row >= 0 && (size_t)row < g_app.core_configs.size() ? g_app.core_configs[(size_t)row] : AppState::CoreConfigEntry{};
+        auto set=[&](const char* id, const std::string& value) {
+            if (auto* e=dynamic_cast<Rml::ElementFormControl*>(document->GetElementById(id))) e->SetValue(value);
+        };
+        set("core-editor-name", core_editor_original.name);
+        set("core-editor-backend", std::to_string(core_editor_original.backend));
+        set("core-editor-text", core_editor_original.text);
+        if (auto* e=document->GetElementById("core-editor-error")) e->SetInnerRML("");
+        SetCorePage("core-editor-page");
+    }
+    void SaveCoreEditor() {
+        auto get=[&](const char* id) -> std::string {
+            auto* e=dynamic_cast<Rml::ElementFormControl*>(document->GetElementById(id));
+            return e ? std::string(e->GetValue().c_str()) : std::string();
+        };
+        std::string error;
+        if (core_editor_row >= 0 && ((size_t)core_editor_row >= g_app.core_configs.size() ||
+             g_app.core_configs[(size_t)core_editor_row].text != core_editor_original.text ||
+             g_app.core_configs[(size_t)core_editor_row].name != core_editor_original.name ||
+             g_app.core_configs[(size_t)core_editor_row].backend != core_editor_original.backend))
+            error = "The config changed; reopen the editor.";
+        else {
+            const std::string value=get("core-editor-backend");
+            const int backend=value=="2" ? 2 : value=="1" ? 1 : 0;
+            if (ui_core_save(core_editor_row, get("core-editor-name"), backend, get("core-editor-text"), error)) {
+                SetCorePage("core-library-page"); return;
+            }
+        }
+        Rml::String safe;
+        for (char c : error) { if (c=='&') safe+="&amp;"; else if (c=='<') safe+="&lt;"; else if (c=='>') safe+="&gt;"; else safe+=c; }
+        if (auto* e=document->GetElementById("core-editor-error")) e->SetInnerRML(safe);
+    }
+    // Key by group name rather than row index: removing an earlier group must
+    // never transfer its expanded state to a different subscription.
+    std::set<std::string> expanded_core_groups;
+    int core_editor_row = -1;
+    AppState::CoreConfigEntry core_editor_original;
+    int core_group_row = -1;
+    AppState::CoreGroupEntry core_group_original;
+    void OpenCoreGroup(int row) {
+        core_group_row=row;
+        core_group_original=row>=0 && (size_t)row<g_app.core_groups.size() ? g_app.core_groups[(size_t)row] : AppState::CoreGroupEntry{};
+        for (const auto& field : {std::pair<const char*,std::string>{"core-import-url",core_group_original.url},
+                                  {"core-import-name",core_group_original.name}})
+            if (auto* e=dynamic_cast<Rml::ElementFormControl*>(document->GetElementById(field.first))) e->SetValue(field.second);
+        if (auto* e=document->GetElementById("core-import-error")) e->SetInnerRML("");
+        if (auto* e=document->GetElementById("core-group-confirm")) e->SetClass("hidden",true);
+        for (const char* id : {"core-group-save","core-group-remove"})
+            if (auto* e=document->GetElementById(id)) e->SetClass("hidden",row<0);
+        if (auto* e=document->GetElementById("core-import-submit")) e->SetInnerRML(row<0?"Import":"Refresh");
+        SetCorePage("core-import-page");
+    }
+    bool CoreGroupUnchanged() const {
+        return core_group_row>=0 && (size_t)core_group_row<g_app.core_groups.size() &&
+            g_app.core_groups[(size_t)core_group_row].name==core_group_original.name &&
+            g_app.core_groups[(size_t)core_group_row].url==core_group_original.url;
+    }
+    void GroupError(const std::string& error) {
+        Rml::String safe;
+        for (char c:error) { if(c=='&') safe+="&amp;"; else if(c=='<') safe+="&lt;"; else if(c=='>') safe+="&gt;"; else safe+=c; }
+        if (auto* e=document->GetElementById("core-import-error")) e->SetInnerRML(safe);
+    }
+
+    void SyncCoreTests() {
+        if (!document) return;
+        ui_core_import_tick();
+        auto* overlay = document->GetElementById("core-config-overlay");
+        auto* list = document->GetElementById("core-config-list");
+        if (!overlay || !list || overlay->IsClassSet("hidden")) return;
+        for (auto it=expanded_core_groups.begin(); it!=expanded_core_groups.end();) {
+            const bool still_exists=std::any_of(g_app.core_groups.begin(),g_app.core_groups.end(),
+                [&](const auto& group){ return group.name==*it; });
+            if (!still_exists) it=expanded_core_groups.erase(it); else ++it;
+        }
+        Rml::String markup;
+        auto append_row = [&](size_t i) {
+            const auto& entry = g_app.core_configs[i];
+            Rml::String name;
+            for (char ch : entry.name) {
+                if (ch=='&') name += "&amp;"; else if (ch=='<') name += "&lt;";
+                else if (ch=='>') name += "&gt;"; else name += ch;
+            }
+            fcae_core_test::Result result;
+            bool tested=fcae_core_test::get({AppState::core_backend_id(entry.backend), entry.text}, result);
+            if (!tested && entry.last_test_ms >= -1) { result.ms = entry.last_test_ms; tested = true; }
+            const char* tag=entry.backend==2 ? "Mihomo" : entry.backend==1 ? "sing-box" : "xray";
+            markup += "<div class=\"core-config-row\"><div class=\"core-config-heading\"><span class=\"core-config-name\">" + name + "</span><span class=\"core-config-tag\">" + tag + "</span>";
+            if (tested) {
+                markup += result.ms < 0 ? "<span class=\"core-config-failed\">-1ms</span>" : "<span class=\"core-config-result\">" + Rml::String(std::to_string(result.ms)) + "ms</span>";
+            }
+            const Rml::String index=std::to_string(i);
+            markup += "</div><button data-core-test=\"" + index + "\">Test</button> ";
+            markup += "<button data-core-edit=\"" + index + "\">Edit</button> ";
+            markup += "<button data-core-remove=\"" + index + "\">Remove</button>";
+            if (tested && !result.error.empty()) {
+                markup += "<div class=\"dialog-hint\">";
+                for (char ch : result.error) {
+                    if (ch=='&') markup += "&amp;"; else if (ch=='<') markup += "&lt;";
+                    else if (ch=='>') markup += "&gt;"; else markup += ch;
+                }
+                markup += "</div>";
+            }
+            markup += "</div>";
+        };
+        for (size_t i=0; i<g_app.core_configs.size(); ++i)
+            if (g_app.core_configs[i].group < 0 || (size_t)g_app.core_configs[i].group >= g_app.core_groups.size()) append_row(i);
+        for (size_t group=0; group<g_app.core_groups.size(); ++group) {
+            const auto& item=g_app.core_groups[group];
+            Rml::String name;
+            for(char ch:item.name) { if(ch=='&') name+="&amp;"; else if(ch=='<') name+="&lt;"; else if(ch=='>') name+="&gt;"; else name+=ch; }
+            int count=0; for(const auto& entry:g_app.core_configs) if(entry.group==(int)group) ++count;
+            const Rml::String index=std::to_string(group);
+            const bool open=expanded_core_groups.count(item.name)!=0;
+            markup += "<div class=\"core-group\">";
+            const bool can_test=count>0 && !fcae_core_test::busy();
+            markup += "<div class=\"core-group-header\"><button class=\"core-group-toggle\" data-group-toggle=\""+index+"\" aria-expanded=\""+(open?"true":"false")+"\"><span class=\"core-group-chevron\">"+(open?"v":">")+"</span><span class=\"core-group-name\">"+name+"</span><span class=\"core-group-count\">"+std::to_string(count)+(count==1?" config":" configs")+"</span></button>";
+            markup += "<div class=\"core-group-actions\"><button data-group-test=\""+index+"\""+(can_test?"":" disabled=\"disabled\"")+">Test</button> ";
+            markup += "<button data-group-refresh=\""+index+"\">Refresh</button> <button data-group-edit=\""+index+"\">Edit</button></div></div>";
+            if (open) {
+                for(size_t i=0; i<g_app.core_configs.size(); ++i) if(g_app.core_configs[i].group==(int)group) append_row(i);
+                if (!count) markup += "<div class=\"dialog-hint\">No configs. Refresh to fetch them.</div>";
+            }
+            markup += "</div>";
+        }
+        if (markup.empty()) markup = "<div class=\"dialog-hint\">No configs found.</div>";
+        if (list->GetInnerRML()!=markup) list->SetInnerRML(markup);
+        if (auto* status=document->GetElementById("core-test-status")) {
+            Rml::String value = fcae_core_test::busy() ? "Testing..." : ui_core_import_status();
+            Rml::String escaped;
+            for (char ch : value) { if (ch=='&') escaped+="&amp;"; else if (ch=='<') escaped+="&lt;"; else if (ch=='>') escaped+="&gt;"; else escaped+=ch; }
+            value = escaped;
+            if (status->GetInnerRML()!=value) status->SetInnerRML(value);
+            auto* library=document->GetElementById("core-library-page");
+            status->SetClass("hidden", value.empty() || !library || library->IsClassSet("hidden"));
+        }
+    }
+
+
+    /// Whether the connection-details dialog is open. The dialog belongs to the
+    /// page, so its state does too, and the free function that fills it asks
+    /// here instead of keeping a second copy of the flag.
+    bool InfoOpen() const { return info_open; }
+    void SyncErrorDialog() { error_dialog.Sync(); }
+
+    void SyncAppRouting() {
+        if(!document)return; auto* overlay=document->GetElementById("app-route-overlay");if(!overlay||overlay->IsClassSet("hidden"))return;
+        auto state=ui_app_routing_snapshot();
+        auto esc=[](const std::string& v){std::string o;for(char c:v){if(c=='&')o+="&amp;";else if(c=='<')o+="&lt;";else if(c=='>')o+="&gt;";else o+=c;}return o;};
+        if(auto* draft=document->GetElementById("app-route-draft")) draft->SetClass("hidden", !state.draft_only);
+        if(auto* controls=document->GetElementById("app-route-android"))controls->SetClass("hidden",!state.android_controls);
+        if(auto* e=document->GetElementById("app-route-tile"))e->SetInnerRML(state.tile?"Quick Settings tile: On":"Quick Settings tile: Off");
+        if(auto* e=document->GetElementById("app-route-widgets"))e->SetInnerRML(state.widgets?"Home-screen widgets: On":"Home-screen widgets: Off");
+        if(auto* mode=dynamic_cast<Rml::ElementFormControl*>(document->GetElementById("app-route-mode")))if(app_route_last_mode!=state.mode){mode->SetValue(std::to_string(state.mode));app_route_last_mode=state.mode;}
+        if(auto* message=document->GetElementById("app-route-message")){std::string text=state.loading?"Loading applications...":!state.loaded?"Loading saved policy...":!state.editable?"App routing enforcement is unavailable on this platform.":state.message;auto safe=esc(text);if(message->GetInnerRML()!=safe)message->SetInnerRML(safe);}
+        auto* input=dynamic_cast<Rml::ElementFormControl*>(document->GetElementById("app-route-search"));std::string query=input?input->GetValue().c_str():"";for(char& c:query)if(c>='A'&&c<='Z')c+='a'-'A';
+        std::string html;size_t shown=0;std::vector<std::string> ids(state.apps.size());
+        for(size_t i=0;i<state.apps.size();++i){const auto& app=state.apps[i];std::string key=app.search+"\n"+app.id;for(char& c:key)if(c>='A'&&c<='Z')c+='a'-'A';if(!query.empty()&&key.find(query)==std::string::npos)continue;if(shown++>=200)break;ids[i]=app.id;html+="<div class=\"ur-account\"><span>"+esc(app.label.empty()?app.id:app.label)+"</span><button data-app-toggle=\""+std::to_string(i)+"\""+(state.editable?"":" disabled=\"disabled\"")+">"+(app.selected?"Selected":"Select")+"</button></div>";}
+        if(shown>200)html+="<span class=\"dialog-hint\">More results: refine your search.</span>";if(html.empty()&&!state.loading)html="<span class=\"dialog-hint\">No matching apps.</span>";
+        if(auto* list=document->GetElementById("app-route-list"))if(list->GetInnerRML()!=html){list->SetInnerRML(html);app_route_rendered_ids=std::move(ids);}
+    }
+
+    void SyncPsiphonRegions() {
+        if(!document) return;
+        if (auto* select=dynamic_cast<Rml::ElementFormControlSelect*>(document->GetElementById("psiphon-regions"))) {
+                std::string html;
+                const auto escape=[](const std::string& value) { std::string result; for(char c:value) {
+                    if(c=='&')result+="&amp;"; else if(c=='<')result+="&lt;"; else if(c=='>')result+="&gt;";
+                    else if(c=='\"')result+="&quot;"; else result+=c; } return result; };
+                for(const auto& code:ui_psiphon_regions())
+                    html += "<option value=\""+escape(code)+"\">"+escape(RegionUi::psiphon_label(code))+"</option>";
+                if(psiphon_region_html!=html) {
+                    const std::string saved=RegionUi::upper(g_app.psiphon_region);
+                    g_rebuilding_psiphon_regions=true;
+                    select->RemoveAll(); select->SetInnerRML(html); psiphon_region_html=html; select->SetValue(saved);
+                    g_rebuilding_psiphon_regions=false;
+                }
+                else if(select->GetValue()!=RegionUi::upper(g_app.psiphon_region)) select->SetValue(RegionUi::upper(g_app.psiphon_region));
+            }
+    }
+
+    void SyncFirefox() {
+        if(!document)return; auto* overlay=document->GetElementById("fx-overlay");if(!overlay||overlay->IsClassSet("hidden"))return;
+        auto state=ui_firefox_snapshot();
+        auto esc=[](const std::string& v){std::string o;for(char c:v){if(c=='&')o+="&amp;";else if(c=='<')o+="&lt;";else if(c=='>')o+="&gt;";else if(c=='\"')o+="&quot;";else o+=c;}return o;};
+        if(fx_auth_waiting && !state.busy) {
+            if(state.verification || state.unblock){document->GetElementById("fx-login-overlay")->SetClass("hidden",true);document->GetElementById("fx-verify-overlay")->SetClass("hidden",false);}
+            else if(state.completed){document->GetElementById("fx-login-overlay")->SetClass("hidden",true);document->GetElementById("fx-verify-overlay")->SetClass("hidden",true);}
+            fx_auth_waiting=false;
+        }
+        if(auto* e=document->GetElementById("fx-continue"))e->SetClass("hidden",!state.verification&&!state.unblock);
+        if(auto* e=document->GetElementById("fx-captcha-continue"))e->SetClass("hidden",!state.captcha);
+        for(const char* id:{"fx-status","fx-login-status","fx-verify-status","fx-captcha-status"})if(auto* e=document->GetElementById(id)){auto text=esc(state.busy?"Working...":state.status);if(e->GetInnerRML()!=text)e->SetInnerRML(text);}
+        if(auto* e=document->GetElementById("fx-code"))e->SetClass("hidden",state.email_link);
+        if(auto* e=document->GetElementById("fx-resend"))e->SetClass("hidden",state.email_link||state.totp);
+        if(auto* e=document->GetElementById("fx-verify-help"))e->SetInnerRML(state.email_link?"Open the confirmation link emailed by Mozilla, then continue.":state.totp?"Enter the code from your authenticator app.":state.unblock?"Enter the unblock code Mozilla emailed you.":"Enter the verification code Mozilla emailed you.");
+        if(auto* accounts=document->GetElementById("fx-accounts")){
+            std::string html;std::vector<std::string> ids;for(size_t i=0;i<state.accounts.size();++i){const auto& a=state.accounts[i];ids.push_back(a.id);html+="<div class=\"ur-account\"><span>"+esc(a.email.empty()?a.id:a.email)+"</span><div class=\"dialog-hint\">Usage: "+esc(a.usage.empty()?"Unavailable":a.usage)+"</div> ";html+=a.id==state.selected?"<span>Selected</span> ":"<button data-fx-select=\""+std::to_string(i)+"\">Use</button> ";html+="<button data-fx-remove=\""+std::to_string(i)+"\">Remove</button></div>";}if(html.empty())html="<span class=\"dialog-hint\">No saved Firefox accounts.</span>";if(accounts->GetInnerRML()!=html){accounts->SetInnerRML(html);fx_rendered_ids=std::move(ids);}
+        }
+        if(auto* location=dynamic_cast<Rml::ElementFormControlSelect*>(document->GetElementById("fx-location"))){std::string html;for(const auto& item:state.locations)html+="<option value=\""+esc(item.first)+"\">"+esc(RegionUi::display(item.first,item.second))+"</option>";if(!state.location.empty() && std::none_of(state.locations.begin(),state.locations.end(),[&](const auto& item){return item.first==state.location;}))html+="<option value=\""+esc(state.location)+"\">"+esc(state.location)+" (saved location)</option>";if(html.empty())html="<option value=\"\">Auto</option>";if(fx_location_html!=html){location->RemoveAll();location->SetInnerRML(html);fx_location_html=html;fx_last_location="\001";}if(fx_last_location!=state.location){location->SetValue(state.location);fx_last_location=state.location;}}
+        auto* captcha=document->GetElementById("fx-captcha-overlay");if(state.captcha && state.captcha!=fx_dismissed_captcha){captcha->SetClass("hidden",false);if(auto* image=document->GetElementById("fx-captcha-image")){std::string html="<img src=\"fcae://firefox-captcha-"+std::to_string(state.captcha)+"\" />";if(image->GetInnerRML()!=html)image->SetInnerRML(html);}}else captcha->SetClass("hidden",true);
+    }
+
+    void SyncUr() {
+        auto* overlay=document ? document->GetElementById("ur-overlay") : nullptr;
+        if(!overlay || overlay->IsClassSet("hidden")) return;
+        const auto state=ui_ur_snapshot();
+        if(ur_auth_waiting && !state.busy) {
+            if(state.verify) {document->GetElementById("ur-login-overlay")->SetClass("hidden",true);document->GetElementById("ur-verify-overlay")->SetClass("hidden",false);ur_auth_waiting=false;}
+            else if(state.status=="Done.") {document->GetElementById("ur-login-overlay")->SetClass("hidden",true);document->GetElementById("ur-verify-overlay")->SetClass("hidden",true);ur_auth_waiting=false;}
+            else ur_auth_waiting=false;
+        }
+        auto esc=[](const std::string& value){std::string out; for(char c:value){if(c=='&')out+="&amp;";else if(c=='<')out+="&lt;";else if(c=='>')out+="&gt;";else if(c=='\"')out+="&quot;";else out+=c;}return out;};
+        if(auto* e=document->GetElementById("ur-continue"))e->SetClass("hidden",!state.verify);
+        if(auto* status=document->GetElementById("ur-status")) {
+            std::string text=state.busy?"Working...":state.status;
+            if(state.verify) text += " Enter the email verification code.";
+            const auto safe=esc(text); if(status->GetInnerRML()!=safe)status->SetInnerRML(safe);
+        }
+        for(const char* id:{"ur-login-status","ur-verify-status"})if(auto* status=document->GetElementById(id)){const auto text=esc(state.busy?"Working...":state.status);if(status->GetInnerRML()!=text)status->SetInnerRML(text);}
+        if(auto* accounts=document->GetElementById("ur-accounts")) {
+            std::string html; std::vector<std::string> ids;
+            for(size_t i=0;i<state.accounts.size();++i) {
+                const auto& account=state.accounts[i]; ids.push_back(account.id); bool selected=account.id==state.selected;
+                html+="<div class=\"ur-account\"><span>"+esc(account.email.empty()?"URnetwork account":account.email)+"</span><div class=\"dialog-hint\">Usage: "+esc(account.usage.empty()?"Unavailable":account.usage)+"</div> <button data-ur-usage=\""+std::to_string(i)+"\">Refresh usage</button> ";
+                if(!selected)html+="<button data-ur-select=\""+std::to_string(i)+"\">Use</button> "; else html+="<span>Selected</span> ";
+                html+="<button data-ur-remove=\""+std::to_string(i)+"\">Remove</button></div>";
+            }
+            if(html.empty())html="<span class=\"dialog-hint\">No accounts saved.</span>";
+            if(accounts->GetInnerRML()!=html){accounts->SetInnerRML(html);ur_rendered_ids=std::move(ids);}
+        }
+        if(auto* region=dynamic_cast<Rml::ElementFormControlSelect*>(document->GetElementById("ur-region"))) {
+            std::string html="<option value=\"\">Auto</option>";
+            for(const auto& item:state.regions)if(!item.first.empty())html+="<option value=\""+esc(item.first)+"\">"+esc(RegionUi::display(item.first,item.second))+"</option>";
+            if(!state.region.empty() && std::none_of(state.regions.begin(),state.regions.end(),[&](const auto& item){return item.first==state.region;}))
+                html+="<option value=\""+esc(state.region)+"\">"+esc(state.region)+" (saved location)</option>";
+            if(ur_region_html!=html) { region->RemoveAll(); region->SetInnerRML(html); ur_region_html=html; ur_last_region="\001"; }
+            if(ur_last_region!=state.region) {region->SetValue(state.region);ur_last_region=state.region;}
+        }
+        if(ur_last_transport!=state.transport) {
+            if(auto* tr=dynamic_cast<Rml::ElementFormControl*>(document->GetElementById("ur-transport"))) {
+                const char* modes[]={"auto","h1","h3","dns","dnspump"};tr->SetValue(modes[std::clamp(state.transport,0,4)]);
+            }
+            ur_last_transport=state.transport;
+        }
+        for(const char* id:{"ur-save","ur-refresh","ur-login","ur-code-login","ur-verify","ur-resend"})if(auto* button=document->GetElementById(id)) {
+            if(state.busy)button->SetAttribute("disabled","disabled");else button->RemoveAttribute("disabled");
+        }
+    }
+
+
+    // Used by Shutdown(): the document must outlive nothing.
+    void Close()
+    {
+        if (document)
+        {
+            document->Close();
+            document = nullptr;
+        }
+        nav_order.clear();
+    }
+
+private:
+    // Every page carries the same three nav buttons; clicking one asks for the
+    // page it names.
+    void WireNavigation()
+    {
+        Rml::ElementList buttons;
+        document->GetElementsByClassName(buttons, "nav-button");
+        for (int i = 0; i < (int)buttons.size(); i++)
+        {
+            buttons[i]->AddEventListener("click", this);
+            buttons[i]->AddEventListener("keydown", this);
+            nav_order.push_back(buttons[i]);
+        }
+    }
+
+    /// The three buttons on the sponsor row, doing what the Dear ImGui row's
+    /// three do: check for updates, refresh the manifest, and toggle the
+    /// sponsor's audio.
+    void WireSponsorControls()
+    {
+        sponsor_controls.clear();
+        if (Rml::Element* update = document->GetElementById("sponsor-update"))
+        {
+            update->AddEventListener("click", this);
+            sponsor_controls.push_back(update);
+        }
+        if (Rml::Element* refresh = document->GetElementById("sponsor-refresh"))
+        {
+            refresh->AddEventListener("click", this);
+            sponsor_controls.push_back(refresh);
+        }
+        if (Rml::Element* audio = document->GetElementById("sponsor-audio"))
+        {
+            audio->AddEventListener("click", this);
+            sponsor_controls.push_back(audio);
+        }
+        for (const char* id : { "sponsor-cta", "sponsor-body" }) {
+            if (Rml::Element* control = document->GetElementById(id)) {
+                control->AddEventListener("click", this);
+                sponsor_controls.push_back(control);
+            }
+        }
+        // The pill beside the numbers is a button too.
+        if (Rml::Element* pill = document->GetElementById("update-pill"))
+        {
+            pill->AddEventListener("click", this);
+            sponsor_controls.push_back(pill);
+        }
+        UpdateSponsorAudio();
+    }
+
+    // The logs page's three buttons. On every other page the lookups miss and
+    // the listener keeps null pointers, which is what the press already checks
+    // for.
+    void WireLogFooter()
+    {
+        log_jump_button = nullptr;
+        log_jump_button = document->GetElementById("log-jump");
+        if (log_jump_button)
+            log_jump_button->AddEventListener("click", &log_jump);
+        // The wheel listener goes on with the other log controls, because the
+        // wheel is one of them: it is how the view leaves the tail.
+        // Both names, because a window sends `mousescroll` (that is the event
+        // Context::ProcessMouseWheel fires) while a test or a page-level handler
+        // sends `wheel`; the log cares about the gesture, not its spelling.
+        if (Rml::Element* panel = document->GetElementById("log-panel"))
+        {
+            panel->AddEventListener("wheel", &log_action);
+            panel->AddEventListener("mousescroll", &log_action);
+        }
+        log_actions.clear();
+        for (const char* id : { "log-clear", "log-copy", "auto-scroll" })
+            if (Rml::Element* button = document->GetElementById(id))
+            {
+                button->AddEventListener("click", &log_action);
+                log_actions.push_back(button);
+            }
+        log_action.document = document;
+    }
+
+    /// The list a field owns. `menu_open` holds the *field's* id, because that
+    /// is what a press reports; the elements are named `-menu`. Comparing the
+    /// two names directly is how the first version of this hid both lists every
+    /// time one was opened.
+    static const char* MenuIdFor(const Rml::String& field_id)
+    {
+        if (field_id == "mode-combo") return "mode-menu";
+        return "";
+    }
+
+    /// Show only the list that belongs to `id`, hiding the other. An empty `id`
+    /// hides both.
+    void ShowMenu(const Rml::String& id)
+    {
+        for (const char* field_id : { "mode-combo" })
+        {
+            Rml::Element* menu = document->GetElementById(MenuIdFor(field_id));
+            if (!menu)
+                continue;
+            const bool open = (Rml::String(field_id) == id);
+            menu->SetClass("hidden", !open);
+            if (!open)
+                continue;
+            // A height, not a max-height. RmlUi lays a block out to its content
+            // and treats `max-height` on a clipped box as advice: with twelve
+            // routes in it the list drew straight off the bottom of the page
+            // and had nothing to scroll. The height is the content's, capped at
+            // the most that fits under the field.
+            // A height, not a max-height, and one per list: the mode list is two
+            // rows and shows whole; the route list is twelve and scrolls. Both
+            // figures are the content's own height with the list's padding, and
+            // both stop short of the card under the fields.
+            menu->SetProperty("height", "94px");
+        }
+        menu_open = id;
+    }
+
+    /// Whether a list is open. The mode list is two rows and has nothing to
+    /// scroll, so its wheel is swallowed here: an open list that scrolls the
+    /// page under it answers the wrong question.
+    bool ScrollOpenMenu(float)
+    {
+        return !menu_open.empty() && document->GetElementById(MenuIdFor(menu_open)) != nullptr;
+    }
+
+    void ShowTransportDialog(bool open)
+    {
+        transport_open = open;
+        if (transport_overlay)
+            transport_overlay->SetClass("hidden", !open);
+        if (open)
+            BuildTransportDialog(document);
+    }
+
+    void UpdateSponsorAudio()
+    {
+        if (Rml::Element* audio = document->GetElementById("sponsor-audio"))
+        {
+            const bool enabled = fcae_sponsor_audio_enabled();
+            audio->SetClass("on", enabled);
+            audio->SetClass("off", !enabled);
+        }
+    }
+
+    // The action row: the primary button connects and disconnects, the one
+    // beside it starts and stops the tunnel.
+    void WireHomeControls()
+    {
+        control_elements.clear();
+        for (const char* id : { "connect-action", "tunnel-action" })
+            if (Rml::Element* element = document->GetElementById(id))
+            {
+                element->AddEventListener("click", this);
+                control_elements.push_back(element);
+            }
+
+        // The two buttons that open the editor, and everything inside it. The
+        // lists are rebuilt from markup whenever the dialog opens, so the
+        // listener goes on each list and on the dialog itself: a row is a new
+        // element every rebuild, and a click on an element with no listener
+        // goes nowhere at all.
+        combos.clear();
+        for (const char* id : { "protocol-button", "mode-combo" })
+            if (Rml::Element* element = document->GetElementById(id))
+            {
+                element->AddEventListener("click", this);
+                combos.push_back(element);
+            }
+        for (const char* id : { "transport-overlay", "transport-dialog", "transport-close",
+                                "transport-done", "chain-add", "chain-list", "protocol-list",
+                                "mode-combo", "mode-menu" })
+            if (Rml::Element* element = document->GetElementById(id))
+                element->AddEventListener("click", this);
+        if (auto* list = document->GetElementById("protocol-list"))
+            list->AddEventListener("keydown", this);
+        transport_overlay = document->GetElementById("transport-overlay");
+        transport_open = false;
+        ShowTransportDialog(false);
+        ShowMenu(menu_open);
+        BuildTransportDialog(document);
+    }
+
+    /// The Info button and the dialog it opens.
+    ///
+    /// The Dear ImGui page has had this button since the dialog existed, and it
+    /// prints the listeners the session actually opened -- which is the only
+    /// place those ports are written down. This layer had nothing, so the one
+    /// page a person looks at could not answer "what port is my SOCKS proxy on".
+    void WireConnectionInfo()
+    {
+        info_button = document->GetElementById("connection-info");
+        if (info_button)
+            info_button->AddEventListener("click", this);
+        info_close = document->GetElementById("info-close");
+        if (info_close)
+            info_close->AddEventListener("click", this);
+        // The scrim closes the dialog too: a panel that covers the page and
+        // cannot be dismissed by pressing beside it is a trap on a small window.
+        info_overlay = document->GetElementById("info-overlay");
+        if (info_overlay)
+            info_overlay->AddEventListener("click", this);
+        UpdateConnectionInfo(document, info_open);
+    }
+
+    /// The settings sheet is taller than the window, and RmlUi shrink-wraps a
+    /// scrolling box -- so the page cannot be `overflow: auto`, because every
+    /// percentage width inside it would resolve against zero and each card
+    /// would collapse to its longest word. `overflow: hidden` on #settings
+    /// clips the sheet instead, and this moves it a wheel notch at a time.
+    void WireSettingsScroll()
+    {
+        scroll_sheet = document->GetElementById("panel-all");
+        scroll_viewport = document->GetElementById("settings");
+        scroll_offset = 0.0f;
+        if (auto* category = document->GetElementById("settings-category")) category->AddEventListener("change", this);
+        if (auto* section = document->GetElementById("aether-section")) section->AddEventListener("change", this);
+        UpdateSettingsNavigation();
+        if (!scroll_sheet || !scroll_viewport)
+            return;
+        // Measured the way they are used: the viewport is the clipping box, so
+        // its *box* height is what can be seen; the sheet is the content, whose
+        // offset height is how tall it is. Both are read fresh on every wheel
+        // event, because the sheet's height depends on what it holds -- the two
+        // columns' cards, the slider's readout, the background chips -- and none
+        // of that is laid out until the document has been updated. Read here,
+        // before the first layout, the sheet is 0 px tall and the travel is
+        // negative: the page then scrolls nowhere and reports success.
+        viewport_height = (float)scroll_viewport->GetBox().GetSize().y;
+        sheet_height = (float)scroll_sheet->GetOffsetHeight();
+        // On the document, not on the sheet: the pointer is over the page most
+        // of the time, not over the sheet's own dark box, and a wheel listener
+        // on an element only fires when the event reaches that element.
+        document->AddEventListener("wheel", this);
+        scroll_sheet->AddEventListener("wheel", this);
+        scroll_viewport->AddEventListener("wheel", this);
+    }
+
+    void UpdateSettingsNavigation()
+    {
+        if (!document) return;
+        auto* category = dynamic_cast<Rml::ElementFormControl*>(document->GetElementById("settings-category"));
+        auto* section = dynamic_cast<Rml::ElementFormControl*>(document->GetElementById("aether-section"));
+        if (!category || !section) return;
+        const int selected = std::atoi(category->GetValue().c_str());
+        const int subsection = std::atoi(section->GetValue().c_str());
+        if (auto* nav = document->GetElementById("aether-navigation")) nav->SetClass("hidden", selected != 2);
+        for (int i = 0; i < 5; ++i)
+            if (auto* element = document->GetElementById("settings-" + std::to_string(i))) element->SetClass("hidden", i != selected);
+        for (int i = 0; i < 6; ++i)
+            if (auto* element = document->GetElementById("aether-" + std::to_string(i))) element->SetClass("hidden", i != subsection);
+        scroll_offset = 0.0f;
+        if (scroll_sheet) scroll_sheet->SetProperty("top", "0px");
+    }
+
+    void ScrollBy(float delta)
+    {
+        if (!scroll_sheet)
+            return;
+        // Fresh on every notch, for the reason above.
+        const float viewport_now = (float)scroll_viewport->GetBox().GetSize().y;
+        // Floated desktop columns overlap vertically; on phones they stack.
+        // Measure the bottom of each column relative to the sheet, rather than
+        // just the tallest column, or the second phone column cannot be reached.
+        float content = 0.0f;
+        Rml::ElementList columns;
+        scroll_sheet->GetElementsByClassName(columns, "column");
+        for (Rml::Element* column : columns)
+            content = std::max(content, (float)(column->GetAbsoluteTop() - scroll_sheet->GetAbsoluteTop() + column->GetOffsetHeight()));
+        const float sheet_now = content > 0.0f ? content : (float)scroll_sheet->GetOffsetHeight();
+        viewport_height = viewport_now;
+        sheet_height = sheet_now;
+        const float travel = sheet_now - viewport_now;
+        scroll_offset = std::max(0.0f, std::min(scroll_offset + delta, std::max(0.0f, travel)));
+        // Negative: `top` is an offset from the sheet's own place, so scrolling
+        // down is the sheet moving *up* out of the viewport. Written positive, a
+        // wheel notch slid the sheet further down the page instead.
+        scroll_sheet->SetProperty("top", Rml::String(std::to_string(-(int)scroll_offset) + "px"));
+    }
+
+    void ProcessEvent(Rml::Event& event) override
+    {
+        if (event.GetType() == "change") {
+            UpdateSettingsNavigation();
+            return;
+        }
+        if (event.GetType() == "keydown")
+        {
+            const int key = event.GetParameter<int>("key_identifier", 0);
+            if (key == Rml::Input::KI_RETURN || key == Rml::Input::KI_SPACE)
+                for (int i = 0; i < (int)nav_order.size(); ++i)
+                    if (event.GetCurrentElement() == nav_order[i])
+                    {
+                        event.StopPropagation();
+                        if (i != g_state.page) Show(i);
+                        return;
+                    }
+            // Route rows are not native form controls. Activate only the
+            // focused route itself; leave nested Test buttons to RmlUi.
+            if (key == Rml::Input::KI_RETURN || key == Rml::Input::KI_SPACE) {
+                Rml::Element* target = event.GetTargetElement();
+                if (target && target->HasAttribute("data-transport")) {
+                    const int value = target->GetAttribute<int>("data-transport", -1);
+                    event.StopPropagation();
+                    Rml::Dictionary params;
+                    target->DispatchEvent("click", params);
+                    if (auto* list = document->GetElementById("protocol-list")) {
+                        const Rml::String selector = "[data-transport='" + Rml::String(std::to_string(value)) + "']";
+                        if (auto* updated = list->QuerySelector(selector)) updated->Focus();
+                    }
+                }
+            }
+            return;
+        }
+        if (event.GetType() == "wheel")
+        {
+            if (auto* overlay = document->GetElementById("destination-overlay"))
+                if (!overlay->IsClassSet("hidden")) return;
+            if (auto* overlay = document->GetElementById("app-route-overlay"))
+                if (!overlay->IsClassSet("hidden")) return;
+            // An open list takes the wheel first: a list that scrolls the page
+            // under it answers the wrong question.
+            if (auto* overlay = document->GetElementById("core-config-overlay"))
+                if (!overlay->IsClassSet("hidden")) return;
+            if (ScrollOpenMenu(-event.GetParameter<float>("wheel_delta", 0.0f) * 34.0f))
+                return;
+            // One notch is 1.0; about three lines' worth, the distance the Dear
+            // ImGui page moves for one notch.
+            ScrollBy(-event.GetParameter<float>("wheel_delta", 0.0f) * 120.0f);
+            return;
+        }
+
+        Rml::Element* clicked = event.GetTargetElement();
+        if(clicked && document->GetElementById("app-route-overlay")) {
+            auto id=clicked->GetId();auto* overlay=document->GetElementById("app-route-overlay");
+            auto get=[&](const char* key){auto* e=dynamic_cast<Rml::ElementFormControl*>(document->GetElementById(key));return e?std::string(e->GetValue().c_str()):std::string();};
+            if(id=="app-route-open"){overlay->SetClass("hidden",false);app_route_last_mode=-1;ui_app_routing_open();SyncAppRouting();event.StopPropagation();return;}
+            if(id=="app-route-close"){overlay->SetClass("hidden",true);event.StopPropagation();return;}
+            if(id=="app-route-refresh"){ui_app_routing_open();event.StopPropagation();return;}
+            bool attempted=true,ok=false;
+            if(id=="app-route-apply"){auto value=get("app-route-mode");ok=ui_app_routing_mode(value=="1"?1:value=="2"?2:0);app_route_last_mode=-1;}
+            else if(id=="app-route-add")ok=ui_app_routing_add(get("app-route-id"));
+            else if(id=="app-route-tile"||id=="app-route-widgets"){auto state=ui_app_routing_snapshot();ok=ui_app_routing_android_control(id=="app-route-tile",id=="app-route-tile"?!state.tile:!state.widgets);}
+            else {attempted=false;for(auto* e=clicked;e && e->GetId()!="app-route-list";e=e->GetParentNode()){if(!e->HasAttribute("data-app-toggle"))continue;int index=e->GetAttribute<int>("data-app-toggle",-1);attempted=true;if(index>=0&&(size_t)index<app_route_rendered_ids.size()&&!app_route_rendered_ids[(size_t)index].empty())ok=ui_app_routing_toggle(app_route_rendered_ids[(size_t)index]);break;}}
+            if(attempted){if(!ok)if(auto* message=document->GetElementById("app-route-message"))message->SetInnerRML("Unable to change app routing. Check platform availability.");event.StopPropagation();return;}
+        }
+        if(clicked && document->GetElementById("fx-overlay")) {
+            auto id=clicked->GetId();auto* overlay=document->GetElementById("fx-overlay");
+            auto get=[&](const char* key){auto* e=dynamic_cast<Rml::ElementFormControl*>(document->GetElementById(key));return e?std::string(e->GetValue().c_str()):std::string();};
+            auto clear=[&](const char* key){if(auto* e=dynamic_cast<Rml::ElementFormControl*>(document->GetElementById(key)))e->SetValue("");};
+            if(id=="fx-signup"){ui_open_account_signup(true);event.StopPropagation();return;}
+            if(id=="fx-open"){overlay->SetClass("hidden",false);fx_last_location="\001";ui_firefox_command("load");SyncFirefox();event.StopPropagation();return;}
+            if(id=="fx-close"){clear("fx-password");clear("fx-code");overlay->SetClass("hidden",true);event.StopPropagation();return;}
+            if(id=="fx-captcha-continue"){fx_dismissed_captcha=0;SyncFirefox();event.StopPropagation();return;}
+            if(id=="fx-add" || id=="fx-continue"){auto state=ui_firefox_snapshot();if(id=="fx-add" || state.verification || state.unblock)document->GetElementById(id=="fx-add"?"fx-login-overlay":"fx-verify-overlay")->SetClass("hidden",false);event.StopPropagation();return;}
+            if(id=="fx-login-cancel"||id=="fx-verify-cancel"||id=="fx-captcha-close"){fx_auth_waiting=false;if(id=="fx-captcha-close")fx_dismissed_captcha=ui_firefox_snapshot().captcha;else ui_firefox_command("clear-secrets");clear("fx-password");clear("fx-code");clear("fx-captcha-answer");document->GetElementById(id=="fx-login-cancel"?"fx-login-overlay":id=="fx-verify-cancel"?"fx-verify-overlay":"fx-captcha-overlay")->SetClass("hidden",true);event.StopPropagation();return;}
+            bool attempted=true,ok=false;
+            if(id=="fx-location-save")ok=ui_firefox_command("location",get("fx-location"));
+            else if(id=="fx-login"){ok=ui_firefox_command("login",get("fx-email"),get("fx-password"));clear("fx-password");}
+            else if(id=="fx-verify"){ok=ui_firefox_command("verify",get("fx-code"));clear("fx-code");}
+            else if(id=="fx-resend")ok=ui_firefox_command("resend");
+            else if(id=="fx-cancel-verification")ok=ui_firefox_command("cancel");
+            else if(id=="fx-captcha-submit"){ok=ui_firefox_command("captcha",get("fx-captcha-answer"));clear("fx-captcha-answer");}
+            else {attempted=false;for(auto* e=clicked;e && e->GetId()!="fx-accounts";e=e->GetParentNode()){bool sel=e->HasAttribute("data-fx-select"),rem=e->HasAttribute("data-fx-remove");if(!sel&&!rem)continue;int index=e->GetAttribute<int>(sel?"data-fx-select":"data-fx-remove",-1);attempted=true;if(index>=0 && (size_t)index<fx_rendered_ids.size())ok=ui_firefox_command(sel?"select":"remove",fx_rendered_ids[(size_t)index]);break;}}
+            if(attempted){if(ok&&(id=="fx-login"||id=="fx-verify"||id=="fx-cancel-verification"))fx_auth_waiting=true;if(!ok)ui_firefox_feedback("Cannot start request; check the fields or wait for the current operation.");event.StopPropagation();return;}
+        }
+        if(clicked && document->GetElementById("ur-overlay")) {
+            const auto id=clicked->GetId(); auto* overlay=document->GetElementById("ur-overlay");
+            auto get=[&](const char* key){auto* input=dynamic_cast<Rml::ElementFormControl*>(document->GetElementById(key));return input?std::string(input->GetValue().c_str()):std::string();};
+            auto clear=[&](const char* key){if(auto* input=dynamic_cast<Rml::ElementFormControl*>(document->GetElementById(key)))input->SetValue("");};
+            if(id=="ur-signup"){ui_open_account_signup(false);event.StopPropagation();return;}
+            if(id=="ur-open") {overlay->SetClass("hidden",false);ur_last_transport=-1;ur_last_region="\001";ui_ur_command("load");SyncUr();event.StopPropagation();return;}
+            if(id=="ur-add" || id=="ur-continue") {if(id=="ur-add" || ui_ur_snapshot().verify)document->GetElementById(id=="ur-add"?"ur-login-overlay":"ur-verify-overlay")->SetClass("hidden",false);event.StopPropagation();return;}
+            if(id=="ur-login-cancel" || id=="ur-verify-cancel") {ur_auth_waiting=false;clear("ur-password");clear("ur-code");clear("ur-auth-code");document->GetElementById(id=="ur-login-cancel"?"ur-login-overlay":"ur-verify-overlay")->SetClass("hidden",true);event.StopPropagation();return;}
+            if(id=="ur-close") {clear("ur-password");clear("ur-code");clear("ur-auth-code");overlay->SetClass("hidden",true);event.StopPropagation();return;}
+            bool attempted=true,ok=false;
+            if(id=="ur-save")ok=ui_ur_command("save",get("ur-region"),get("ur-transport"));
+            else if(id=="ur-refresh")ok=ui_ur_command("regions");
+            else if(id=="ur-login"){ok=ui_ur_command("login",get("ur-email"),get("ur-password"));clear("ur-password");}
+            else if(id=="ur-code-login"){ok=ui_ur_command("code-login",get("ur-auth-code"));clear("ur-auth-code");}
+            else if(id=="ur-verify"){ok=ui_ur_command("verify",get("ur-code"));clear("ur-code");}
+            else if(id=="ur-resend")ok=ui_ur_command("resend");
+            else { attempted=false; for(auto* e=clicked;e && e->GetId()!="ur-accounts";e=e->GetParentNode()) {
+                bool select=e->HasAttribute("data-ur-select"),remove=e->HasAttribute("data-ur-remove"),usage=e->HasAttribute("data-ur-usage"); if(!select&&!remove&&!usage)continue;
+                int index=e->GetAttribute<int>(select?"data-ur-select":remove?"data-ur-remove":"data-ur-usage",-1);attempted=true;
+                if(index>=0 && (size_t)index<ur_rendered_ids.size())ok=ui_ur_command(select?"select":remove?"remove":"usage",ur_rendered_ids[(size_t)index]);break;
+            }}
+            if(attempted){if(ok && (id=="ur-login" || id=="ur-code-login" || id=="ur-verify"))ur_auth_waiting=true;if(!ok)ui_ur_feedback("Cannot start request. Check the fields or wait for the current request.");event.StopPropagation();return;}
+        }
+        if(clicked && clicked->GetId()=="firefox-relay-save") {
+            auto* input=dynamic_cast<Rml::ElementFormControl*>(document->GetElementById("firefox-relay-url"));
+            auto* message=document->GetElementById("firefox-relay-message");
+            const bool ok=input && ui_firefox_relay_set(input->GetValue().c_str());
+            if(message) message->SetInnerRML(ok?"Relay URL saved.":"Could not save the relay URL. Use a valid HTTP or HTTPS URL.");
+            event.StopPropagation(); return;
+        }
+        if (clicked && document->GetElementById("core-config-overlay")) {
+            const auto id = clicked->GetId();
+            auto* overlay=document->GetElementById("core-config-overlay");
+            if (id == "core-config-open") { overlay->SetClass("hidden", false); SetCorePage("core-library-page"); SyncCoreTests(); event.StopPropagation(); return; }
+            if (id == "core-tab-saved" || id == "core-editor-cancel" || id == "core-import-cancel") { SetCorePage("core-library-page"); event.StopPropagation(); return; }
+            if (id == "core-tab-listeners") { SetCorePage("core-listeners-page"); event.StopPropagation(); return; }
+            if (id == "core-add") { OpenCoreEditor(-1); event.StopPropagation(); return; }
+            if (id == "core-import") { OpenCoreGroup(-1); event.StopPropagation(); return; }
+            if (id == "core-paste") { ui_core_import_text(fcae_rmlui::ReadClipboard()); event.StopPropagation(); return; }
+            if (id == "core-import-submit" || id == "core-group-save") {
+                auto get=[&](const char* key) { auto* e=dynamic_cast<Rml::ElementFormControl*>(document->GetElementById(key)); return e ? std::string(e->GetValue().c_str()) : std::string(); };
+                std::string error;
+                bool ok=false;
+                if (core_group_row>=0 && !CoreGroupUnchanged()) error="The group changed; reopen the editor.";
+                else if (id=="core-group-save") ok=ui_core_group_save(core_group_row,get("core-import-url"),get("core-import-name"),error);
+                else ok=ui_core_group_fetch(core_group_row,get("core-import-url"),get("core-import-name"),error);
+                if (ok) SetCorePage("core-library-page"); else GroupError(error);
+                event.StopPropagation(); return;
+            }
+            if (id=="core-group-remove") { if(auto* e=document->GetElementById("core-group-confirm")) e->SetClass("hidden",false); event.StopPropagation(); return; }
+            if (id=="core-group-confirm-cancel") { if(auto* e=document->GetElementById("core-group-confirm")) e->SetClass("hidden",true); event.StopPropagation(); return; }
+            if (id=="core-group-confirm-remove") {
+                std::string error;
+                if (!CoreGroupUnchanged()) error="The group changed; reopen the editor.";
+                else if (ui_core_group_remove(core_group_row,error)) { SetCorePage("core-library-page"); event.StopPropagation(); return; }
+                GroupError(error); event.StopPropagation(); return;
+            }
+            if (id == "core-editor-save") { SaveCoreEditor(); event.StopPropagation(); return; }
+            if (id == "core-config-close" || (id == "core-config-overlay")) { overlay->SetClass("hidden", true); event.StopPropagation(); return; }
+            if (id == "core-test-all") {
+                std::vector<fcae_core_test::Config> tests;
+                for (const auto& entry : g_app.core_configs) tests.push_back({AppState::core_backend_id(entry.backend), entry.text});
+                fcae_core_test::start(std::move(tests)); event.StopPropagation(); return;
+            }
+            for (auto* walk=clicked; walk && walk->GetId()!="core-config-list"; walk=walk->GetParentNode()) {
+                if (walk->HasAttribute("data-group-toggle")) {
+                    int index=walk->GetAttribute<int>("data-group-toggle",-1);
+                    if (index>=0 && (size_t)index<g_app.core_groups.size()) {
+                        const auto& name=g_app.core_groups[(size_t)index].name;
+                        auto it=expanded_core_groups.find(name);
+                        if(it==expanded_core_groups.end()) expanded_core_groups.insert(name); else expanded_core_groups.erase(it);
+                        ui_request_redraw();
+                    }
+                    event.StopPropagation(); return;
+                }
+                if (walk->HasAttribute("data-group-test")) {
+                    const int index=walk->GetAttribute<int>("data-group-test",-1);
+                    if (index>=0 && (size_t)index<g_app.core_groups.size() && ui_core_test_group(index))
+                        expanded_core_groups.insert(g_app.core_groups[(size_t)index].name);
+                    event.StopPropagation(); return;
+                }
+                if (walk->HasAttribute("data-group-edit")) {
+                    int index=walk->GetAttribute<int>("data-group-edit",-1);
+                    if(index>=0 && (size_t)index<g_app.core_groups.size()) OpenCoreGroup(index);
+                    event.StopPropagation(); return;
+                }
+                if (walk->HasAttribute("data-group-refresh")) {
+                    int index=walk->GetAttribute<int>("data-group-refresh",-1); std::string error;
+                    if(index>=0 && (size_t)index<g_app.core_groups.size())
+                        ui_core_group_fetch(index,g_app.core_groups[(size_t)index].url,g_app.core_groups[(size_t)index].name,error);
+                    event.StopPropagation(); return;
+                }
+                if (walk->HasAttribute("data-core-edit")) {
+                    int index=walk->GetAttribute<int>("data-core-edit", -1);
+                    if (index>=0 && (size_t)index<g_app.core_configs.size()) OpenCoreEditor(index);
+                    event.StopPropagation(); return;
+                }
+                if (walk->HasAttribute("data-core-remove")) {
+                    ui_core_remove(walk->GetAttribute<int>("data-core-remove", -1));
+                    event.StopPropagation(); return;
+                }
+                if (walk->HasAttribute("data-core-test")) {
+                    int index=walk->GetAttribute<int>("data-core-test", -1);
+                    if (index>=0 && (size_t)index<g_app.core_configs.size()) {
+                        const auto& entry=g_app.core_configs[(size_t)index];
+                        fcae_core_test::start({{AppState::core_backend_id(entry.backend),entry.text}});
+                    }
+                    event.StopPropagation(); return;
+                }
+            }
+        }
+
+        // One press, one action. A click bubbles from the row up to the list and
+        // on to the dialog, and this handler is the listener on all three -- so
+        // without this a single press on "Add exit" ran three times, adding
+        // three hops, and a press on a route row re-ran its own save several
+        // times. Handled once here, and stopped.
+        struct StopPropagation
+        {
+            Rml::Event& event;
+            explicit StopPropagation(Rml::Event& e) : event(e) {}
+            ~StopPropagation() { event.StopPropagation(); }
+        } stop_propagation(event);
+
+        for (Rml::Element* control : sponsor_controls)
+        {
+            Rml::Element* hit = clicked;
+            while (hit && hit != control) hit = hit->GetParentNode();
+            if (hit != control)
+                continue;
+            if (control->GetId() == "sponsor-update" || control->GetId() == "update-pill")
+            {
+                // The same check the pill beside the numbers runs: a new build
+                // exists or it does not, and both buttons read one answer.
+                fcae_check_update_async(FCAE_VERSION, g_app.check_prereleases);
+                ui_request_redraw();
+            }
+            else if (control->GetId() == "sponsor-refresh")
+                fcae_sponsor_refresh_manifest_now_async();
+            else if (control->GetId() == "sponsor-cta" || control->GetId() == "sponsor-body")
+                ui_open_sponsor_link(control->GetId() == "sponsor-cta");
+            else
+            {
+                fcae_sponsor_set_audio_enabled(!fcae_sponsor_audio_enabled());
+                UpdateSponsorAudio();
+            }
+            ui_request_redraw();
+            return;
+        }
+
+        // The Info dialog: its button opens it, its close button and the scrim
+        // behind it close it. Checked before the dial so a press on the dialog
+        // can never reach the control underneath it.
+        if (info_button || info_overlay)
+        {
+            Rml::Element* hit = clicked;
+            while (hit && hit != info_button && hit != info_close && hit != info_overlay)
+                hit = hit->GetParentNode();
+            if (hit)
+            {
+                // A press on the dialog's own body is not a press on the scrim.
+                bool on_dialog = false;
+                for (Rml::Element* walk = clicked; walk && walk != info_overlay; walk = walk->GetParentNode())
+                    if (walk->GetId() == "info-dialog") { on_dialog = true; break; }
+                if (hit == info_button)
+                    info_open = true;
+                else if (hit == info_close)
+                    info_open = false;
+                else if (!on_dialog)
+                    info_open = false;
+                UpdateConnectionInfo(document, info_open);
+                ui_request_redraw();
+                return;
+            }
+        }
+
+        // The protocol editor: its two buttons open it, its close button and
+        // the scrim behind it close it, and a press inside the panel is not a
+        // press on the scrim. Checked before the control so a press on the
+        // dialog can never reach the page underneath it.
+        if (!combos.empty() && transport_overlay)
+        {
+            for (Rml::Element* button : combos)
+            {
+                // The wheel goes to whatever is under the pointer, and the
+                // pointer is over the open list: the listener has to be on the
+                // fields themselves, the way the settings sheet listens on its
+                // own viewport.
+                button->AddEventListener("wheel", this);
+                Rml::Element* hit = clicked;
+                while (hit && hit != button) hit = hit->GetParentNode();
+                if (hit != button)
+                    continue;
+                const Rml::String id = button->GetId();
+                if (id == "protocol-button")
+                {
+                    // The route is twelve rows and a bookmark each, and the chain
+                    // hangs off whichever one is chosen: both belong in the
+                    // dialog, and the card's button is the one door into it.
+                    ShowTransportDialog(true);
+                    ui_request_redraw();
+                    return;
+                }
+                // Both fields are lists, so both answer a press the same way: the
+                // list that belongs to the field opens under it, and pressing the
+                // field again closes it.
+                menu_open = (menu_open == id) ? Rml::String() : id;
+                ShowMenu(menu_open);
+                ui_request_redraw();
+                return;
+            }
+
+            for (Rml::Element* hit = clicked; hit; hit = hit->GetParentNode()) {
+                if (hit->HasAttribute("data-protocol-test")) {
+                    ui_test_protocol(hit->GetAttribute<int>("data-protocol-test", -1));
+                    event.StopPropagation(); ui_request_redraw(); return;
+                }
+                if (hit->HasAttribute("data-protocol-test-all")) {
+                    ui_test_all_protocols(); event.StopPropagation(); ui_request_redraw(); return;
+                }
+                if (hit->HasAttribute("data-protocol-group")) {
+                    int index = hit->GetAttribute<int>("data-protocol-group", -1);
+                    if (index >= 0 && (size_t)index < g_app.core_groups.size()) {
+                        const auto& group = g_app.core_groups[(size_t)index];
+                        const std::string key = group.url + "\n" + group.name;
+                        auto it = s_protocol_groups_open.find(key);
+                        if (it == s_protocol_groups_open.end()) s_protocol_groups_open.insert(key); else s_protocol_groups_open.erase(it);
+                        auto* list = document->GetElementById("protocol-list");
+                        const float scroll = list ? list->GetScrollTop() : 0;
+                        BuildProtocolMenu(document); if (list) list->SetScrollTop(scroll);
+                    }
+                    event.StopPropagation(); ui_request_redraw(); return;
+                }
+            }
+            // A row of the route list, the mode list, or the chain.
+            Rml::Element* row = clicked;
+            while (row && !row->HasAttribute("data-transport") && !row->HasAttribute("data-mode")
+                   && !row->HasAttribute("data-remove"))
+                row = row->GetParentNode();
+            if (row && row->HasAttribute("data-transport"))
+            {
+                apply_transport(std::atoi(row->GetAttribute<Rml::String>("data-transport", "0").c_str()));
+                ui_save_config();
+                menu_open.clear();
+                ShowMenu(menu_open);
+                // Rebuilding the cards must not jump back to Auto when the
+                // chosen route is farther down the scrollable list.
+                auto* list = document->GetElementById("protocol-list");
+                const float scroll = list ? list->GetScrollTop() : 0.0f;
+                BuildTransportDialog(document);
+                if (list) list->SetScrollTop(scroll);
+                ui_request_redraw();
+                return;
+            }
+            if (row && row->HasAttribute("data-mode"))
+            {
+                const bool tun = row->GetAttribute<Rml::String>("data-mode", "0") == "0";
+                // This chooses the next session, like the ImGui selector.
+                // The separate connection status reports the active mode.
+                g_app.mode = tun ? 1 : 0;
+                ui_save_config();
+                menu_open.clear();
+                ShowMenu(menu_open);
+                BuildTransportDialog(document);
+                ui_request_redraw();
+                return;
+            }
+            if (row && row->HasAttribute("data-remove"))
+            {
+                const size_t at = (size_t)std::atoi(row->GetAttribute<Rml::String>("data-remove", "-1").c_str());
+                if (at < g_app.chain_transports.size())
+                    g_app.chain_transports.erase(g_app.chain_transports.begin() + (long)at);
+                ui_save_config();
+                BuildTransportDialog(document);
+                ui_request_redraw();
+                return;
+            }
+
+            // "Add exit": the chain grows by one, at the end, on the route the
+            // session already uses -- an exit added blind should not be a
+            // different route from the one on screen.
+            Rml::Element* add = nullptr;
+            for (Rml::Element* hit = clicked; hit; hit = hit->GetParentNode())
+                if (hit->GetId() == "chain-add")
+                {
+                    add = hit;
+                    break;
+                }
+            if (add)
+            {
+                // The route the session already uses: an exit added blind should
+                // not also change what the session is.
+                g_app.chain_transports.push_back(current_transport() < 0 ? 0 : current_transport());
+                ui_save_config();
+                BuildTransportDialog(document);
+                ui_request_redraw();
+                return;
+            }
+
+            // A press anywhere else closes a list -- including one on a combo
+            // that is already handled above, which reopens it on purpose.
+            if (!menu_open.empty() && !transport_open)
+            {
+                menu_open.clear();
+                ShowMenu(menu_open);
+                ui_request_redraw();
+                return;
+            }
+
+            // Close and Done, and the scrim, which is everything else in the
+            // overlay that is not inside the panel.
+            Rml::Element* hit = clicked;
+            while (hit && hit != transport_overlay && hit->GetId() != "transport-close"
+                   && hit->GetId() != "transport-done")
+                hit = hit->GetParentNode();
+            if (hit && (hit == transport_overlay || hit->GetId() == "transport-close"
+                        || hit->GetId() == "transport-done"))
+            {
+                const bool on_panel = hit == transport_overlay && clicked->GetParentNode()
+                    && clicked->GetParentNode()->GetId() == "transport-dialog";
+                // A press on the panel's own body is not a press on the scrim.
+                bool inside = on_panel;
+                for (Rml::Element* walk = clicked; walk && walk != transport_overlay; walk = walk->GetParentNode())
+                    if (walk->GetId() == "transport-dialog")
+                        inside = true;
+                if (!inside || hit->GetId() == "transport-close" || hit->GetId() == "transport-done")
+                {
+                    ShowTransportDialog(false);
+                    ui_request_redraw();
+                }
+                return;
+            }
+        }
+
+        // The action row. Either button is the target in full: a VPN control
+        // that needs aiming at is the wrong shape for the one action this page
+        // exists for.
+        if (control_elements.size() == 2)
+        {
+            Rml::Element* top = control_elements[0];
+            Rml::Element* hit = clicked;
+            while (hit && hit != top) hit = hit->GetParentNode();
+            if (hit == top)
+            {
+                ui_toggle_connection(fcae_rmlui::Now());
+                ui_request_redraw();
+                return;
+            }
+
+            Rml::Element* bottom = control_elements[1];
+            hit = clicked;
+            while (hit && hit != bottom) hit = hit->GetParentNode();
+            if (hit == bottom)
+            {
+                g_state.tun_running = !g_state.tun_running;
+                // The button must act on the tunnel, not only on its own label:
+                // the Dear ImGui page pauses and resumes the session here, so
+                // this did nothing but change the word until now.
+                const bool resume = g_state.tun_running;
+#if defined(ANDROID)
+                android_ui_command(resume ? "resume" : "pause");
+#else
+                std::thread([resume] {
+                    const FcaeStatus result = resume ? fcae_resume_tun() : fcae_pause_tun();
+                    if (result != FCAE_OK) g_app.add_log(FCAE_LOG_WARN, fcae_last_error());
+                    ui_request_redraw();
+                }).detach();
+#endif
+                UpdateHomeControls(document);
+                return;
+            }
+        }
+
+        // The layer picker is a `data-set` control like any other, so the
+        // settings binder owns it and the navigation loop below never sees it:
+        // SegmentClicked() returns true for a click on a bound control.
+
+        // Map the clicked button back to its page by position in the nav row.
+        Rml::Element* target = event.GetTargetElement();
+        if (!target)
+            return;
+
+        for (int i = 0; i < (int)nav_order.size(); i++)
+        {
+            // A click on a label bubbles through its containing navigation tab.
+            if (nav_order[i] == event.GetCurrentElement())
+            {
+                if (i != g_state.page)
+                    Show(i);
+                return;
+            }
+        }
+    }
+
+    Rml::Context* context = nullptr;
+    Rml::ElementDocument* document = nullptr;
+    std::string directory;
+    std::vector<Rml::Element*> nav_order;
+    std::vector<Rml::Element*> control_elements;
+    // The two choosers on Home, and which of their lists is showing.
+    std::vector<Rml::Element*> combos;
+
+    // The connection-details dialog. `info_open` is the layer's own state: the
+    // dialog belongs to the page, not to the session, so it does not survive a
+    // page change and does not live in AppState.
+    Rml::Element* info_button = nullptr;
+    Rml::Element* info_close = nullptr;
+    Rml::Element* info_overlay = nullptr;
+    bool info_open = false;
+    std::vector<Rml::Element*> sponsor_controls;
+    // The logs footer's button, and the listener it owns. One per document, so
+    // neither outlives the page it belongs to.
+    Rml::Element* log_jump_button = nullptr;
+    /// The protocol editor: the panel, and whether it is open. The Dear ImGui
+    /// page has the same dialog behind the same two buttons.
+    Rml::String menu_open;
+    Rml::Element* transport_overlay = nullptr;
+    bool transport_open = false;
+    ConnectionErrorDialog error_dialog;
+    BackgroundPicker background_picker;
+    LogJump log_jump;
+    LogActions log_action;
+    std::vector<Rml::Element*> log_actions;
+    // Text selection on the log page, and the lines it is selecting over.
+    LogSelection log_selection;
+    // The scrolling settings sheet: the element that moves, the box that clips
+    // it, and how far it has been moved.
+    Rml::Element* scroll_sheet = nullptr;
+    Rml::Element* scroll_viewport = nullptr;
+    float scroll_offset = 0.0f;
+    float sheet_height = 0.0f;
+    float viewport_height = 0.0f;
+};
+
+// ---------------------------------------------------------------------------
+// Documents -> settings.
+//
+// A control declares what it edits with data attributes; this walks them once
+// per document load and keeps the elements so a frame can write values back.
+//
+//   <div class="toggle" data-set="lan_sharing">
+//   <div class="segmented" data-set="ip_version" data-values="4,6,0">
+//   <input class="text-input" data-set="tun_mtu">
+//
+// Every name resolves through fcae_settings::Find(), so a typo is reported once
+// at load rather than producing a control that silently does nothing.
+// ---------------------------------------------------------------------------
+struct Binding {
+    Rml::Element* element = nullptr;
+    const fcae_settings::Entry* entry = nullptr;
+    std::vector<int> values; // Kind::Int only: the number each segment means
+};
+
+std::vector<Binding> g_bindings;
+
+// The settings page can be driven from outside the page -- a config reload, a
+// test, another window -- so the controls are re-read once a frame. The read is
+// guarded by a signature of the values: setting a property invalidates layout,
+// and doing that sixty times a second for forty controls would cost more than
+// the whole page. When nothing changed, nothing is written.
+void RefreshBindingsIfChanged();
+
+// The binder's own refresh, as a plain function: the page handler above is
+// defined before the binder is, and a forward-declared class would have to
+// agree with it on `class` versus `struct` to be the same type.
+void RefreshBindings();
+
+// One handler for every bound control and every interactive element on the
+// page, so the document needs no inline script.
+class SettingsBinder : public Rml::EventListener
+{
+public:
+    void Collect(Rml::ElementDocument* document)
+    {
+        g_bindings.clear();
+        dragging_slider = nullptr;
+        document->AddEventListener("mousemove", this);
+        document->AddEventListener("mouseup", this);
+
+        // RmlUi has no "elements with attribute X" call; a CSS attribute
+        // selector is the portable way to ask the same question.
+        Rml::ElementList elements;
+        document->QuerySelectorAll(elements, "[data-set]");
+
+        for (Rml::Element* element : elements)
+        {
+            const Rml::String field = element->GetAttribute<Rml::String>("data-set", "");
+            const fcae_settings::Entry* entry = fcae_settings::Find(field.c_str());
+            if (!entry)
+            {
+                std::fprintf(stderr, "fcae_rmlui: %s declares data-set=\"%s\", which is not a setting\n",
+                             document->GetSourceURL().c_str(), field.c_str());
+                continue;
+            }
+
+            Binding binding;
+            binding.element = element;
+            binding.entry = entry;
+
+            if (const Rml::String values = element->GetAttribute<Rml::String>("data-values", ""); !values.empty())
+            {
+                size_t start = 0;
+                while (start < values.size())
+                {
+                    size_t end = values.find(',', start);
+                    if (end == Rml::String::npos) end = values.size();
+                    binding.values.push_back(std::atoi(values.substr(start, end - start).c_str()));
+                    start = end + 1;
+                }
+            }
+
+            element->AddEventListener("click", this);
+            if (element->IsClassSet("slider")) element->AddEventListener("mousedown", this);
+            g_bindings.push_back(binding);
+        }
+
+        Refresh();
+    }
+
+    // g_app -> document. Called after every edit and once per page load, so the
+    // page always shows the stored value rather than what the markup guessed.
+    static void Refresh()
+    {
+        for (const Binding& binding : g_bindings)
+        {
+            const std::string value = fcae_settings::Read(*binding.entry);
+
+            // A slider is an Int with a range, so it is recognised by its own
+            // class rather than by a new Kind: the value it stores is an int
+            // like any other, and the range lives in the document.
+            if (binding.element->IsClassSet("slider"))
+            {
+                const int lo = binding.element->GetAttribute<int>("data-min", 0);
+                const int hi = binding.element->GetAttribute<int>("data-max", 100);
+                const int current = std::atoi(value.c_str());
+                const float fraction = hi > lo
+                    ? (float)(current - lo) / (float)(hi - lo) : 0.0f;
+                // The fill is told its width in pixels, measured from the track
+                // it sits in. A percentage was written here first and reached
+                // the box as an unresolved width of zero -- the fill is out of
+                // flow, so there was no parent width for the percentage to be a
+                // percentage of in layout order. Pixels do not need one.
+                Rml::ElementList parts;
+                binding.element->QuerySelectorAll(parts, ".slider-fill");
+                for (Rml::Element* part : parts)
+                {
+                    float span = 0.0f;
+                    if (Rml::Element* parent = part->GetParentNode())
+                        span = (float)parent->GetOffsetWidth();
+                    if (span <= 0.0f) span = 150.0f;
+                    char width[32];
+                    std::snprintf(width, sizeof(width), "%.1fpx", span * fraction);
+                    part->SetProperty("width", width);
+                }
+                if (Rml::Element* readout = binding.element->QuerySelector(".slider-value"))
+                    readout->SetInnerRML(Rml::String(std::to_string(current)) + "%");
+                continue;
+            }
+
+            switch (binding.entry->kind)
+            {
+            case fcae_settings::Kind::Bool:
+            case fcae_settings::Kind::AtomicBool:
+                binding.element->SetClass("on", value == "1");
+                break;
+            case fcae_settings::Kind::Int:
+                if (auto* input = dynamic_cast<Rml::ElementFormControl*>(binding.element)) {
+                    if (input->GetValue() != value) input->SetValue(value);
+                } else if (!binding.values.empty())
+                {
+                    const int current = std::atoi(value.c_str());
+                    Rml::ElementList segments;
+                    binding.element->GetElementsByTagName(segments, "div");
+                    int index = 0;
+                    for (Rml::Element* segment : segments)
+                    {
+                        if (segment->GetParentNode() != binding.element) continue;
+                        if (index < (int)binding.values.size())
+                            segment->SetClass("on", binding.values[index] == current);
+                        ++index;
+                    }
+                }
+                break;
+            case fcae_settings::Kind::Text:
+            case fcae_settings::Kind::Port:
+                if (auto* input = dynamic_cast<Rml::ElementFormControl*>(binding.element))
+                {
+                    if (input->GetValue() != value) input->SetValue(value);
+                }
+                else
+                {
+                    binding.element->SetInnerRML(value);
+                }
+                break;
+            }
+        }
+    }
+
+    void ProcessEvent(Rml::Event& event) override
+    {
+        Rml::Element* clicked = event.GetTargetElement();
+        if (!clicked) return;
+        const Rml::String type = event.GetType();
+        if (type == "mouseup") {
+            if (dragging_slider) { dragging_slider = nullptr; ui_save_config(); }
+            return;
+        }
+        if (type == "mousemove" && !dragging_slider) return;
+
+        for (const Binding& binding : g_bindings)
+        {
+            // The click may land on a child of the control (a knob, a segment's
+            // span), so walk up to the element that declared the setting.
+            Rml::Element* hit = clicked;
+            while (hit && hit != binding.element) hit = hit->GetParentNode();
+            if (type == "mousemove") {
+                if (binding.element != dragging_slider) continue;
+            } else if (hit != binding.element) continue;
+            if (type == "mousedown" && !binding.element->IsClassSet("slider")) return;
+
+            if (binding.element->IsClassSet("slider"))
+            {
+                // Where the click landed across the track, as a fraction. The
+                // track is the only child whose width means anything; the fill
+                // inside it must not be used, or the range shrinks as the value
+                // grows and the control drags itself towards the middle.
+                if (type == "mousedown") dragging_slider = binding.element;
+                const int lo = binding.element->GetAttribute<int>("data-min", 0);
+                const int hi = binding.element->GetAttribute<int>("data-max", 100);
+                Rml::Element* track = binding.element->QuerySelector(".slider-track");
+                if (track)
+                {
+                    // `mouse_x` arrives in document space, which is the same
+                    // space GetAbsoluteLeft() reports, so the two subtract
+                    // directly. The track -- not the fill -- defines the width,
+                    // or the range would shrink as the value grew.
+                    const float left = (float)track->GetAbsoluteLeft();
+                    const float width = (float)track->GetOffsetWidth();
+                    const float mouse = event.GetParameter<float>("mouse_x", left);
+                    float fraction = width > 0.0f ? (mouse - left) / width : 0.0f;
+                    if (fraction < 0.0f) fraction = 0.0f;
+                    if (fraction > 1.0f) fraction = 1.0f;
+                    const int value = lo + (int)((float)(hi - lo) * fraction + 0.5f);
+                    fcae_settings::Write(*binding.entry, std::to_string(value));
+                }
+                Refresh();
+                if (Rml::Context* context = Rml::GetContext("fcae"))
+                    if (Rml::ElementDocument* page = context->GetDocument(0)) UpdateScrim(page);
+                if (type == "click") ui_save_config();
+                return;
+            }
+
+            if (type != "click") return;
+            // Form controls commit via their change event; clicking them must
+            // not reset an open dropdown to the old persisted value.
+            if (dynamic_cast<Rml::ElementFormControl*>(binding.element)) return;
+            switch (binding.entry->kind)
+            {
+            case fcae_settings::Kind::Bool:
+            case fcae_settings::Kind::AtomicBool:
+                fcae_settings::Write(*binding.entry,
+                    fcae_settings::Read(*binding.entry) == "1" ? "0" : "1");
+                if (std::strcmp(binding.entry->field, "prereleases") == 0)
+                    ui_update_channel_changed();
+                break;
+
+            case fcae_settings::Kind::Int:
+                if (!binding.values.empty())
+                {
+                    // The segment that was clicked, by position, mapped through
+                    // data-values -- so a segment can stand for 0, or for 6.
+                    Rml::ElementList segments;
+                    binding.element->GetElementsByTagName(segments, "div");
+                    int index = -1, seen = 0;
+                    for (Rml::Element* segment : segments)
+                    {
+                        if (segment->GetParentNode() != binding.element) continue;
+                        Rml::Element* within = clicked;
+                        while (within && within != segment) within = within->GetParentNode();
+                        if (within == segment) { index = seen; break; }
+                        ++seen;
+                    }
+                    if (index >= 0 && index < (int)binding.values.size())
+                        fcae_settings::Write(*binding.entry, std::to_string(binding.values[index]));
+                }
+                break;
+
+            default:
+                break; // text fields commit on change, not click
+            }
+
+            Refresh();
+            // A dimmed backdrop is visible while the value is being changed, so
+            // it is applied on the same frame rather than at the next page load.
+            if (Rml::Context* context = Rml::GetContext("fcae"))
+                if (Rml::ElementDocument* page = context->GetDocument(0))
+                    UpdateScrim(page);
+            ui_save_config();
+            return;
+        }
+    }
+private:
+    Rml::Element* dragging_slider = nullptr;
+};
+
+// Text fields commit when the user leaves them or presses enter: writing on
+// every keystroke would fight the user mid-word.
+class TextCommitter : public Rml::EventListener
+{
+public:
+    void Collect(Rml::ElementDocument* document)
+    {
+        for (const Binding& binding : g_bindings)
+        {
+            if (binding.entry->kind != fcae_settings::Kind::Text &&
+                binding.entry->kind != fcae_settings::Kind::Port &&
+                !(binding.entry->kind == fcae_settings::Kind::Int &&
+                  dynamic_cast<Rml::ElementFormControl*>(binding.element)))
+                continue;
+            binding.element->AddEventListener("change", this);
+        }
+    }
+
+    void ProcessEvent(Rml::Event& event) override
+    {
+        Rml::Element* target = event.GetTargetElement();
+        if (!target) return;
+        auto* input = dynamic_cast<Rml::ElementFormControl*>(target);
+        if (!input) return;
+
+        const Rml::String field = target->GetAttribute<Rml::String>("data-set", "");
+        if (g_rebuilding_psiphon_regions && field=="psiphon_region") return;
+        const fcae_settings::Entry* entry = fcae_settings::Find(field.c_str());
+        if (!entry) return;
+
+        const std::string value = input->GetValue().c_str();
+        if ((entry->kind == fcae_settings::Kind::Int || entry->kind == fcae_settings::Kind::Port) &&
+            target->HasAttribute("data-min")) {
+            char* end = nullptr;
+            const long n = std::strtol(value.c_str(), &end, 10);
+            if (value.empty() || *end || n < target->GetAttribute<int>("data-min", INT_MIN) ||
+                n > target->GetAttribute<int>("data-max", INT_MAX)) {
+                input->SetValue(fcae_settings::Read(*entry));
+                return;
+            }
+        }
+        if (!fcae_settings::Write(*entry, value))
+        {
+            // Rejected (a port out of range): put the stored value back rather
+            // than leaving the field showing something that was not accepted.
+            input->SetValue(fcae_settings::Read(*entry));
+            return;
+        }
+        if (field == "ui_layer") ui_request_redraw();
+        if (field == "tun_engine")
+            fcae_ui_diagnostic(0, uint32_t(g_app.tun_engine));
+        else if (field == "firefox_log") ui_apply_backend_log_level(2,g_app.firefox_log);
+        else if (field == "urnetwork_log") ui_apply_backend_log_level(6,g_app.urnetwork_log);
+        SettingsBinder::Refresh();
+        ui_save_config();
+    }
+};
+
+SettingsBinder g_settings_binder;
+TextCommitter g_text_committer;
+
+// The definition of the forward declaration at the top of the file.
+void RefreshBindings() { SettingsBinder::Refresh(); }
+
+void RefreshBindingsIfChanged()
+{
+    static std::string last;
+    std::string signature;
+    for (const Binding& binding : g_bindings)
+    {
+        signature += fcae_settings::Read(*binding.entry);
+        signature += ';';
+    }
+    if (signature == last)
+        return;
+    last = signature;
+    SettingsBinder::Refresh();
+    if (Rml::Context* context = Rml::GetContext("fcae"))
+        if (Rml::ElementDocument* document = context->GetDocument(0))
+            UpdateScrim(document);
+}
+
+// What Pages::Show() calls once a document is live.
+void BindDocument(Rml::ElementDocument* document)
+{
+    if (Rml::Element* version = document->GetElementById("app-version")) {
+        Rml::String text = fcae_display_version();
+        text += build_is_prerelease() ? " · pre-release" : " · release";
+        version->SetInnerRML(text);
+    }
+    if (auto* selector = dynamic_cast<Rml::ElementFormControlSelect*>(document->GetElementById("tun-engine-select"))) {
+        selector->RemoveAll();
+        const uint32_t count = fcae_tun_engine_count();
+        for (uint32_t i = 0; i < count; ++i) {
+            FcaeTunEngineInfo info = {};
+            info.struct_size = sizeof(info);
+            info.abi_version = FCAE_ABI_VERSION;
+            if (fcae_tun_engine_info(i, &info) != FCAE_OK) continue;
+            Rml::String name;
+            for (const char* p = info.display_name; *p; ++p) {
+                if (*p == '&') name += "&amp;";
+                else if (*p == '<') name += "&lt;";
+                else if (*p == '>') name += "&gt;";
+                else name += *p;
+            }
+            if (!info.available) name += " (unavailable)";
+            selector->Add(name, std::to_string(i));
+        }
+        if (selector->GetNumOptions() == 0) {
+            selector->Add("No engines available", "0");
+            selector->SetAttribute("disabled", "disabled");
+        }
+    }
+    g_settings_binder.Collect(document);
+    g_text_committer.Collect(document);
+}
+
+// ---------------------------------------------------------------------------
+// Application state -> document.
+//
+// The pages show numbers the engine reports, so the values are refreshed every
+// frame rather than baked into the markup.
+// ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// Throughput history.
+//
+// A sparkline needs history, and the engine only reports the current rate. One
+// sample per second is kept in a fixed ring: no allocation per frame, and the
+// chart keeps its shape while the page is not visible.
+// ---------------------------------------------------------------------------
+// The connect circle and the tunnel button under it. Both are drawn in one
+// colour, so the only thing that changes between states is the word and the
+// half-turn of the ring.
+void UpdateHomeControls(Rml::ElementDocument* document)
+{
+    // The action row, as the Android app draws it: the primary verb, the
+    // tunnel's verb, and the state underneath. The buttons say their verbs and
+    // nothing else; the colour of a fill is the only thing that changes with
+    // the state, which is why there is no shape to decode.
+    FcaeTelemetry telemetry = {};
+    telemetry.struct_size = sizeof(telemetry);
+    telemetry.abi_version = FCAE_ABI_VERSION;
+    const bool have = fcae_get_telemetry(&telemetry) == FCAE_OK;
+#if defined(ANDROID)
+    if (have) android_ui_telemetry(telemetry);
+#endif
+    const auto state = g_app.ffi_state.load();
+    const bool busy = g_app.start_busy.load() || state == FCAE_STATE_PROVISIONING ||
+                      state == FCAE_STATE_SCANNING || state == FCAE_STATE_CONNECTING ||
+                      state == FCAE_STATE_RECONNECTING || state == FCAE_STATE_CONNECTED;
+    const bool error = state == FCAE_STATE_ERROR && !busy;
+    if (Rml::Element* primary = document->GetElementById("connect-action"))
+    {
+        primary->SetClass("danger", busy || error);
+        primary->SetClass("go", !busy && !error);
+        if (Rml::Element* label = primary->GetFirstChild())
+            label->SetInnerRML(busy ? "DISCONNECT" : error ? "RESET" : "CONNECT");
+    }
+
+#if defined(FCAE_IOS)
+    const bool tunnel = false; // NetworkExtension cannot pause the TUN independently.
+#else
+    const bool tunnel = have && telemetry.active_mode == FCAE_MODE_TUN &&
+                        (telemetry.state == FCAE_STATE_CONNECTED || telemetry.state == FCAE_STATE_RECONNECTING || !g_state.tun_running);
+#endif
+
+    if (Rml::Element* tunnel_button = document->GetElementById("tunnel-action"))
+    {
+        // No tunnel, no tunnel button: a control that cannot be pressed is a
+        // control pretending to be two.
+        tunnel_button->SetClass("hidden", !tunnel);
+        tunnel_button->SetClass("stop", g_state.tun_running);
+        tunnel_button->SetClass("start", !g_state.tun_running);
+        if (Rml::Element* label = tunnel_button->GetFirstChild())
+            label->SetInnerRML(g_state.tun_running ? "STOP" : "START");
+    }
+
+    UpdateTransportLine(document);
+
+}
+
+// Every page has the same live, actionable update status, not a static
+// "up to date" claim when no check has actually completed.
+void UpdateHeaderUpdate(Rml::ElementDocument* document) {
+    if (Rml::Element* label = document->GetElementById("update-label")) {
+        FcaeUpdateInfo info = {};
+        info.struct_size = sizeof(info);
+        info.abi_version = FCAE_ABI_VERSION;
+        const bool polled = (fcae_poll_update(&info) == FCAE_OK);
+        const bool busy = polled && info.check_in_progress;
+        const bool failed = (!polled && ui_runtime_ready()) ||
+            (polled && info.error_kind != FCAE_UPDATE_ERROR_NONE);
+        const bool available = polled && info.update_available;
+        const bool checked = polled && info.check_done;
+        const char* text = busy ? "CHECKING" : failed ? "FAILED" : available ? "UPDATE!" : checked ? "LATEST" : "CHECK";
+        if (label->GetInnerRML() != text) label->SetInnerRML(text);
+        if (Rml::Element* pill = document->GetElementById("update-pill")) {
+            pill->SetClass("busy", busy);
+            pill->SetClass("failed", !busy && failed);
+            pill->SetClass("new", !busy && !failed && available);
+            pill->SetClass("ok", !busy && !failed && !available && checked);
+            pill->SetClass("idle", !busy && !failed && !available && !checked);
+        }
+    }
+}
+
+// Sponsor media is copied once by the shared UI poller, then uploaded only
+// when its foreground or background generation changes.
+void UpdateSponsorCard(Rml::ElementDocument* document)
+{
+    const UiSponsorSnapshot snapshot = ui_sponsor_snapshot();
+    const FcaeSponsorInfo& info = snapshot.info;
+    if (Rml::Element* body = document->GetElementById("sponsor-body")) {
+        const std::string height = std::to_string(ui_sponsor_card_height(info.message_scale)) + "px";
+        body->SetProperty("height", height);
+    }
+    const bool campaign = info.available;
+    auto css_color = [](uint32_t argb, uint32_t fallback, unsigned opacity) {
+        const uint32_t color=argb ? argb : fallback;
+        const unsigned alpha=((color >> 24) & 255u)*std::min(opacity,100u)/100u;
+        return "rgba("+std::to_string((color >> 16)&255u)+","+
+            std::to_string((color >> 8)&255u)+","+std::to_string(color&255u)+","+
+            std::to_string(alpha*100u/255u)+"%)";
+    };
+    if (Rml::Element* body=document->GetElementById("sponsor-body"))
+        body->SetProperty("background-color",campaign
+            ? css_color(info.card_color,0xff142138u,info.background_color_opacity)
+            : "#142138");
+    auto typography = [&](const char* id, unsigned scale, uint32_t color,
+                          uint32_t fallback, unsigned opacity, float base) {
+        if (Rml::Element* element=document->GetElementById(id)) {
+            const unsigned value=campaign ? std::clamp(scale ? scale : 100u,50u,200u) : 100u;
+            const float px=base*(float)value/100.0f;
+            element->SetProperty("font-size",std::to_string(px)+"px");
+            element->SetProperty("line-height",std::to_string(px*1.2f)+"px");
+            element->SetProperty("color",campaign ? css_color(color,fallback,opacity)
+                : css_color(0,fallback,100));
+        }
+    };
+    typography("sponsor-title",info.title_scale,info.title_color,campaign?0xffffffffu:0xffcce6ffu,info.title_opacity,18.0f);
+    typography("sponsor-message",info.message_scale,info.message_color,campaign?0xffd9e8ffu:0xff73a6f2u,info.message_opacity,16.0f);
+    auto text = [](Rml::Element* element, const char* value) {
+        if (!element) return;
+        Rml::String escaped;
+        for (const char* p = value; *p; ++p) {
+            if (*p == '&') escaped += "&amp;";
+            else if (*p == '<') escaped += "&lt;";
+            else if (*p == '>') escaped += "&gt;";
+            else escaped += *p;
+        }
+        if (element->GetInnerRML() != escaped) element->SetInnerRML(escaped);
+    };
+    text(document->GetElementById("sponsor-title"), campaign ? info.title : "Become a sponsor");
+    text(document->GetElementById("sponsor-message"), campaign ? info.message : "Click to learn more");
+    text(document->GetElementById("sponsor-cta"), "Sponsor us");
+    const std::string count = campaign && info.campaign_count > 1
+        ? std::to_string(info.campaign_count) + " sponsors" : "";
+    text(document->GetElementById("sponsor-count"), count.c_str());
+
+    auto media = [&](const char* id, int slot, const uint8_t* pixels, size_t bytes,
+                     uint32_t width, uint32_t height, uint64_t generation, uint8_t opacity,
+                     uint32_t scale, int x, int y) {
+        Rml::Element* element = document->GetElementById(id);
+        if (!element) return;
+        const bool valid = campaign && pixels && generation && width && height
+            && width <= 16384 && height <= 16384
+            && static_cast<size_t>(width) * height <= bytes / 4;
+#if defined(FCAE_RMLUI_GL) || defined(FCAE_RMLUI_DX11) || defined(FCAE_RMLUI_METAL)
+        if (valid) fcae_rmlui::RendererSponsorFrame(slot, pixels, static_cast<int>(width),
+                                                    static_cast<int>(height), generation, std::min<uint8_t>(opacity, 100));
+        element->SetClass("hidden", !valid);
+#else
+        (void)slot; (void)generation;
+        element->SetClass("hidden", true);
+#endif
+        if (!valid) return;
+        const int size = std::clamp(static_cast<int>(scale), 50, 160);
+        auto percent = [](int n) { return std::to_string(n) + "%"; };
+        element->SetProperty("width", percent(size));
+        element->SetProperty("height", percent(size));
+        element->SetProperty("left", percent(x - size / 2));
+        element->SetProperty("top", percent(y - size / 2));
+    };
+    media("sponsor-media-background", 1, snapshot.background, snapshot.background_size,
+          info.background_width, info.background_height, snapshot.background_generation,
+          info.background_opacity, info.background_scale, 50, 50);
+    media("sponsor-media-foreground", 0, snapshot.foreground, snapshot.foreground_size,
+          info.width, info.height, snapshot.foreground_generation,
+          info.icon_opacity, info.icon_scale, info.icon_x, info.icon_y);
+}
+
+// The protocol editor's contents, filled from the Dear ImGui page's own list so
+// the two layers cannot name the same session differently.
+//
+// RmlUi has no native select and no scrollable list widget, so each list is a
+// panel of rows rebuilt whenever the dialog opens or a choice is made. Rows
+// carry their value in an attribute rather than a closure, because the host
+// dispatches through one listener and has to read back which row was pressed.
+static Rml::String EscapeRouteName(const std::string& value) {
+    Rml::String out; for (char c : value) {
+        if (c == '&') out += "&amp;"; else if (c == '<') out += "&lt;";
+        else if (c == '>') out += "&gt;"; else out += c;
+    } return out;
+}
+
+void BuildProtocolMenu(Rml::ElementDocument* document) {
+    Rml::Element* list = document->GetElementById("protocol-list");
+    if (!list) return;
+    TransportLabels labels; transport_labels(labels, false);
+    const int current = current_transport();
+    Rml::String markup;
+    auto row = [&](int i) {
+        markup += Rml::String("<div class=\"protocol-config-card") + (i == current ? " selected" : "") + "\">";
+        markup += "<div class=\"menu-item";
+        if (i == current) markup += " on";
+        markup += "\" role=\"radio\" aria-checked=\"" + Rml::String(i == current ? "true" : "false") + "\" data-transport=\"" + Rml::String(std::to_string(i)) + "\"><span>";
+        markup += EscapeRouteName(labels.names[(size_t)i]);
+        markup += "</span></div>";
+        int64_t ms = -2;
+        const bool tested = ui_protocol_test_result(i, ms);
+        markup += "<div class=\"protocol-test-row\"><button data-protocol-test=\"" + Rml::String(std::to_string(i)) + "\">Test</button>";
+        if (tested) markup += "<span>" + Rml::String(std::to_string(ms)) + " ms</span>";
+        markup += "</div>";
+        markup += "</div>";
+    };
+    markup += Rml::String("<div class=\"protocol-config-card") + (current == -1 ? " selected" : "") + "\"><div class=\"menu-item" + (current == -1 ? " on" : "") + "\" role=\"radio\" aria-checked=\"" + (current == -1 ? "true" : "false") + "\" data-transport=\"-1\"><span>Auto</span></div></div>";
+
+    for (int i = 0; i < kCoreTransportBase; ++i) row(i);
+    for (size_t i = 0; i < g_app.core_configs.size(); ++i) {
+        int group = g_app.core_configs[i].group;
+        if (group < 0 || (size_t)group >= g_app.core_groups.size()) row(kCoreTransportBase + (int)i);
+    }
+    for (size_t group = 0; group < g_app.core_groups.size(); ++group) {
+        const auto& entry = g_app.core_groups[group];
+        const bool open = s_protocol_groups_open.count(entry.url + "\n" + entry.name) != 0;
+        markup += "<button class=\"protocol-group-toggle\" data-protocol-group=\"" + Rml::String(std::to_string(group)) + "\" aria-expanded=\"" + (open ? "true" : "false") + "\">";
+        markup += open ? "v " : "> "; markup += EscapeRouteName(entry.name); markup += "</button>";
+        if (open) for (size_t i = 0; i < g_app.core_configs.size(); ++i)
+            if (g_app.core_configs[i].group == (int)group) row(kCoreTransportBase + (int)i);
+    }
+    list->SetInnerRML(markup);
+}
+
+void BuildModeMenu(Rml::ElementDocument* document)
+{
+    const bool tun = g_app.mode == 1;
+    Rml::Element* menu = document->GetElementById("mode-rows");
+    if (!menu)
+        return;
+#if defined(FCAE_IOS)
+    (void)tun;
+    menu->SetInnerRML("<div class=\"menu-item on\" data-mode=\"0\"><span>TUN</span></div>");
+#else
+    menu->SetInnerRML(
+        Rml::String("<div class=\"menu-item") + (tun ? " on" : "")
+        + "\" data-mode=\"0\"><span>TUN</span></div>"
+        + "<div class=\"menu-item" + (tun ? "" : " on")
+        + "\" data-mode=\"1\"><span>PROXY</span></div>");
+#endif
+}
+
+void BuildChainList(Rml::ElementDocument* document)
+{
+    Rml::Element* list = document->GetElementById("chain-list");
+    if (!list)
+        return;
+    TransportLabels labels;
+    transport_labels(labels, false);
+    Rml::String markup;
+    for (size_t i = 0; i < g_app.chain_transports.size(); i++)
+    {
+        const int hop = g_app.chain_transports[i];
+        const Rml::String name = (hop >= 0 && hop < (int)labels.names.size())
+            ? Rml::String(labels.names[(size_t)hop]) : Rml::String("not chosen");
+        markup += "<div class=\"chain-row\">";
+        markup += "<span class=\"chain-index\">" + Rml::String(std::to_string(i + 1)) + "</span>";
+        markup += "<span class=\"chain-hop\">" + name + "</span>";
+        markup += "<span class=\"chain-remove\" data-remove=\"" + Rml::String(std::to_string(i))
+                + "\">x</span>";
+        markup += "</div>";
+    }
+    list->SetInnerRML(markup);
+}
+
+/// The line under the two buttons: what the next session will be, in the same
+/// words the Dear ImGui card prints.
+void UpdateTransportLine(Rml::ElementDocument* document)
+{
+    Rml::Element* line = document->GetElementById("transport-line");
+    if (!line)
+        return;
+    TransportLabels labels;
+    transport_labels(labels, false);
+    // The two fields above this line already say the route and the mode, so the
+    // line is only the chain -- introduced as such, which is what it is.
+    // The command is the route and the mode; the line under it is introduced as
+    // the chain, because that is what the button beside it edits.
+    // No caption and no filler: the line is either the chain or the word
+    // "Direct", and the button beside it is the way in.
+    Rml::String chain;
+    if (g_app.chain_transports.empty())
+    {
+        chain += "Direct";
+    }
+    else
+    {
+        for (size_t i = 0; i < g_app.chain_transports.size(); i++)
+        {
+            const int hop = g_app.chain_transports[i];
+            if (i) chain += " \xe2\x86\x92 ";
+            chain += (hop >= 0 && hop < (int)labels.names.size())
+                ? Rml::String(labels.names[(size_t)hop]) : Rml::String("?");
+        }
+    }
+    line->SetInnerRML(chain);
+}
+
+void BuildTransportDialog(Rml::ElementDocument* document)
+{
+    BuildProtocolMenu(document);
+    BuildModeMenu(document);
+    BuildChainList(document);
+    UpdateTransportLine(document);
+}
+
+// The background picker, built from the same list the Dear ImGui page draws.
+// Legacy id -> action: the two presets are the segments; every added picture is
+// a chip that selects it, with an x inside that forgets it.
+void UpdateBackgroundPicker(Rml::ElementDocument* document)
+{
+    if (auto* preset = dynamic_cast<Rml::ElementFormControl*>(document->GetElementById("background-preset"))) {
+        Rml::String markup = "<option value=\"p0\">Mountain</option><option value=\"p1\">None</option>";
+        Rml::String current = ui_background_mode() == 1 ? "p1" : "p0";
+        for (int i=0; i<ui_background_image_count(); ++i) {
+            Rml::String escaped;
+            for (const char* c=ui_background_image_name(i); *c; ++c) {
+                if (*c=='&') escaped += "&amp;"; else if (*c=='<') escaped += "&lt;";
+                else if (*c=='>') escaped += "&gt;"; else escaped += *c;
+            }
+            const Rml::String key = "i" + Rml::String(std::to_string(i));
+            markup += "<option value=\"" + key + "\">" + escaped + "</option>";
+            if (ui_background_image_active(i)) current = key;
+        }
+        if (preset->GetAttribute<Rml::String>("data-options", "") != markup) {
+            preset->SetInnerRML(markup);
+            preset->SetAttribute("data-options", markup);
+        }
+        if (preset->GetValue() != current) preset->SetValue(current);
+    }
+
+    if (Rml::Element* holder = document->GetElementById("background-images"))
+    {
+        Rml::String markup;
+        const int count = ui_background_image_count();
+        for (int i = 0; i < count; ++i)
+        {
+            const char* name = ui_background_image_name(i);
+            // The file name is data from the user's disk: escaped, so a picture
+            // called "<b>.png" stays text.
+            Rml::String escaped;
+            for (const char* c = name; *c; ++c)
+            {
+                if (*c == '<') escaped += "&lt;";
+                else if (*c == '>') escaped += "&gt;";
+                else if (*c == '&') escaped += "&amp;";
+                else escaped += *c;
+            }
+            markup += "<div class=\"background-chip";
+            if (ui_background_image_active(i)) markup += " on";
+            markup += "\" data-pick=\"";
+            markup += std::to_string(i);
+            markup += "\"><span class=\"name\">";
+            markup += escaped;
+            markup += "</span><span class=\"remove\" data-remove=\"";
+            markup += std::to_string(i);
+            markup += "\">x</span></div>";
+        }
+        // Rebuilding every frame destroys the pressed chip before mouse-up.
+        if (holder->GetAttribute<Rml::String>("data-rendered-markup", "") != markup) {
+            holder->SetInnerRML(markup);
+            holder->SetAttribute("data-rendered-markup", markup);
+        }
+    }
+
+    if (Rml::Element* note = document->GetElementById("background-note")) {
+        const Rml::String message(ui_background_note());
+        if (note->GetInnerRML() != message) note->SetInnerRML(message);
+    }
+}
+
+// The darkness over the artwork, from the shared setting. RmlUi cannot parse a
+// computed colour into a rule, so the scrim's background is written as a
+// property instead -- one string, one number, both layers darker by the same
+// amount. Called on every page change and whenever the value moves.
+void UpdateScrim(Rml::ElementDocument* document)
+{
+    const int surface_alpha = std::clamp(g_app.ui_background_opacity, 0, 100);
+    const Rml::String surface = "rgba(18, 25, 38, " + std::to_string(surface_alpha) + "%)";
+    Rml::ElementList surfaces;
+    document->QuerySelectorAll(surfaces,
+        ".card, #sponsor-card, #wedge, #log-panel");
+    for (Rml::Element* element : surfaces) {
+        // Dialogs and interactive controls stay opaque even when the user
+        // chooses transparent page surfaces. Never tint cards inside a modal.
+        bool in_dialog = false;
+        for (Rml::Element* p = element; p; p = p->GetParentNode()) {
+            const auto& id = p->GetId();
+            if (id.size() >= 8 && id.compare(id.size() - 8, 8, "-overlay") == 0) { in_dialog = true; break; }
+        }
+        if (!in_dialog) element->SetProperty("background-color", surface);
+    }
+    const bool no_image = std::strcmp(g_app.background_mode, "none") == 0;
+    if (Rml::Element* art = document->GetElementById("art")) {
+        art->SetClass("hidden", no_image);
+        const uint8_t* pixels = nullptr;
+        int width = 0, height = 0;
+        uint64_t generation = 0;
+        const bool custom = !no_image && ui_background_custom_pixels(pixels, width, height, generation);
+        const Rml::String source = custom
+            ? "fcae://background/custom-" + std::to_string(generation)
+            : "../../../mountain.png";
+        if (art->GetAttribute<Rml::String>("data-background-source", "") != source) {
+            art->SetAttribute("data-background-source", source);
+            art->SetProperty("decorator", "image( " + source + " cover )");
+        }
+    }
+    Rml::Element* scrim = document->GetElementById("scrim");
+    if (!scrim) return;
+    scrim->SetClass("hidden", no_image);
+    const int dim = g_app.background_dim < 0 ? 0 : (g_app.background_dim > 100 ? 100 : g_app.background_dim);
+    const int alpha = dim;
+    char colour[64];
+    std::snprintf(colour, sizeof(colour), "rgba(0, 0, 0, %d%%)", alpha);
+    scrim->SetProperty("background-color", colour);
+}
+
+// The connection details, written into the dialog the Info button opens.
+//
+// The same facts the Dear ImGui popup prints, from the same sources: the
+// telemetry block for what is running, and the settings' listener ports for
+// Live core listeners are preferred over configured fallback ports.
+void UpdateConnectionInfo(Rml::ElementDocument* document, bool open)
+{
+    if (Rml::Element* overlay = document->GetElementById("info-overlay"))
+    {
+        overlay->SetClass("hidden", !open);
+        if (!open)
+            return;
+    }
+    else
+    {
+        return;
+    }
+
+    Rml::Element* body = document->GetElementById("info-body");
+    if (!body)
+        return;
+
+    FcaeTelemetry telemetry = {};
+    telemetry.struct_size = sizeof(telemetry);
+    telemetry.abi_version = FCAE_ABI_VERSION;
+    const bool have = fcae_get_telemetry(&telemetry) == FCAE_OK;
+#if defined(ANDROID)
+    if (have) android_ui_telemetry(telemetry);
+#endif
+    const bool connected = have && telemetry.state == FCAE_STATE_CONNECTED;
+
+    // Everything below is text from the engine and from the settings file, so
+    // it is escaped before it becomes markup: a peer name is not trusted HTML.
+    auto escape = [](const std::string& in) {
+        Rml::String out;
+        for (char c : in)
+        {
+            if (c == '<') out += "&lt;";
+            else if (c == '>') out += "&gt;";
+            else if (c == '&') out += "&amp;";
+            else out += c;
+        }
+        return out;
+    };
+    auto line = [&](const std::string& text) {
+        return "<span class=\"line\">" + escape(text) + "</span>";
+    };
+    Rml::String markup;
+    if (connected)
+    {
+        const bool share = telemetry.lan_enabled && telemetry.lan_ip[0]
+            && std::strcmp(telemetry.lan_ip, "127.0.0.1") != 0;
+        auto endpoint = [&](const std::string& name, const std::string& kind,
+                            const std::string& port, bool lan) {
+            if (port.empty() || port == "0") return;
+            std::string text = name + " local: " + kind + " 127.0.0.1:" + port;
+            if (share && lan) text += " | LAN: " + std::string(telemetry.lan_ip) + ":" + port;
+            markup += line(text);
+        };
+        char records[4096] = {};
+        const uint32_t size = fcae_ui_live_listeners(records, sizeof(records));
+        if (size >= sizeof(records)) records[0] = 0;
+        else records[size] = 0;
+        const int core = g_app.final_listener_core();
+        const char* core_name = core == FCAE_BACKEND_XRAY ? "Xray" :
+            core == FCAE_BACKEND_SINGBOX ? "sing-box" : core == FCAE_BACKEND_MIHOMO ? "Mihomo" : "";
+        bool exit_reported = false;
+        for (const char* cursor = records; *cursor; ) {
+            const char* end = std::strchr(cursor, ';');
+            if (!end) end = cursor + std::strlen(cursor);
+            std::string fields[6];
+            const char* start = cursor;
+            bool valid = true;
+            for (int i = 0; i < 5; ++i) {
+                const char* bar = static_cast<const char*>(std::memchr(start, '|', end - start));
+                if (!bar) { valid = false; break; }
+                fields[i].assign(start, bar);
+                start = bar + 1;
+            }
+            if (valid) {
+                fields[5].assign(start, end);
+                if (fields[0] == core_name) exit_reported = true;
+                for (char& c : fields[3]) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+                if (fields[3] == "SOCKS") fields[3] = "SOCKS5";
+                endpoint(fields[2].empty() ? fields[0] : fields[2], fields[3], fields[4], fields[5] == "any");
+            }
+            cursor = *end ? end + 1 : end;
+        }
+        const bool tor = g_app.protocol == 4 || std::find(g_app.chain_transports.begin(), g_app.chain_transports.end(), 4) != g_app.chain_transports.end();
+        const bool psiphon = g_app.chain_transports.empty()
+            ? telemetry.backend == FCAE_BACKEND_PSIPHON : g_app.chain_transports.back() == 5;
+        const char* name = g_app.final_listener_is_urnetwork() ? "URnetwork" :
+            g_app.final_listener_is_firefox() ? "Firefox" : *core_name ? core_name :
+            psiphon ? "Psiphon" : "Aether";
+        if (const auto* config = g_app.final_core_config())
+            if (core && !config->name.empty()) name = config->name.c_str();
+        if (!exit_reported && g_app.protocol != 4 && !psiphon) {
+            if (g_app.listener_socks_enabled())
+                endpoint(name, "SOCKS5", std::to_string(g_app.listener_socks_port() ? g_app.listener_socks_port() : g_app.default_listener_socks_port()), true);
+            if (g_app.listener_http_enabled()) endpoint(name, "HTTP", std::to_string(g_app.listener_http_port()), true);
+        }
+        if (tor) {
+            endpoint("Tor", "SOCKS5", std::to_string(g_app.tor_socks_port ? g_app.tor_socks_port : 1821), true);
+            if (g_app.tor_http_enabled) endpoint("Tor", "HTTP", std::to_string(g_app.tor_http_port), true);
+        }
+        if (psiphon) {
+            endpoint("Psiphon", "SOCKS5", std::to_string(fcae_psiphon_socks_port()), true);
+            endpoint("Psiphon", "HTTP", std::to_string(fcae_psiphon_http_port()), true);
+        }
+    }
+    body->SetInnerRML(markup);
+}
+
+// How long a session has held, in the largest two units that mean anything:
+// "42s", "30m 47s", "1h 04m", "3d 06h". A tunnel is left up for days, so a
+// counter that only says minutes stops being a fact and becomes arithmetic.
+void FormatDuration(unsigned long long seconds, char* out, size_t cap)
+{
+    // The formatter lives in ui_render.cpp, next to the clock the rest of the
+    // session data comes from: one implementation, so the two layers cannot
+    // disagree about how "1h 04m" is written.
+    telemetry_format_duration(seconds, out, cap);
+}
+
+void UpdateHome(Rml::ElementDocument* document)
+{
+    FcaeTelemetry telemetry = {};
+    telemetry.struct_size = sizeof(telemetry);
+    telemetry.abi_version = FCAE_ABI_VERSION;
+    if (fcae_get_telemetry(&telemetry) != FCAE_OK)
+        return;
+#if defined(ANDROID)
+    android_ui_telemetry(telemetry);
+    g_state.tun_running = !android_ui_paused();
+#else
+    g_state.tun_running = !fcae_tun_paused();
+#endif
+    g_state.connected = telemetry.state == FCAE_STATE_CONNECTED;
+
+    char text[160];
+    const bool tun = telemetry.active_mode == FCAE_MODE_TUN;
+
+    UpdateHomeControls(document);
+
+    // Headline state, and the one line that says which transport it is on.
+    if (Rml::Element* element = document->GetElementById("state-label"))
+    {
+        const bool busy = telemetry.state == FCAE_STATE_PROVISIONING || telemetry.state == FCAE_STATE_SCANNING ||
+                          telemetry.state == FCAE_STATE_CONNECTING || telemetry.state == FCAE_STATE_RECONNECTING;
+        const bool error = telemetry.state == FCAE_STATE_ERROR;
+        const bool paused = tun && !g_state.tun_running;
+        const char* status = error ? "ERROR" : busy ? "CONNECTING" : paused ? "PAUSED - TUN" :
+                             g_state.connected ? (tun ? "CONNECTED - TUN" : "CONNECTED - PROXY") : "DISCONNECTED";
+        if (element->GetInnerRML() != status) element->SetInnerRML(status);
+        element->SetClass("on", g_state.connected && !paused);
+        element->SetClass("off", !g_state.connected && !busy && !error && !paused);
+        element->SetClass("busy", busy || paused);
+        element->SetClass("error", error);
+    }
+
+    if (Rml::Element* element = document->GetElementById("connection-uptime"))
+    {
+        if (g_state.connected) {
+            char duration[48];
+            telemetry_format_duration(telemetry.uptime_secs, duration, sizeof(duration));
+            std::snprintf(text, sizeof(text), "Uptime %s", duration);
+        } else {
+            std::snprintf(text, sizeof(text), "Uptime --");
+        }
+        if (element->GetInnerRML() != text) element->SetInnerRML(text);
+    }
+
+    if (Rml::Element* element = document->GetElementById("session-state"))
+    {
+        element->SetInnerRML(g_state.connected ? "Connected" : "Disconnected");
+        element->SetClass("off", !g_state.connected);
+    }
+
+    if (Rml::Element* element = document->GetElementById("mode-value"))
+        element->SetInnerRML(g_app.mode == 1 ? "TUN" : "PROXY");
+
+    // One formatter for both UIs, including values above GB. Keep the number
+    // and unit separate here so the number can carry the larger type weight.
+    struct Rate { const char* value; const char* unit; uint64_t bytes; };
+    for (const Rate& rate : {Rate{"download-rate", "download-unit", telemetry.rx_bytes_sec},
+                             Rate{"upload-rate", "upload-unit", telemetry.tx_bytes_sec}}) {
+        char formatted[64];
+        telemetry_format_quantity(formatted, sizeof(formatted), rate.bytes, true);
+        char* space = std::strchr(formatted, ' ');
+        if (space) *space++ = '\0';
+        if (auto* value = document->GetElementById(rate.value))
+            if (value->GetInnerRML() != formatted) value->SetInnerRML(formatted);
+        if (auto* unit = document->GetElementById(rate.unit))
+            if (unit->GetInnerRML() != (space ? space : "")) unit->SetInnerRML(space ? space : "");
+    }
+    for (const auto& total : {std::pair<const char*, uint64_t>{"download-total", telemetry.total_rx},
+                              std::pair<const char*, uint64_t>{"upload-total", telemetry.total_tx}}) {
+        char formatted[64];
+        telemetry_format_quantity(formatted, sizeof(formatted), total.second, false);
+        if (auto* element = document->GetElementById(total.first)) {
+            const Rml::String text = Rml::String("Total ") + formatted;
+            if (element->GetInnerRML() != text) element->SetInnerRML(text);
+        }
+    }
+
+    if (Rml::Element* rtt = document->GetElementById("rtt")) {
+        if (!g_state.connected || telemetry.rtt_ms == 0) std::snprintf(text, sizeof(text), "--");
+        else if (telemetry.rtt_ms == UINT32_MAX) std::snprintf(text, sizeof(text), "-1");
+        else std::snprintf(text, sizeof(text), "%u", telemetry.rtt_ms);
+        if (rtt->GetInnerRML() != text) rtt->SetInnerRML(text);
+        if (auto* unit = document->GetElementById("rtt-unit")) {
+            const char* label = std::strcmp(text, "--") == 0 ? "" : "ms";
+            if (unit->GetInnerRML() != label) unit->SetInnerRML(label);
+        }
+    }
+
+    // The session facts. Each is its own element rather than a sentence: they
+    // are a grid of values now, not a footer line.
+    auto fact = [&](const char* id, const char* value) {
+        if (Rml::Element* element = document->GetElementById(id))
+            element->SetInnerRML(value);
+    };
+
+    {
+        // The same string the disc carries, from the same formatter: a session
+        // that ran past an hour reads "1h 04m" in both places, not one and then
+        // the other.
+        char duration[48];
+        FormatDuration(telemetry.uptime_secs, duration, sizeof(duration));
+        fact("fact-uptime", duration);
+    }
+    fact("fact-peer", telemetry.connected_peer[0] ? telemetry.connected_peer : "\xe2\x80\x94");
+    fact("fact-lan", telemetry.lan_ip);
+    {
+        std::snprintf(text, sizeof(text), "%u", telemetry.reconnect_count);
+        fact("fact-reconnects", text);
+    }
+    auto bytes = [&](const char* id, uint64_t total) {
+        if (total >= 1024ull * 1024ull * 1024ull)
+            std::snprintf(text, sizeof(text), "%.2f GB", (double)total / (1024.0 * 1024.0 * 1024.0));
+        else
+            std::snprintf(text, sizeof(text), "%.2f MB", (double)total / (1024.0 * 1024.0));
+        fact(id, text);
+    };
+    bytes("fact-sent", telemetry.total_tx);
+    bytes("fact-recv", telemetry.total_rx);
+
+    // The last line of the session block: the operational facts an operator
+    // checks, in monospace because it is a machine statement, not prose.
+    if (Rml::Element* element = document->GetElementById("fact-status"))
+    {
+        std::snprintf(text, sizeof(text),
+                      "session \xc2\xb7 %s \xc2\xb7 mtu 1420 \xc2\xb7 engine %s",
+                      tun ? "tun0" : "proxy", FCAE_VERSION);
+        element->SetInnerRML(text);
+    }
+
+    UpdateActivity(document);
+    UpdateSponsorCard(document);
+}
+
+// The four most recent log lines, on the Home page. Same source as the Logs
+// page: g_app's log ring, so the two never disagree.
+void UpdateActivity(Rml::ElementDocument* document)
+{
+    Rml::Element* list = document->GetElementById("activity");
+    if (!list)
+        return;
+
+    static uint64_t revision = ~0ull;
+    static std::vector<std::pair<int, std::string>> lines;
+    g_app.sync_logs(revision, lines);
+
+    static uint64_t rendered = ~0ull;
+    if (revision == rendered)
+        return;
+    rendered = revision;
+
+    // Newest first, and only the last few: this is a glance, not the log.
+    Rml::String markup;
+    const int count = (int)lines.size();
+    for (int i = count - 1; i >= 0 && i >= count - 4; --i)
+    {
+        Rml::String escaped;
+        for (char c : lines[i].second)
+        {
+            if (c == '<') escaped += "&lt;";
+            else if (c == '>') escaped += "&gt;";
+            else if (c == '&') escaped += "&amp;";
+            else escaped += c;
+        }
+        markup += "<div class=\"activity-line\"><span class=\"activity-text\">";
+        markup += escaped;
+        markup += "</span></div>";
+    }
+    list->SetInnerRML(markup);
+}
+
+void UpdateLogFooter(Rml::ElementDocument* document, size_t total);
+
+void ScrollLogToTail(Rml::Element* panel)
+{
+    if (!panel)
+        return;
+    const float bottom = panel->GetScrollHeight() - panel->GetClientHeight();
+    panel->SetScrollTop(bottom > 0.0f ? bottom : 0.0f);
+}
+
+void UpdateLogFollow(Rml::ElementDocument* document)
+{
+    if (Rml::Element* toggle = document->GetElementById("auto-scroll"))
+        toggle->SetClass("on", g_app.auto_scroll);
+    if (Rml::Element* word = document->GetElementById("log-follow"))
+    {
+        // The word and its colour are one fact: green while the page is on the
+        // tail, amber when it is not -- because the switch is off, or because the
+        // view was moved. That is the Dear ImGui footer's rule, so the two pages
+        // read the same at a glance.
+        const Rml::String text = g_app.auto_scroll
+                          ? (s_log_follow ? Rml::String("following") : Rml::String("scrolled up"))
+                          : Rml::String("paused");
+        // This reconciliation runs after layout. Replacing an unchanged text
+        // node each frame leaves it permanently unlaid out and invisible.
+        if (word->GetInnerRML() != text) word->SetInnerRML(text);
+        word->SetClass("paused", !g_app.auto_scroll);
+        word->SetClass("scrolled", g_app.auto_scroll && !s_log_follow);
+    }
+    // The jump is a real target only when there is something to jump to: the
+    // view is off the tail, or the setting says new lines must not pull it.
+    if (Rml::Element* jump = document->GetElementById("log-jump"))
+        jump->SetClass("idle", g_app.auto_scroll && s_log_follow);
+}
+
+/// One frame's reconciliation between the setting, the panel's offset and the
+/// two labels that describe them.
+///
+/// This is the Dear ImGui page's rule, written once for this layer: the switch
+/// says whether new lines pull the view along; a wheel is the reader taking the
+/// view off the tail; and while the view *is* following, the newest line stays
+/// at the bottom -- including across a rebuild, because the panel is thrown away
+/// and rebuilt whenever a line arrives, which resets its offset.
+void SyncLogFollow(Rml::ElementDocument* document)
+{
+    Rml::Element* panel = document ? document->GetElementById("log-panel") : nullptr;
+    if (!panel)
+        return;
+    const float bottom = panel->GetScrollHeight() - panel->GetClientHeight();
+    const bool tail = bottom <= 1.0f || panel->GetScrollTop() >= bottom - 2.0f;
+
+    if (s_log_wheel)
+    {
+        // A wheel is a person looking at another part of the log, and RmlUi
+        // spends the next few updates moving the panel there. So the reading is
+        // taken once the travel has happened -- until then the view is neither
+        // re-pinned nor declared to be off the tail, because it is in between.
+        if (!tail)
+        {
+            s_log_follow = false;
+            s_log_wheel = false;
+        }
+        else if (++s_log_wheel_frames > 30)
+        {
+            // A notch that could not move anything: the panel is already showing
+            // everything, so there is no state to change.
+            s_log_wheel = false;
+        }
+        UpdateLogFollow(document);
+        return;
+    }
+    else if (g_app.auto_scroll && s_log_follow && !tail)
+    {
+        // The panel was rebuilt under a following view: put the newest line back
+        // where a following view expects it.
+        ScrollLogToTail(panel);
+    }
+    UpdateLogFollow(document);
+}
+
+void UpdateLogs(Rml::ElementDocument* document, LogSelection* selection)
+{
+    Rml::Element* panel = document->GetElementById("log-panel");
+    if (!panel)
+        return;
+
+    // Keep the displayed rows and their backing snapshot stable while the user
+    // selects text. A live log arrival must not rebuild the DOM mid-gesture;
+    // once released, the next frame immediately catches up with the buffer.
+    if (selection && selection->dragging)
+        return;
+
+    // The engine keeps the ring buffer and AppState serialises access to it,
+    // so the same snapshot the Dear ImGui page renders is what lands here.
+    static uint64_t revision = ~0ull;
+    static std::vector<std::pair<int, std::string>> lines;
+    g_app.sync_logs(revision, lines);
+
+    // Rebuild only when something changed; the panel is otherwise static.
+    //
+    // The document is part of that decision, not just the revision: both
+    // counters start at the same sentinel, so the first pass over a freshly
+    // shown page compared equal to a page that had never been drawn and
+    // returned early -- leaving the markup that shipped in logs.rml on screen
+    // and the selection listener attached to nothing.
+    static uint64_t rendered_revision = ~0ull;
+    static Rml::ElementDocument* rendered_document = nullptr;
+    if (revision == rendered_revision && document == rendered_document)
+        return;
+    rendered_revision = revision;
+    rendered_document = document;
+
+    // One <div class="log-line"> per entry, so the panel scrolls like a list.
+    // Log text is data: it is escaped so a message containing markup stays text.
+    Rml::String markup;
+    for (const auto& entry : lines)
+    {
+        const char* tag = entry.first == 1 ? "!" : entry.first == 2 ? "x" : "i";
+        Rml::String escaped;
+        escaped.reserve(entry.second.size());
+        for (char c : entry.second)
+        {
+            if (c == '<') escaped += "&lt;";
+            else if (c == '>') escaped += "&gt;";
+            else if (c == '&') escaped += "&amp;";
+            else escaped += c;
+        }
+        markup += "<div class=\"log-line\"><span class=\"tag\">";
+        markup += tag;
+        markup += "</span><span class=\"log-text\">";
+        markup += escaped;
+        markup += "</span></div>";
+    }
+    panel->SetInnerRML(markup);
+
+    // The selection needs the same rows the panel was just given: a press is
+    // turned back into text through them, not by walking the document.
+    if (selection)
+    {
+        selection->SetLines(&lines);
+        selection->Collect(panel);
+    }
+
+    UpdateLogFooter(document, lines.size());
+}
+
+// The footer states what the panel holds and whether the view is following the
+// tail. "Following" here is exact, not decorative: this panel is rebuilt whole
+// on every change and always shows the newest lines, so the view is always live
+// -- the button beside the count exists to say so, and is dimmed because it has
+// nothing to jump to.
+void UpdateLogFooter(Rml::ElementDocument* document, size_t total)
+{
+    if (Rml::Element* count = document->GetElementById("log-count"))
+    {
+        char text[64];
+        std::snprintf(text, sizeof(text), "%u line%s", (unsigned)total, total == 1 ? "" : "s");
+        count->SetInnerRML(text);
+    }
+    UpdateLogFollow(document);
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// The host itself. A platform frontend calls these from its event loop.
+// ---------------------------------------------------------------------------
+namespace fcae_rmlui {
+
+struct Host
+{
+    Rml::Context* context = nullptr;
+    Pages pages;
+    std::string directory;
+};
+
+static Host g_host;
+
+static const char* g_last_error = "";
+
+const char* LastError() { return g_last_error; }
+
+static ClipboardWriter g_clipboard_writer = nullptr;
+static ClipboardReader g_clipboard_reader = nullptr;
+
+void SetClipboardWriter(ClipboardWriter writer) { g_clipboard_writer = writer; }
+void SetClipboardReader(ClipboardReader reader) { g_clipboard_reader = reader; }
+const char* ReadClipboard() { return g_clipboard_reader ? g_clipboard_reader() : nullptr; }
+
+void CopyToClipboard(const char* text)
+{
+    if (g_clipboard_writer && text)
+        g_clipboard_writer(text);
+}
+
+double Now()
+{
+    using clock = std::chrono::steady_clock;
+    static const clock::time_point start = clock::now();
+    return std::chrono::duration<double>(clock::now() - start).count();
+}
+
+// ---------------------------------------------------------------------------
+// The two interfaces RmlUi cannot run without.
+//
+// RmlUi owns neither the file system nor the clock, so a host has to supply
+// both. They live here, in the layer, rather than in each program that starts
+// it: the offline renderer and the settings test each brought their own, and
+// the one host that matters -- the application -- brought none. Without a
+// SystemInterface the default JoinPath() concatenates "@font-face url(\"x.ttf\")"
+// and the directory by hand, so the stylesheet's own url(...) wrapper survives
+// into the path: no font ever loaded and the production window drew no text at
+// all. Without a FileInterface there was nothing to read the documents with to
+// begin with. A missing font is silent, which is why this went unnoticed.
+// ---------------------------------------------------------------------------
+class HostSystemInterface : public Rml::SystemInterface
+{
+public:
+    void SetClipboardText(const Rml::String& text) override { CopyToClipboard(text.c_str()); }
+    void GetClipboardText(Rml::String& text) override {
+        const char* value = g_clipboard_reader ? g_clipboard_reader() : nullptr;
+        text = value ? value : "";
+    }
+    double GetElapsedTime() override
+    {
+        using namespace std::chrono;
+        static const auto start = steady_clock::now();
+        return duration<double>(steady_clock::now() - start).count();
+    }
+
+    void JoinPath(Rml::String& translated, const Rml::String& document_path,
+                  const Rml::String& path) override
+    {
+        std::string p(path);
+        const size_t u = p.find("url(");
+        if (u != std::string::npos)
+        {
+            p = p.substr(u + 4);
+            if (!p.empty() && p.back() == ')') p.pop_back();
+            if (p.size() >= 2 && (p.front() == '"' || p.front() == '\''))
+                p = p.substr(1, p.size() - 2);
+        }
+        const std::string doc(document_path);
+        const size_t slash = doc.find_last_of('/');
+        if (!p.empty() && p[0] == '/')
+            translated = p;
+        else if (slash == std::string::npos)
+            translated = p;
+        else
+            translated = doc.substr(0, slash) + "/" + p;
+    }
+
+    bool LogMessage(Rml::Log::Type type, const Rml::String& message) override
+    {
+        // Errors always; warnings only when asked, because a property RmlUi
+        // does not support parses as nothing at all and the one line that
+        // explains it has to be reachable (see RML_LOG).
+        const bool verbose = std::getenv("RML_LOG") != nullptr;
+        if (type == Rml::Log::LT_ERROR || type == Rml::Log::LT_ASSERT
+            || (verbose && type == Rml::Log::LT_WARNING))
+            std::fprintf(stderr, "[rmlui] %s\n", message.c_str());
+        return true;
+    }
+};
+
+class HostFileInterface : public Rml::FileInterface
+{
+public:
+    Rml::FileHandle Open(const Rml::String& path) override
+    {
+#if defined(_WIN32)
+        const int count=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,path.c_str(),-1,nullptr,0);
+        if (count<=0) return 0;
+        std::wstring wide(static_cast<size_t>(count),L'\0');
+        if (!MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,path.c_str(),-1,wide.data(),count)) return 0;
+        return reinterpret_cast<Rml::FileHandle>(_wfopen(wide.c_str(),L"rb"));
+#else
+        return (Rml::FileHandle)std::fopen(path.c_str(), "rb");
+#endif
+    }
+    void Close(Rml::FileHandle file) override
+    {
+        if (file) std::fclose((FILE*)file);
+    }
+    size_t Read(void* buffer, size_t size, Rml::FileHandle file) override
+    {
+        return std::fread(buffer, 1, size, (FILE*)file);
+    }
+    bool Seek(Rml::FileHandle file, long offset, int origin) override
+    {
+        return std::fseek((FILE*)file, offset, origin) == 0;
+    }
+    size_t Tell(Rml::FileHandle file) override { return (size_t)std::ftell((FILE*)file); }
+    size_t Length(Rml::FileHandle file) override
+    {
+        const long here = std::ftell((FILE*)file);
+        std::fseek((FILE*)file, 0, SEEK_END);
+        const long len = std::ftell((FILE*)file);
+        std::fseek((FILE*)file, here, SEEK_SET);
+        return (size_t)len;
+    }
+};
+
+HostSystemInterface g_system_interface;
+HostFileInterface g_file_interface;
+class HostTextInputHandler : public Rml::TextInputHandler {
+public:
+    Rml::TextInputContext* active = nullptr;
+    void OnActivate(Rml::TextInputContext* context) override { active = context; }
+    void OnDeactivate(Rml::TextInputContext* context) override { if (active == context) active = nullptr; }
+    void OnDestroy(Rml::TextInputContext* context) override { if (active == context) active = nullptr; }
+};
+HostTextInputHandler g_text_input;
+Rml::TextInputHandler* g_platform_text_input = nullptr;
+void SetPlatformTextInputHandler(Rml::TextInputHandler* handler) { g_platform_text_input = handler; }
+bool WantsTextInput() { return g_text_input.active != nullptr; }
+
+bool Initialise(const char* document_directory, int width, int height)
+{
+    static fcae_rmlui_bidi::FontEngine font_engine;
+    g_host.directory = document_directory ? document_directory : "fcae_ui";
+
+    // Before RendererInitialise and Rml::Initialise: the stylesheet is read and
+    // its fonts resolved through these.
+    Rml::SetSystemInterface(&g_system_interface);
+    Rml::SetFileInterface(&g_file_interface);
+    Rml::SetTextInputHandler(g_platform_text_input ? g_platform_text_input : &g_text_input);
+
+    if (!RendererInitialise(width, height)) {
+        g_last_error = "the RmlUi renderer could not be created";
+        return false;
+    }
+    Rml::SetRenderInterface(Renderer());
+    Rml::SetFontEngineInterface(&font_engine);
+
+    if (!Rml::Initialise()) {
+        g_last_error = "Rml::Initialise() failed";
+        RendererShutdown();
+        return false;
+    }
+
+    // One shared proportional and monospace face across both renderers. Use
+    // the same medium weight for all UI weights, just as the ImGui atlas does.
+    const auto normal = Rml::Style::FontStyle::Normal;
+    const Rml::Span<const Rml::byte> main_font(kUiFontTtf, kUiFontTtfSize);
+    const Rml::Span<const Rml::byte> code_font(kUiCodeFontTtf, kUiCodeFontTtfSize);
+    if (!Rml::LoadFontFace(main_font, "FCAEText", normal, Rml::Style::FontWeight::Normal, false) ||
+        !Rml::LoadFontFace(code_font, "FCAECode", normal, Rml::Style::FontWeight::Normal, false)) {
+        g_last_error = "the shared interface fonts could not be loaded";
+        Rml::Shutdown(); RendererShutdown(); return false;
+    }
+    // The identical bundled typeface used by ImGui, registered as fallback for
+    // every family including text inputs and the monospace log view.
+    if (!Rml::LoadFontFace(Rml::Span<const Rml::byte>(kUiFontArabicTtf, kUiFontArabicTtfSize),
+                           "FCAE Arabic", Rml::Style::FontStyle::Normal, Rml::Style::FontWeight::Normal, true)) {
+        g_last_error = "the shared Persian/Arabic font could not be loaded";
+        Rml::Shutdown(); RendererShutdown(); return false;
+    }
+
+    const auto& emoji_data=ui_emoji_font();
+    if (!Rml::LoadFontFace(Rml::Span<const Rml::byte>(emoji_data.data(), emoji_data.size()),
+                           "FCAE Emoji", normal, Rml::Style::FontWeight::Normal, true)) {
+        g_last_error = "the shared emoji font could not be loaded";
+        Rml::Shutdown(); RendererShutdown(); return false;
+    }
+
+    const auto& shaping_font=ui_shaping_font();
+    if (!Rml::LoadFontFace(Rml::Span<const Rml::byte>(shaping_font.data(),shaping_font.size()),
+                           "FCAE Shaping", normal, Rml::Style::FontWeight::Normal, true)) {
+        g_last_error="the shared shaping font could not be loaded";
+        Rml::Shutdown(); RendererShutdown(); return false;
+    }
+    const auto& cjk_font = ui_cjk_font();
+    if (!Rml::LoadFontFace(Rml::Span<const Rml::byte>(cjk_font.data(), cjk_font.size()),
+                           "FCAE CJK", normal, Rml::Style::FontWeight::Normal, true)) {
+        g_last_error = "the shared Chinese font could not be loaded";
+        Rml::Shutdown(); RendererShutdown(); return false;
+    }
+
+    for (const auto& face : {std::pair<const char*, const std::vector<unsigned char>*>{"FCAE Korean", &ui_korean_font()},
+                             {"FCAE Hebrew", &ui_hebrew_font()}, {"FCAE Scripts", &ui_scripts_font()}}) {
+        if (!Rml::LoadFontFace(Rml::Span<const Rml::byte>(face.second->data(), face.second->size()),
+                               face.first, normal, Rml::Style::FontWeight::Normal, true)) {
+            g_last_error = "a shared language font could not be loaded";
+            Rml::Shutdown(); RendererShutdown(); return false;
+        }
+    }
+
+    g_host.context = Rml::CreateContext("fcae", Rml::Vector2i(width, height));
+    if (!g_host.context) {
+        g_last_error = "Rml::CreateContext() failed";
+        Rml::Shutdown();
+        RendererShutdown();
+        return false;
+    }
+
+    if (!g_host.pages.Initialise(g_host.context, g_host.directory)) {
+        g_last_error = "a page document is missing or malformed";
+        g_host.pages.Close();
+        Rml::RemoveContext("fcae");
+        g_host.context = nullptr;
+        Rml::Shutdown();
+        RendererShutdown();
+        return false;
+    }
+    return true;
+}
+
+void Shutdown()
+{
+    // The document has to go before the context: Pages owns it, and a context
+    // removed while one of its documents is still alive leaves RmlUi holding a
+    // dangling element. This is the crash the offline host never hit because it
+    // lets the process exit instead of shutting down.
+    g_host.pages.Close();
+    if (g_host.context)
+        Rml::RemoveContext("fcae");
+    g_host.context = nullptr;
+    Rml::Shutdown();
+    g_text_input.active = nullptr;
+    RendererShutdown();
+}
+
+// One frame: drain the documents, refresh the values the engine owns, then let
+// the platform frontend submit the geometry.
+void Frame(double delta_time)
+{
+    if (!g_host.context)
+        return;
+    // These main-thread tasks must run in either UI, not only ui_frame().
+    if (ui_runtime_ready()) {
+        ui_handoff_tick();
+        ui_process_background_selection();
+    }
+
+    // The log's selection ends when the button comes up, wherever it came up:
+    // a release outside the panel reaches no element here, so it cannot be
+    // left to an event. A pointer that is not down is the answer either way,
+    // and it is the same answer for a finger and for a mouse.
+    if (g_state.page == 2)
+        g_host.pages.LogSelectionHost().Tick(g_host.context->IsMouseInteracting());
+
+    // Content first, layout second.
+    //
+    // RmlUi formats a document inside Context::Update(), and an element whose
+    // text is written *after* that update is not measured until the next frame
+    // -- it keeps a 0 x 0 box and draws nothing at all. Every panel here is
+    // written from state once a frame (the Info dialog's rows, the log, the
+    // settings readouts), so writing them after the update meant the content
+    // was always one frame away from being laid out: the connection details
+    // dialog came up as an empty frame, every frame. Writing before the update
+    // is what gets the new rows measured before this frame is painted.
+    if (Rml::ElementDocument* document = g_host.pages.Get())
+    {
+        UpdateBrandColour(document);
+        UpdateHeaderUpdate(document);
+        g_host.pages.SyncErrorDialog();
+        if (ui_runtime_ready()) ui_sync_core_test_results();
+        g_host.pages.SyncCoreTests();
+        if (auto* overlay = document->GetElementById("transport-overlay")) {
+            static std::string previous;
+            std::string snapshot = fcae_core_test::busy() ? "busy" : "idle";
+            for (int i = 0; i < kCoreTransportBase; ++i) {
+                int64_t value = -2; ui_protocol_test_result(i, value); snapshot += ";" + std::to_string(value);
+            }
+            for (const auto& entry : g_app.core_configs) {
+                fcae_core_test::Result result;
+                snapshot += fcae_core_test::get({AppState::core_backend_id(entry.backend), entry.text}, result)
+                    ? (";" + std::to_string(result.ms)) : (";" + std::to_string(entry.last_test_ms));
+            }
+            if (!overlay->IsClassSet("hidden") && snapshot != previous)
+                if (auto* list = document->GetElementById("protocol-list")) {
+                    const float scroll = list->GetScrollTop(); BuildProtocolMenu(document); list->SetScrollTop(scroll);
+                }
+            previous = std::move(snapshot);
+        }
+        ui_firefox_tick();
+        g_host.pages.SyncFirefox();
+        g_host.pages.SyncAppRouting();
+        ui_ur_tick();
+        g_host.pages.SyncUr();
+        // Settings may also change in the other layer or via configuration.
+        // Keep Home and Logs surfaces and the image scrim in sync without
+        // rewriting every surface on every frame.
+        static int last_surface = -1, last_dim = -1;
+        static std::string last_mode, last_image;
+        if (last_surface != g_app.ui_background_opacity || last_dim != g_app.background_dim ||
+            last_mode != g_app.background_mode || last_image != g_app.background_image) {
+            UpdateScrim(document);
+            last_surface = g_app.ui_background_opacity;
+            last_dim = g_app.background_dim;
+            last_mode = g_app.background_mode;
+            last_image = g_app.background_image;
+        }
+        switch (g_state.page)
+        {
+        case 0:
+            for (const char* id : {"ech-domain-row", "ech-dns-row"})
+                if (auto* row = document->GetElementById(id)) row->SetClass("hidden", !g_app.ech_enabled);
+            for (const char* id : {"frag-min-size-row", "frag-max-size-row", "frag-min-delay-row", "frag-max-delay-row", "frag-sni-row"})
+                if (auto* row = document->GetElementById(id)) row->SetClass("hidden", !g_app.fragment_enabled);
+            // Match the conditions used by the ImGui TUN page. These values
+            // belong to tun2socks only; leak guard exists on Windows only.
+            for (const char* id : {"tun-tcp-send-row", "tun-tcp-receive-row", "tun-tcp-auto-row"})
+                if (auto* row=document->GetElementById(id)) row->SetClass("hidden",g_app.tun_engine!=0);
+            if (auto* row=document->GetElementById("tun-leak-guard-row")) {
+#if defined(_WIN32)
+                row->SetClass("hidden",false);
+#else
+                row->SetClass("hidden",true);
+#endif
+            }
+            if (auto* row=document->GetElementById("tun-dns-firewall-row")) {
+#if defined(ANDROID)
+                row->SetClass("hidden",true);
+#else
+                row->SetClass("hidden",false);
+#endif
+            }
+            // Match the diagnostics on the ImGui settings page. Invalid
+            // configuration remains editable but is never silently presented
+            // as if it were usable.
+            if (auto* message=document->GetElementById("mtu-validation")) {
+                const Rml::String text = g_app.parsed_tun_mtu() == 0xffffffffu ? "MTU must be between 1280 and 9000 bytes." : "";
+                if (message->GetInnerRML()!=text) message->SetInnerRML(text);
+            }
+            if (auto* message=document->GetElementById("buffer-validation")) {
+                const bool invalid = !fcae_parse_tcp_buffer_size(g_app.tun_tcp_sndbuf) || !fcae_parse_tcp_buffer_size(g_app.tun_tcp_rcvbuf);
+                const Rml::String text = invalid ? "TCP buffers must be between 4096 and 4194304 bytes." : "";
+                if (message->GetInnerRML()!=text) message->SetInnerRML(text);
+                if (auto* row=document->GetElementById("tun-buffer-validation-row")) row->SetClass("hidden",g_app.tun_engine!=0 || !invalid);
+            }
+            if (auto* message=document->GetElementById("proxy-validation")) {
+                char detail[2048] = {};
+                const bool invalid = g_app.upstream_proxy[0] && !fcae_normalize_upstream_proxy(g_app.upstream_proxy, detail, sizeof(detail));
+                const Rml::String text = invalid ? "Invalid upstream proxy. Use a supported proxy URL." : "";
+                if (message->GetInnerRML()!=text) message->SetInnerRML(text);
+            }
+            RefreshBindingsIfChanged();
+            g_host.pages.SyncPsiphonRegions();
+            UpdateBackgroundPicker(document);
+            break;
+        case 1:
+            UpdateHome(document);
+            // The dialog is drawn over the page, so it is written every frame
+            // whether it is open or not -- the first of those is what keeps it
+            // closed until the Info button is pressed.
+            UpdateConnectionInfo(document, g_host.pages.InfoOpen());
+            break;
+        case 2: UpdateLogs(document, &g_host.pages.LogSelectionHost()); break;
+        default: break;
+        }
+    }
+
+    g_host.context->Update();
+
+    // The log's follow state is read from the panel the update has just laid
+    // out: the offset and the content height are only meaningful once RmlUi has
+    // formatted the new rows, which happens inside Update().
+    if (g_state.page == 2)
+        if (Rml::ElementDocument* document = g_host.pages.Get())
+            SyncLogFollow(document);
+
+    g_host.context->Render();
+}
+
+bool ShowPage(int page)
+{
+    return g_host.pages.Show(page);
+}
+
+Rml::Context* Context()
+{
+    return g_host.context;
+}
+
+// Submits the frame the previous Update()/Render() built. The renderer is the
+// one RmlUi was handed in Initialise(), so this is only the Begin/End pair
+// around Rml::Context::Render().
+void Render(int width, int height)
+{
+    if (!g_host.context) return;
+    RendererBeginFrame(width, height);
+    g_host.context->Render();
+    RendererEndFrame();
+}
+
+} // namespace fcae_rmlui

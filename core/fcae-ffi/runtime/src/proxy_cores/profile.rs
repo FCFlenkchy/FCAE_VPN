@@ -3231,7 +3231,7 @@ mod tests {
              &sid=ab&pqv=PQKEY"
         ));
         match outbound.security {
-            Security::Reality { mldsa65_verify, .. } => {
+            Security::Reality { ref mldsa65_verify, .. } => {
                 assert_eq!(mldsa65_verify.as_deref(), Some("PQKEY"))
             }
             other => panic!("expected reality, got {other:?}"),
@@ -3308,7 +3308,7 @@ mod tests {
         }
         match outbound.security {
             Security::Tls {
-                sni,
+                ref sni,
                 allow_insecure,
                 ..
             } => {
@@ -3494,7 +3494,7 @@ mod tests {
         }
         match outbound.security {
             Security::Tls {
-                sni,
+                ref sni,
                 allow_insecure,
                 ..
             } => {
@@ -3585,7 +3585,7 @@ mod tests {
             other => panic!("expected naive, got {other:?}"),
         }
         match plain.security {
-            Security::Tls { sni, alpn, .. } => {
+            Security::Tls { ref sni, ref alpn, .. } => {
                 assert_eq!(sni.as_deref(), Some("www.example.com"));
                 assert!(alpn.is_empty());
             }

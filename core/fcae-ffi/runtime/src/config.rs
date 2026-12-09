@@ -2343,7 +2343,11 @@ mod tests {
         assert_eq!(unsafe { parse(&raw) }.unwrap().tun.engine, TunEngine::Zeptun);
         raw.tun_engine = 2;
         assert_eq!(unsafe { parse(&raw) }.unwrap().tun.engine, TunEngine::Hev);
-        for invalid in [3, u64::MAX] {
+        for (value, engine) in [(3, TunEngine::SingBox), (4, TunEngine::Xray), (5, TunEngine::Mihomo), (6, TunEngine::MetaSingTun)] {
+            raw.tun_engine = value;
+            assert_eq!(unsafe { parse(&raw) }.unwrap().tun.engine, engine);
+        }
+        for invalid in [7, u64::MAX] {
             raw.tun_engine = invalid;
             assert!(matches!(unsafe { parse(&raw) }, Err(CoreError::InvalidConfig(_))));
         }
@@ -2950,7 +2954,7 @@ mod tests {
             &[hop(FcaeProtocol::Tor, false), hop(FcaeProtocol::Masque, false)],
         )
         .expect_err("tor is never a middle hop");
-        assert!(error.to_string().contains("between two elements"), "{error}");
+        assert!(error.to_string().contains("stacks 2 Aether tunnels"), "{error}");
         let error = build(
             FcaeProtocol::Tor,
             &[hop(FcaeProtocol::Masque, false), hop(FcaeProtocol::Tor, false)],
@@ -2958,12 +2962,14 @@ mod tests {
         .expect_err("tor cannot be used twice");
         assert!(error.to_string().contains("uses Tor twice"), "{error}");
 
+        let core_profile = std::ffi::CString::new("socks5://127.0.0.1:1080").unwrap();
         // A route that starts on another backend still gets its Aether layers
         // folded: the WARP hop carries Tor, and the host above it never sees it.
         let mut raw = raw_test_config();
         raw.struct_size = std::mem::size_of::<FcaeConfig>() as u32;
         raw.abi_version = FCAE_ABI_VERSION;
         raw.backend = FcaeBackend::Xray;
+        raw.core.profile = core_profile.as_ptr();
         raw.socks_port = 1819;
         raw.http_port = 1820;
         let hops = [
@@ -3000,6 +3006,7 @@ mod tests {
         raw.struct_size = std::mem::size_of::<FcaeConfig>() as u32;
         raw.abi_version = FCAE_ABI_VERSION;
         raw.backend = FcaeBackend::Xray;
+        raw.core.profile = core_profile.as_ptr();
         raw.socks_port = 1819;
         raw.http_port = 1820;
         let hops = [

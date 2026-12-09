@@ -1,9 +1,14 @@
+#include "fcae_logo.h"
 #include "ui_render.h"
 #include "ui_text_input.h"
 #include "android_ui.h"
 #include "imgui_impl_opengl3.h"
 #include "android_imgui_input.h"
 #include "android_settings_ui.h"
+#include "fcae_ui_layer.h"
+#if FCAE_RMLUI_COMPILED
+#include <RmlUi/Core.h>
+#endif
 #include <unordered_map>
 #include "ui_style.h"
 #include "ui_font.h"
@@ -35,6 +40,35 @@ bool initialized = false;
 bool runtime_started = false;
 bool renderer_initialized = false;
 bool paused = false;
+#if FCAE_RMLUI_COMPILED
+bool rml_touch_active = false;
+bool rml_editor_tapped = false;
+Rml::Vector2f rml_touch_position;
+int rml_modifiers(int modifiers) {
+    return ((modifiers & 0x1000) ? Rml::Input::KM_CTRL : 0)
+        | ((modifiers & 1) ? Rml::Input::KM_SHIFT : 0)
+        | ((modifiers & 2) ? Rml::Input::KM_ALT : 0)
+        | ((modifiers & 0x10000) ? Rml::Input::KM_META : 0);
+}
+Rml::Input::KeyIdentifier rml_key(int code) {
+    using namespace Rml::Input;
+    if (code >= 29 && code <= 54) return static_cast<KeyIdentifier>(KI_A + code - 29);
+    if (code >= 7 && code <= 16) return static_cast<KeyIdentifier>(KI_0 + code - 7);
+    switch (code) {
+        case 19: return KI_UP; case 20: return KI_DOWN; case 21: return KI_LEFT; case 22: return KI_RIGHT;
+        case 61: return KI_TAB; case 62: return KI_SPACE; case 66: return KI_RETURN; case 67: return KI_BACK;
+        case 92: return KI_PRIOR; case 93: return KI_NEXT; case 111: return KI_ESCAPE; case 112: return KI_DELETE;
+        case 122: return KI_HOME; case 123: return KI_END; default: return KI_UNKNOWN;
+    }
+}
+void rml_cancel_touch() {
+    if (rml_touch_active && fcae_rmlui::Context()) {
+        Rml::TouchList touches{{0, rml_touch_position}};
+        fcae_rmlui::Context()->ProcessTouchCancel(touches);
+    }
+    rml_touch_active = false;
+}
+#endif
 float density = 1.0f;
 int surface_width = 1;
 int surface_height = 1;
@@ -46,7 +80,7 @@ struct Texture {
     int height = 0;
     uint64_t generation = 0;
 };
-    Texture textures[4];
+    Texture textures[kUiTextureSlotCount];
 struct AppIcon {
     std::vector<uint8_t> rgba;
     GLuint texture = 0;
@@ -338,8 +372,24 @@ void android_ui_telemetry(FcaeTelemetry& telemetry) {
 }
 bool android_ui_paused() { return paused; }
 
+ImTextureID ui_logo_texture() {
+    static GLuint texture = 0;
+    if (!texture) {
+        glGenTextures(1, &texture);
+        glBindTexture(GL_TEXTURE_2D, texture);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, fcae_logo::kSize, fcae_logo::kSize, 0,
+                     GL_RGBA, GL_UNSIGNED_BYTE, fcae_logo::kRgba);
+    }
+    return static_cast<ImTextureID>(texture);
+}
+
 ImTextureID sponsor_texture_update(const uint8_t* rgba, int width, int height, uint64_t generation, int slot) {
-    if (!rgba || width <= 0 || height <= 0 || slot < 0 || slot >= 4) return ImTextureID{};
+    if (!rgba || width <= 0 || height <= 0 || slot < 0 || slot >= kUiTextureSlotCount) return ImTextureID{};
     Texture& texture = textures[slot];
     if (!texture.id) glGenTextures(1, &texture.id);
     GLint previous = 0;
@@ -427,6 +477,10 @@ Java_com_fc_fcaevpn_ImGuiBridge_nativeSurface(JNIEnv* env, jclass type, jstring 
     ui_set_window_focused(true);
 }
 static void release_view_gpu() {
+#if FCAE_RMLUI_COMPILED
+    rml_cancel_touch();
+    fcae_ui_layer::ShutdownRmlUi();
+#endif
     for (auto& entry : app_icons) {
         if (entry.second.texture) glDeleteTextures(1, &entry.second.texture);
         entry.second.texture = 0;
@@ -503,6 +557,44 @@ Java_com_fc_fcaevpn_ImGuiBridge_nativeFrame(JNIEnv*, jclass) {
     // using it as a second gate can replay stale draw data after an input/wake.
     // Keep its asynchronous polling, but always process an offered ImGui frame.
     ui_should_render(interacting);
+#if FCAE_RMLUI_COMPILED
+    if (ui_runtime_ready()) {
+        const bool want_rml = fcae_ui_layer::FromSettings() == fcae_ui_layer::kRmlUi;
+        if (want_rml != fcae_ui_layer::UsingRmlUi()) {
+            if (want_rml) {
+                fcae_rmlui::SetClipboardWriter([](const char* text) {
+                    clipboard = text ? text : ""; android_ui_command("clipboard", clipboard);
+                });
+                fcae_rmlui::SetClipboardReader([]() -> const char* { return clipboard.c_str(); });
+                input->reset();
+                io.ClearEventsQueue();
+                const std::string documents = files_dir + "/fcae_ui";
+                if (!fcae_ui_layer::InitialiseRmlUi(documents.c_str(), (int)io.DisplaySize.x, (int)io.DisplaySize.y)) {
+                    g_app.add_log(FCAE_LOG_ERROR, fcae_ui_layer::LastError());
+                    g_app.ui_layer = 0;
+                    ui_save_config();
+                }
+            } else {
+                rml_cancel_touch();
+                fcae_ui_layer::ShutdownRmlUi();
+            }
+        }
+    }
+    if (fcae_ui_layer::UsingRmlUi()) {
+        io.ClearEventsQueue();
+        auto* context = fcae_rmlui::Context();
+        context->SetDimensions({(int)io.DisplaySize.x, (int)io.DisplaySize.y});
+        fcae_rmlui::RendererSetPixelScale(density);
+        glViewport(0, 0, surface_width, surface_height);
+        glClearColor(0.05f, 0.05f, 0.08f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        fcae_ui_layer::RenderRmlUiFrame(io.DeltaTime, (int)io.DisplaySize.x, (int)io.DisplaySize.y);
+        const bool keyboard = fcae_rmlui::WantsTextInput();
+        const bool tapped = rml_editor_tapped && keyboard;
+        rml_editor_tapped = false;
+        return (keyboard ? 0x10000 : 0) | (tapped ? 0x40000 : 0);
+    }
+#endif
     ImGui_ImplOpenGL3_NewFrame();
     ImGui::NewFrame();
     ui_frame();
@@ -522,18 +614,63 @@ Java_com_fc_fcaevpn_ImGuiBridge_nativeFrame(JNIEnv*, jclass) {
 extern "C" JNIEXPORT void JNICALL
 Java_com_fc_fcaevpn_ImGuiBridge_nativePointer(JNIEnv*, jclass, jfloat x, jfloat y, jint action, jlong time_ms, jboolean touch) {
     if (!initialized) return;
+#if FCAE_RMLUI_COMPILED
+    if (fcae_ui_layer::UsingRmlUi()) {
+        auto* context = fcae_rmlui::Context();
+        const Rml::Vector2f position(x / density, y / density);
+        if (touch) {
+            Rml::TouchList points{{0, action == 3 ? rml_touch_position : position}};
+            if (action == 0) { rml_cancel_touch(); rml_touch_active = true; rml_touch_position = position; context->ProcessTouchStart(points, 0); }
+            else if (action == 2 && rml_touch_active) { rml_touch_position = position; context->ProcessTouchMove(points, 0); }
+            else if (action == 1 && rml_touch_active) {
+                context->ProcessTouchEnd(points, 0); rml_touch_active = false;
+                rml_editor_tapped = fcae_rmlui::WantsTextInput();
+                if (rml_editor_tapped) android_ui_command("clipboardRead");
+            }
+            else if (action == 3) rml_cancel_touch();
+        } else {
+            context->ProcessMouseMove((int)position.x, (int)position.y, 0);
+            if (action == 0) context->ProcessMouseButtonDown(0, 0);
+            else if (action == 1 || action == 3) {
+                context->ProcessMouseButtonUp(0, 0);
+                rml_editor_tapped = action == 1 && fcae_rmlui::WantsTextInput();
+                if (rml_editor_tapped) android_ui_command("clipboardRead");
+            }
+        }
+        interaction_until = ui_now_seconds() + 0.25;
+        return;
+    }
+#endif
     input->pointer(x / density, y / density, action, time_ms / 1000.0, touch);
     interaction_until = ui_now_seconds() + 0.25;
 }
 extern "C" JNIEXPORT void JNICALL
 Java_com_fc_fcaevpn_ImGuiBridge_nativeWheel(JNIEnv*, jclass, jfloat x, jfloat y) {
     if (!initialized) return;
+#if FCAE_RMLUI_COMPILED
+    if (fcae_ui_layer::UsingRmlUi()) {
+        fcae_rmlui::Context()->ProcessMouseWheel(Rml::Vector2f(-x, -y), 0);
+        interaction_until = ui_now_seconds() + 0.25;
+        return;
+    }
+#endif
     ImGui::GetIO().AddMouseWheelEvent(x, y);
     interaction_until = ui_now_seconds() + 0.25;
 }
 extern "C" JNIEXPORT void JNICALL
 Java_com_fc_fcaevpn_ImGuiBridge_nativeKey(JNIEnv*, jclass, jint code, jboolean down, jint modifiers) {
     if (!initialized) return;
+#if FCAE_RMLUI_COMPILED
+    if (fcae_ui_layer::UsingRmlUi()) {
+        const auto key = rml_key(code);
+        if (key != Rml::Input::KI_UNKNOWN) {
+            if (down) fcae_rmlui::Context()->ProcessKeyDown(key, rml_modifiers(modifiers));
+            else fcae_rmlui::Context()->ProcessKeyUp(key, rml_modifiers(modifiers));
+        }
+        interaction_until = ui_now_seconds() + 0.25;
+        return;
+    }
+#endif
     ImGuiIO& io = ImGui::GetIO();
     io.AddKeyEvent(ImGuiMod_Ctrl, (modifiers & 0x1000) != 0);
     io.AddKeyEvent(ImGuiMod_Shift, (modifiers & 1) != 0);
@@ -547,6 +684,13 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_fc_fcaevpn_ImGuiBridge_nativeText(JNIEnv* env, jclass, jstring value) {
     if (!initialized) return;
     const std::string text = native_string(env, value);
+#if FCAE_RMLUI_COMPILED
+    if (fcae_ui_layer::UsingRmlUi()) {
+        fcae_rmlui::Context()->ProcessTextInput(text);
+        interaction_until = ui_now_seconds() + 0.25;
+        return;
+    }
+#endif
     ImGui::GetIO().AddInputCharactersUTF8(text.c_str());
     interaction_until = ui_now_seconds() + 0.25;
 }
@@ -566,6 +710,12 @@ Java_com_fc_fcaevpn_ImGuiBridge_nativeVisibility(JNIEnv*, jclass, jboolean visib
     settle_frames = visible ? 2 : 0;
     if (!visible) {
         input->reset();
+#if FCAE_RMLUI_COMPILED
+        // A pause can arrive between ACTION_DOWN and ACTION_UP. Do not leave
+        // RmlUi with a pressed control or an active scroll when we resume.
+        rml_cancel_touch();
+        rml_editor_tapped = false;
+#endif
         interaction_until = 0.0;
         android_ui_flush_settings();
     }
@@ -587,6 +737,13 @@ Java_com_fc_fcaevpn_ImGuiBridge_nativeError(JNIEnv* env, jclass, jstring value) 
 
 void android_ui_render_controls() { if (settings) settings->controls(); }
 void android_ui_render_routing() { if (settings) settings->routing(); }
+void android_app_routing_open() { if(settings)settings->renderer_open(); }
+UiAppRoutingSnapshot android_app_routing_snapshot() { return settings?settings->renderer_snapshot():UiAppRoutingSnapshot{}; }
+bool android_app_routing_mode(int mode) {return settings && settings->renderer_mode(mode);}
+bool android_app_routing_toggle(const std::string& id) {return settings && settings->renderer_toggle(id);}
+bool android_app_routing_add(const std::string& id) {return settings && settings->renderer_add(id);}
+bool android_app_routing_control(bool tile,bool enabled) {return settings && settings->renderer_control(tile,enabled); }
+
 void android_ui_render_app_picker() { if (settings) settings->picker(); }
 
 extern "C" JNIEXPORT void JNICALL

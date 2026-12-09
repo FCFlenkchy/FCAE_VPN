@@ -17,6 +17,11 @@ on:
         required: false
         default: false
         type: boolean
+      generate_changelog:
+        description: 'Generate GitHub release notes (also include extra notes)'
+        required: false
+        default: true
+        type: boolean
       extra_notes:
         description: 'notes'
         required: false
@@ -95,6 +100,7 @@ jobs:
               -DCMAKE_CXX_COMPILER=x86_64-w64-mingw32-g++
               -DCMAKE_C_COMPILER=x86_64-w64-mingw32-gcc
               -DAETHER_TARGET=WIN_X64
+              -DFCAE_RMLUI=ON
 
           - target: aarch64-linux-android
             name: android-arm64-v8a
@@ -127,6 +133,7 @@ jobs:
             cmake_args: >-
               -DCMAKE_BUILD_TYPE=Release
               -DAETHER_TARGET=MACOS_ARM64
+              -DFCAE_RMLUI=ON
 
           - target: x86_64-apple-darwin
             name: macos-x64
@@ -136,6 +143,7 @@ jobs:
               -DCMAKE_OSX_ARCHITECTURES=x86_64
               -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0
               -DAETHER_TARGET=MACOS_X64
+              -DFCAE_RMLUI=ON
 
           - target: aarch64-apple-ios
             name: ios-arm64
@@ -406,5 +414,6 @@ jobs:
         uses: actions/github-script@v8
         env:
           FCAE_RELEASE_NOTES: ${{ inputs.extra_notes }}
+          FCAE_GENERATE_CHANGELOG: ${{ inputs.generate_changelog }}
         with:
           script: "await require('./.ci-workflow/scripts/ci/release/release-pre-release.js')({ github, context, core });"

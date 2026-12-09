@@ -1,0 +1,103 @@
+<rml>
+<head>
+	<link type="text/css" href="fcae_theme.rcss"/>
+</head>
+<body>
+<div id="art"></div>
+<div id="scrim"></div>
+
+<div id="main">
+
+	<!-- header: mark, name, version, release state -->
+	<div id="title-bar">
+		<div id="brand">
+			<div id="brand-mark"></div>
+			<span id="app-name">FCAE VPN</span>
+			<span id="app-version">1.6.0 · release</span>
+		</div>
+		<div class="spacer"></div>
+		<div class="pill update-pill idle" id="update-pill" title="Check for updates" tab-index="auto">
+			<span class="dot"></span>
+			<span class="label" id="update-label">CHECK</span>
+		</div>
+		<div class="icon-button icon-help" title="About FCAE VPN"></div>
+	</div>
+
+	<!-- log controls: follow behaviour and the two actions on the buffer -->
+	<div id="log-toolbar">
+		<div class="toggle on" id="auto-scroll"><span class="toggle-track"><span class="knob"></span></span></div>
+		<span class="label">Auto scroll</span>
+		<div class="spacer"></div>
+	</div>
+
+	<!-- log body: monospaced, time on the left, level as a coloured tag -->
+	<div id="log-panel">
+		<div class="log-line">
+			<span class="time">16:04:11</span>
+			<span class="tag info">i</span>
+			<span class="text">config loaded (124 keys): /tmp/live_fresh/FCAE_VPN.cfg</span>
+		</div>
+		<div class="log-line">
+			<span class="time">16:04:11</span>
+			<span class="tag info">i</span>
+			<span class="text">data folder: /tmp/live_fresh</span>
+		</div>
+		<div class="log-line">
+			<span class="time">16:04:11</span>
+			<span class="tag info">i</span>
+			<span class="text">settings file: /tmp/live_fresh/FCAE_VPN.cfg</span>
+		</div>
+		<div class="log-line">
+			<span class="time">16:04:12</span>
+			<span class="tag info">i</span>
+			<span class="text">identity file: /tmp/live_fresh/author.toml</span>
+		</div>
+		<div class="log-line">
+			<span class="time">16:04:12</span>
+			<span class="tag warn">!</span>
+			<span class="text">headless preview: no engine is running, telemetry is synthetic</span>
+		</div>
+	</div>
+
+	<!-- What the panel is showing, and the jump back to the tail.
+	     This used to be a three-way range picker (Latest / All / Errors) whose
+	     segments were drawn but never wired to anything -- pressing one did
+	     nothing at all, which is worse than not offering it. It is now the
+	     thing this page actually has: a count, whether the view is following,
+	     and a real button that returns to the newest line once you scroll
+	     away. The count and the button are filled in by UpdateLogFooter(). -->
+	<!-- Clear, Copy and Jump are one row of buttons, in the same style and the
+	     same place: they are the three things you can do to the buffer, and two
+	     of them used to sit in the toolbar above the lines while the third sat
+	     below them, in a different shape. -->
+	<div id="log-footer">
+		<div id="log-status"><span class="caption" id="log-count">0 lines</span><span class="caption" id="log-follow">following</span></div>
+		<div class="spacer"></div>
+		<div id="log-actions">
+			<button class="tool-button" id="log-clear">Clear</button>
+			<button class="tool-button" id="log-copy" title="Copy all log lines">Copy</button>
+			<button class="tool-button last" id="log-jump" title="Jump to latest log line">Latest</button>
+		</div>
+	</div>
+
+	<!-- fixed bottom navigation -->
+	<div id="nav-frame"></div>
+	<div id="nav">
+		<div class="nav-button" id="nav-settings" title="Settings"><span class="nav-icon nav-icon-settings"></span><span class="nav-label">Settings</span></div>
+		<div class="nav-button" id="nav-home" title="Home"><span class="nav-icon nav-icon-home"></span><span class="nav-label">Home</span></div>
+		<div class="nav-button selected last" id="nav-logs" title="Logs"><span class="nav-icon nav-icon-logs"></span><span class="nav-label">Logs</span></div>
+	</div>
+
+</div>
+
+<div id="connection-error-overlay" class="hidden">
+    <div id="connection-error-dialog" role="dialog" aria-modal="true" aria-labelledby="connection-error-title">
+        <div id="connection-error-title">Connection error</div>
+        <div id="connection-error-intro">The connection encountered a problem.</div>
+        <div id="connection-error-detail"></div>
+        <div id="connection-error-hint">See Logs for more information.</div>
+        <button id="connection-error-close" tab-index="auto">Close</button>
+    </div>
+</div>
+</body>
+</rml>

@@ -13,7 +13,8 @@ pub mod singbox;
 pub mod xray;
 
 pub use driver::{
-    forward_log, halt, halt_all, live_instances, live_listeners, retire_all, start, CoreFfi,
+    forward_log, halt, halt_all, live_instances, live_listeners, measure_socks_request_rtt,
+    retire_all, start, test_saved_profile, CoreFfi,
     CoreListener, Dialect, LiveInstance, Running, CORE_LOG_TARGET,
 };
 pub use planning::{is_network, plan_listeners, resolve_peer, valid_domain, Level, Plan, Rules};

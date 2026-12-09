@@ -25,6 +25,7 @@
 [submodule "core/mihomo"]
 	path = core/mihomo
 	url = https://github.com/MetaCubeX/mihomo.git
+	branch = Meta
 [submodule "core/sing-tun"]
 	path = core/sing-tun
 	url = https://github.com/MetaCubeX/sing-tun.git
@@ -46,3 +47,6 @@
 [submodule "core/urnetwork/gvisor"]
 	path = core/urnetwork/gvisor
 	url = https://github.com/urnetwork/gvisor.git
+[submodule "src_cpp/rmlui"]
+	path = src_cpp/rmlui
+	url = https://github.com/mikke89/RmlUi.git

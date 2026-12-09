@@ -11,6 +11,7 @@ import android.util.Log;
 
 public class ProxyNotification extends Service {
     private static final String TAG = "FCAE_PROXY";
+    private SessionWakeLock sessionWakeLock;
     private static final String CHANNEL_ID = "fcaevpn_proxy_hi";
     public static final int NOTIFICATION_ID = 2;
     private static final long PROCESS_KILL_DELAY_MS = 250L;
@@ -310,6 +311,7 @@ public class ProxyNotification extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        sessionWakeLock = new SessionWakeLock(this, "proxy");
         clearLegacyPsiphonNotification(this);
         Log.i(TAG, "ProxyNotification created");
         instance = this;
@@ -424,6 +426,7 @@ public class ProxyNotification extends Service {
             beginSessionIfNew();
             ownerGeneration = FCAEVpnService.sGeneration.incrementAndGet();
             sessionRequested = true;
+            sessionWakeLock.acquire();
             externalPsiphon = true;
             psiTelemetry = true;
             psiLive = false;
@@ -490,6 +493,7 @@ public class ProxyNotification extends Service {
         beginSessionIfNew();
         ownerGeneration = FCAEVpnService.sGeneration.incrementAndGet();
         sessionRequested = true;
+        sessionWakeLock.acquire();
         stopping = false;
         nativeFreed = false;
         engineStartPending = true;
@@ -523,14 +527,14 @@ public class ProxyNotification extends Service {
             engineStartPending = false;
             boolean promoted = showNotification(VpnNotification.zeroTrafficText(), BUTTONS_RUNNING);
             if (replayToken != 0) FCAEVpnService.finishProxyReplay(replayToken, promoted);
-            if (!promoted) { sessionRequested = false; stopSelf(startId); return START_NOT_STICKY; }
+            if (!promoted) { sessionRequested = false; sessionWakeLock.release(); stopSelf(startId); return START_NOT_STICKY; }
             handler.post(statsRunnable);
             return START_STICKY;
         }
 
         boolean promoted = showNotification(VpnNotification.zeroTrafficText(), BUTTONS_CONNECTING);
         if (replayToken != 0) FCAEVpnService.finishProxyReplay(replayToken, promoted);
-        if (!promoted) { sessionRequested = false; stopSelf(startId); return START_NOT_STICKY; }
+        if (!promoted) { sessionRequested = false; sessionWakeLock.release(); stopSelf(startId); return START_NOT_STICKY; }
         handler.postDelayed(statsRunnable, 2000L);
         // The session's phase is watched from here, not from that first tick.
         publishedPhase = SessionState.Phase.CONNECTING;
@@ -741,6 +745,7 @@ public class ProxyNotification extends Service {
         lastPsiphonStats = null;
         stopping = true;
         sessionRequested = false;
+        if (sessionWakeLock != null) sessionWakeLock.release();
         engineStartPending = false;
         pendingPsiphonSession = null;
         psiTelemetry = false;
@@ -919,6 +924,7 @@ public class ProxyNotification extends Service {
 
     @Override
     public void onDestroy() {
+        if (sessionWakeLock != null) sessionWakeLock.release();
         handler.removeCallbacks(statsRunnable);
         unregisterReceiver(psiphonReceiver);
         if (instance == this) instance = null;

@@ -1,0 +1,761 @@
+// FCAE additive widgets: controls Dear ImGui does not have, built on top of a
+// stock Dear ImGui.
+//
+// These namespaced controls add switches, segmented controls, pills and tiles
+// without replacing or modifying Dear ImGui's own widgets. They use ImGui's
+// internal interaction primitives as well as its public draw-list API, so the
+// pinned Dear ImGui version remains an important compatibility boundary.
+//
+// The point of writing them this way rather than painting in application code is
+// that application code has no id, no hit rectangle and no keyboard path. These
+// do, which is what makes them controls rather than decorations.
+//
+// Usage, from any application that already has a Dear ImGui context:
+//
+//     fcae::Switch("autoupdate", &g_app.auto_update);
+//     fcae::Segmented("ipver", labels, 3, &g_app.ip_version);
+//     fcae::Pill("up to date", fcae::PillState::Good);
+
+#ifndef FCAE_WIDGETS_EXTRA_H
+#define FCAE_WIDGETS_EXTRA_H
+
+#include "imgui.h"
+#include "imgui_internal.h"
+#include "fcae_paint.h"
+#include "ui_text_input.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+
+namespace fcae {
+
+namespace detail {
+
+// ImGui's ImVec2 arithmetic operators only exist when IMGUI_DEFINE_MATH_OPERATORS
+// is set before imgui.h is first included, which this header cannot control.
+// These two helpers do the same job and are safe wherever it is included.
+inline ImVec2 Offset(const ImVec2& p, float x, float y) { return ImVec2(p.x + x, p.y + y); }
+inline ImVec2 Add(const ImVec2& a, const ImVec2& b) { return ImVec2(a.x + b.x, a.y + b.y); }
+inline float MaxF(float a, float b) { return a > b ? a : b; }
+
+// Colours are the same tokens as fcae_paint.h, so an additive control sits on a
+// page next to a restyled one without a seam. Kept here as plain constants so
+// this header does not depend on the paint layer.
+inline ImU32 Rgb(int r, int g, int b, int a = 255) { return IM_COL32(r, g, b, a); }
+inline ImU32 Track() { return Rgb(38, 47, 66); }
+inline ImU32 TrackHover() { return Rgb(52, 63, 86); }
+inline ImU32 Accent() { return Rgb(46, 125, 209); }
+inline ImU32 AccentHover() { return Rgb(60, 140, 225); }
+inline ImU32 AccentLow() { return Rgb(34, 100, 176); }
+inline ImU32 AccentEdge() { return Rgb(90, 175, 250); }
+inline ImU32 AccentRim() { return Rgb(96, 158, 232); }
+inline ImU32 Outline() { return Rgb(255, 255, 255, 34); }
+inline ImU32 InkOnAccent() { return Rgb(255, 255, 255); }
+inline ImU32 InkMuted() { return Rgb(150, 163, 186); }
+inline ImU32 KnobOff() { return Rgb(206, 215, 230); }
+inline ImU32 InkFaint() { return Rgb(116, 128, 150); }
+inline ImU32 Good() { return Rgb(53, 208, 127); }
+inline ImU32 Warn() { return Rgb(240, 164, 74); }
+inline ImU32 Bad() { return Rgb(242, 86, 75); }
+
+} // namespace detail
+
+// Apply the existing FCAE ButtonBody painter to stock ImGui's button behavior,
+// layout, label, IDs, clipping, keyboard focus and accessibility. The stock
+// widget implementation stays untouched and is still usable independently.
+inline bool PaintedButton(const char* label, const ImVec2& size = ImVec2(0,0), bool small = false) {
+    ImGuiWindow* window = ImGui::GetCurrentWindow();
+    if (window->SkipItems) return false;
+    ImGuiContext& g=*GImGui;
+    bool tinted=false;
+    for (const auto& color : g.ColorStack) if (color.Col==ImGuiCol_Button) { tinted=true; break; }
+    fcae_paint::Tint tint;
+    if (tinted) {
+        tint.present=true;
+        tint.base=ImGui::ColorConvertFloat4ToU32(g.Style.Colors[ImGuiCol_Button]);
+        tint.hover=ImGui::ColorConvertFloat4ToU32(g.Style.Colors[ImGuiCol_ButtonHovered]);
+        tint.active=ImGui::ColorConvertFloat4ToU32(g.Style.Colors[ImGuiCol_ButtonActive]);
+    }
+    ImDrawList* draw=window->DrawList;
+    const char* label_end=ImGui::FindRenderedTextEnd(label);
+    const bool shaped_label=!g.LogEnabled && UiBidi::has_shaping_script(label,label_end);
+    const ImU32 label_color=ImGui::GetColorU32(ImGuiCol_Text);
+    ImDrawListSplitter splitter; splitter.Split(draw,2); splitter.SetCurrentChannel(draw,1);
+    ImGui::PushStyleColor(ImGuiCol_Button,ImVec4(0,0,0,0));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered,ImVec4(0,0,0,0));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive,ImVec4(0,0,0,0));
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize,0.0f);
+    if(shaped_label)ImGui::PushStyleColor(ImGuiCol_Text,ImVec4(0,0,0,0));
+    const bool pressed=small ? ImGui::SmallButton(label) : ImGui::Button(label,size);
+    if(shaped_label)ImGui::PopStyleColor();
+    ImGui::PopStyleVar(); ImGui::PopStyleColor(3);
+    const bool visible=ImGui::IsItemVisible();
+    const ImVec2 lo=ImGui::GetItemRectMin(), hi=ImGui::GetItemRectMax();
+    if(visible && shaped_label) {
+        std::vector<UiBidi::Char> chars;std::vector<int> order;
+        const int base=UiBidi::paragraph(label,label_end,chars,UiText::Detail::has_form);
+        UiBidi::visual_order(chars,0,(int)chars.size(),base,order);
+        float width=0;for(int i:order)width+=UiText::Detail::advance(chars[(size_t)i]);
+        const ImVec2 pad(g.Style.FramePadding.x,small?0.0f:g.Style.FramePadding.y);
+        const float available_x=ImMax(0.0f,hi.x-lo.x-2*pad.x),available_y=ImMax(0.0f,hi.y-lo.y-2*pad.y);
+        const ImVec2 start(lo.x+pad.x+ImMax(0.0f,available_x-width)*g.Style.ButtonTextAlign.x,
+                           lo.y+pad.y+ImMax(0.0f,available_y-g.FontSize)*g.Style.ButtonTextAlign.y);
+        draw->PushClipRect(lo,hi,true);float pen=0;
+        for(int i:order) {
+            const auto& c=chars[(size_t)i];if(!c.code)continue;
+            std::string glyph;UiBidi::append_utf8(glyph,(c.level&1)?UiBidi::mirrored(c.code):c.code);
+            draw->AddText(ImVec2(start.x+pen+(c.positioned?c.x_offset*g.FontSize:0),
+                                 start.y-(c.positioned?c.y_offset*g.FontSize:0)),label_color,glyph.c_str(),glyph.c_str()+glyph.size());
+            pen+=UiText::Detail::advance(c);
+        }
+        draw->PopClipRect();
+    }
+    fcae_paint::Interaction interaction;
+    interaction.hovered=ImGui::IsItemHovered(); interaction.held=ImGui::IsItemActive();
+    interaction.focused=ImGui::IsItemFocused();
+    interaction.disabled=(g.LastItemData.ItemFlags & ImGuiItemFlags_Disabled)!=0;
+    splitter.SetCurrentChannel(draw,0);
+    if (visible) fcae_paint::ButtonBody(draw,{lo,hi},interaction,fcae_paint::Button_Default,g.Style.FrameRounding,tint);
+    splitter.Merge(draw);
+    return pressed;
+}
+inline bool Button(const char* label, const ImVec2& size=ImVec2(0,0)) { return PaintedButton(label,size); }
+inline bool SmallButton(const char* label) { return PaintedButton(label,ImVec2(0,0),true); }
+
+/// Switch: an on/off control whose state is the position of a knob.
+///
+/// Dear ImGui has no switch; its Checkbox() is a ticked box. The two are not
+/// interchangeable: a tick has to be read, a knob position can be seen from
+/// across the page. Returns true on the frame the value changes.
+inline bool Switch(const char* label, bool* v, float scale = 1.0f)
+{
+    ImGuiWindow* window = ImGui::GetCurrentWindow();
+    if (window->SkipItems)
+        return false;
+
+    ImGuiContext& g = *GImGui;
+    const ImGuiStyle& style = g.Style;
+    const ImGuiID id = window->GetID(label);
+    const char* label_end = ImGui::FindRenderedTextEnd(label);
+    const ImVec2 natural_label_size = ImGui::CalcTextSize(label, label_end, false);
+
+    // A capsule: slightly shorter than a frame so it lines up with the inputs
+    // beside it, and long enough (1.9:1) that the knob has somewhere to travel.
+    const float height = ImGui::GetFrameHeight() * 0.90f * scale;
+    const float width = height * 1.90f;
+    const float label_width = detail::MaxF(1.0f, ImGui::GetContentRegionAvail().x - width - style.ItemInnerSpacing.x);
+    const bool wrap_label = natural_label_size.x > label_width;
+    const ImVec2 label_size = wrap_label ? ImGui::CalcTextSize(label, label_end, false, label_width) : natural_label_size;
+    const ImVec2 pos = window->DC.CursorPos;
+    const ImRect total_bb(pos, detail::Offset(pos, width + (label_size.x > 0.0f ? style.ItemInnerSpacing.x + label_size.x : 0.0f),
+                                              detail::MaxF(height, label_size.y + style.FramePadding.y * 2.0f)));
+    ImGui::ItemSize(total_bb, style.FramePadding.y);
+    if (!ImGui::ItemAdd(total_bb, id))
+    {
+        IMGUI_TEST_ENGINE_ITEM_INFO(id, label, g.LastItemData.StatusFlags | ImGuiItemStatusFlags_Checkable |
+                                                   (*v ? ImGuiItemStatusFlags_Checked : 0));
+        return false;
+    }
+
+    // Interaction is ImGui's own: same hover, same held, same keyboard
+    // activation through the active id, same nav highlight.
+    bool hovered = false, held = false;
+    bool pressed = ImGui::ButtonBehavior(total_bb, id, &hovered, &held);
+    if (pressed)
+        *v = !*v;
+
+    const ImRect track_bb(pos, detail::Offset(pos, width, height));
+    ImGui::RenderNavCursor(total_bb, id);
+
+    // Track. The radius is half the height, so the ends are true semicircles;
+    // the border is a hairline in the track's own hue rather than the bright
+    // accent, which was reading as a hard rim instead of a rounded edge.
+    const float radius = height * 0.5f;
+    ImU32 fill = *v ? (held ? detail::AccentLow() : (hovered ? detail::AccentHover() : detail::Accent()))
+                    : (held ? detail::TrackHover() : (hovered ? detail::TrackHover() : detail::Track()));
+    window->DrawList->AddRectFilled(track_bb.Min, track_bb.Max, fill, radius);
+    window->DrawList->AddRect(track_bb.Min, track_bb.Max, *v ? detail::AccentRim() : detail::Rgb(255, 255, 255, 26),
+                              radius, 0, 1.0f);
+
+    // Knob. White when on, muted when off: the position is the primitive signal
+    // and the colour only reinforces it, so the control survives a colour-blind
+    // reader or a monochrome screenshot. A larger inset circle is more legible
+    // at phone scale while staying entirely within the rounded track.
+    const float inset = height * 0.15f;
+    const float knob_radius = radius - inset;
+    const float knob_x = *v ? (track_bb.Max.x - inset - knob_radius) : (track_bb.Min.x + inset + knob_radius);
+    const ImVec2 knob(knob_x, track_bb.GetCenter().y);
+    window->DrawList->AddCircleFilled(knob, knob_radius, *v ? detail::InkOnAccent() : detail::KnobOff(), 48);
+
+    if (g.LogEnabled)
+        ImGui::LogRenderedText(&total_bb.Min, *v ? "[on]" : "[off]");
+    if (label_size.x > 0.0f) {
+        const ImVec2 text_pos(track_bb.Max.x + style.ItemInnerSpacing.x, track_bb.Min.y + style.FramePadding.y);
+        if (wrap_label) ImGui::RenderTextWrapped(text_pos, label, label_end, label_width);
+        else ImGui::RenderText(text_pos, label, label_end, false);
+    }
+
+    IMGUI_TEST_ENGINE_ITEM_INFO(id, label, g.LastItemData.StatusFlags | ImGuiItemStatusFlags_Checkable |
+                                               (*v ? ImGuiItemStatusFlags_Checked : 0));
+    return pressed;
+}
+
+/// Segmented control: mutually exclusive choices as one track, the selection
+/// carried by a filled segment. Unlike a row of RadioButtons it states that the
+/// choices belong to one setting, and it cannot grow into a second line.
+/// Returns true on the frame the value changes.
+inline bool Segmented(const char* id_str, const char* const labels[], int count, int* v,
+                      float segment_padding = 14.0f)
+{
+    ImGuiWindow* window = ImGui::GetCurrentWindow();
+    if (window->SkipItems)
+        return false;
+
+    const ImGuiStyle& style = GImGui->Style;
+    const float height = ImGui::GetFrameHeight();
+
+    // Width is the sum of the segments, which is what makes the control honest:
+    // a long label gets a wide segment instead of an ellipsis.
+    float width = 0.0f;
+    for (int i = 0; i < count; i++)
+        width += ImGui::CalcTextSize(labels[i]).x + segment_padding * 2.0f;
+
+    const ImVec2 pos = window->DC.CursorPos;
+    const ImRect total_bb(pos, detail::Offset(pos, width, height));
+    ImGui::ItemSize(total_bb, style.FramePadding.y);
+
+    const ImGuiID group_id = window->GetID(id_str);
+    if (!ImGui::ItemAdd(total_bb, group_id))
+        return false;
+
+    bool changed = false;
+    const float radius = height * 0.5f;
+    window->DrawList->AddRectFilled(total_bb.Min, total_bb.Max, detail::Track(), radius);
+    window->DrawList->AddRect(total_bb.Min, total_bb.Max, detail::Outline(), radius, 0, 1.0f);
+
+    float x = total_bb.Min.x;
+    for (int i = 0; i < count; i++)
+    {
+        const ImVec2 text_size = ImGui::CalcTextSize(labels[i]);
+        const float segment_w = text_size.x + segment_padding * 2.0f;
+        const ImRect segment(ImVec2(x, total_bb.Min.y), ImVec2(x + segment_w, total_bb.Max.y));
+
+        // Each segment is its own item, so each gets its own hover and its own
+        // keyboard stop -- the same as a real radio group.
+        window->DC.CursorPos = ImVec2(segment.Min.x, segment.Min.y);
+        ImGui::PushID(i);
+        const ImGuiID segment_id = window->GetID(labels[i]);
+        ImGui::ItemSize(segment, 0.0f);
+        if (ImGui::ItemAdd(segment, segment_id))
+        {
+            bool hovered = false, held = false;
+            if (ImGui::ButtonBehavior(segment, segment_id, &hovered, &held) && *v != i)
+            {
+                *v = i;
+                changed = true;
+                ImGui::MarkItemEdited(segment_id);
+            }
+
+            if (*v == i)
+            {
+                const ImRect pill(ImVec2(segment.Min.x + 2.0f, segment.Min.y + 2.0f),
+                                  ImVec2(segment.Max.x - 2.0f, segment.Max.y - 2.0f));
+                window->DrawList->AddRectFilled(pill.Min, pill.Max, detail::Accent(), radius - 2.0f);
+            }
+            else if (hovered)
+            {
+                const ImRect pill(ImVec2(segment.Min.x + 2.0f, segment.Min.y + 2.0f),
+                                  ImVec2(segment.Max.x - 2.0f, segment.Max.y - 2.0f));
+                window->DrawList->AddRectFilled(pill.Min, pill.Max, detail::TrackHover(), radius - 2.0f);
+            }
+
+            const ImVec2 text_pos(segment.Min.x + segment_padding,
+                                  segment.Min.y + (height - text_size.y) * 0.5f);
+            window->DrawList->AddText(text_pos, *v == i ? detail::InkOnAccent() : detail::InkMuted(), labels[i]);
+        }
+        ImGui::PopID();
+
+        x += segment_w;
+    }
+
+    // Leave the cursor after the whole control, not after the last segment.
+    window->DC.CursorPos = ImVec2(total_bb.Min.x, total_bb.Max.y);
+    return changed;
+}
+
+enum class PillState { Neutral, Good, Warn, Bad };
+
+/// Status pill: a dot and a short phrase, for a state the page reports but the
+/// user does not act on here. Not a button -- it takes no input at all.
+inline void Pill(const char* text, PillState state = PillState::Good)
+{
+    ImGuiWindow* window = ImGui::GetCurrentWindow();
+    if (window->SkipItems)
+        return;
+
+    const ImGuiStyle& style = GImGui->Style;
+    const ImVec2 text_size = ImGui::CalcTextSize(text);
+    // Sized from the text, not from a fraction of the frame: a pill that clips
+    // a descender reads as a bug, and the font size is the page's to choose.
+    const float height = text_size.y + style.FramePadding.y * 1.6f + 4.0f;
+    const float dot = 6.0f;
+    const ImVec2 pos = window->DC.CursorPos;
+
+    const ImRect bb(pos, detail::Offset(pos, 12.0f + dot + 8.0f + text_size.x + 12.0f, height));
+    ImGui::ItemSize(bb, style.FramePadding.y);
+    if (!ImGui::ItemAdd(bb, window->GetID(text)))
+        return;
+
+    ImU32 colour = detail::InkFaint();
+    switch (state)
+    {
+    case PillState::Good: colour = detail::Good(); break;
+    case PillState::Warn: colour = detail::Warn(); break;
+    case PillState::Bad: colour = detail::Bad(); break;
+    case PillState::Neutral: break;
+    }
+
+    const float radius = height * 0.5f;
+    // A tint of the state colour, not the colour itself: the pill is a label,
+    // not a call to action, and a saturated pill would compete with the button.
+    const ImU32 tint = (colour & 0x00FFFFFF) | ((ImU32)(255 * 0.14f) << IM_COL32_A_SHIFT);
+    window->DrawList->AddRectFilled(bb.Min, bb.Max, tint, radius);
+    window->DrawList->AddRect(bb.Min, bb.Max, (colour & 0x00FFFFFF) | ((ImU32)(255 * 0.40f) << IM_COL32_A_SHIFT),
+                              radius, 0, 1.0f);
+    window->DrawList->AddCircleFilled(ImVec2(bb.Min.x + 12.0f + dot * 0.5f, bb.GetCenter().y), dot * 0.5f,
+                                      colour, 12);
+    window->DrawList->AddText(ImVec2(bb.Min.x + 12.0f + dot + 8.0f, bb.Min.y + (height - text_size.y) * 0.5f),
+                              colour, text);
+}
+
+/// Stat tile: a caption, a large value and a quieter unit, in the shape the
+/// Home page uses for throughput. Composed rather than painted so the value
+/// can be right-aligned and clipped like any other item.
+inline void StatTile(const char* caption, const char* value, const char* unit, ImVec2 size,
+                     ImU32 value_colour)
+{
+    ImGuiWindow* window = ImGui::GetCurrentWindow();
+    if (window->SkipItems)
+        return;
+
+    const ImGuiStyle& style = GImGui->Style;
+    const ImVec2 pos = window->DC.CursorPos;
+    const ImVec2 caption_size = ImGui::CalcTextSize(caption);
+    const ImVec2 value_size = ImGui::CalcTextSize(value);
+    const float pad = 14.0f;
+    const float gap = 6.0f;
+    // Content drives the height; the caller only suggests it.
+    const float height = detail::MaxF(size.y, pad + caption_size.y + gap + value_size.y + pad);
+    const ImRect bb(pos, detail::Offset(pos, size.x, height));
+    ImGui::ItemSize(bb, style.FramePadding.y);
+    if (!ImGui::ItemAdd(bb, window->GetID(caption)))
+        return;
+
+    window->DrawList->AddRectFilled(bb.Min, bb.Max, detail::Track(), 10.0f);
+    window->DrawList->AddRect(bb.Min, bb.Max, detail::Outline(), 10.0f, 0, 1.0f);
+
+    window->DrawList->AddText(detail::Offset(bb.Min, pad, pad), detail::InkFaint(), caption);
+
+    const ImVec2 value_at = detail::Offset(bb.Min, pad, pad + caption_size.y + gap);
+    window->DrawList->AddText(value_at, value_colour, value);
+
+    // The unit sits on the value's baseline, a little to its right.
+    const ImVec2 unit_at = detail::Offset(value_at, value_size.x + 6.0f,
+                                          value_size.y - ImGui::CalcTextSize(unit).y);
+    window->DrawList->AddText(unit_at, detail::InkFaint(), unit);
+}
+
+// ---------------------------------------------------------------------------
+// ConnectDial: the one control the Home page exists for.
+//
+// Dear ImGui has no circular button, and the Home page had grown two
+// rectangles side by side for what is a single decision: connect or disconnect.
+// A disc with a word on it is the shape the action wants -- one target, one
+// meaning, and the whole circle is the hit area rather than a ring that has to
+// be aimed at.
+//
+// It is a real widget, not a picture: ButtonBehavior gives it hover, press,
+// hold, keyboard and gamepad activation, and ItemAdd gives it a hit rectangle
+// and an id, so it participates in navigation and gets the accent-coloured
+// rectangle this interface draws round every focused control.
+/// Which half of the disc a press landed on, or `DialHit::None`.
+enum class DialHit { None, Top, Bottom };
+
+/// One circle, two verbs.
+///
+/// The upper half is the session (connect / disconnect), the lower half is the
+/// tunnel (start / stop), and a hairline across the middle says so. It used to
+/// be a disc with a button under it, which made the tunnel look like a footnote
+/// to the connect decision -- two rectangles for what the page draws as one
+/// control in RmlUi. Here the circle *is* the control: one shape, one accent,
+/// two halves that answer the two halves of the same question.
+struct DialStyle
+{
+    ImU32 fill        = IM_COL32(14, 20, 32, 240);
+    ImU32 fill_hover  = IM_COL32(24, 34, 52, 245);
+    ImU32 fill_active = IM_COL32(10, 15, 24, 250);
+    ImU32 ring        = IM_COL32(77, 156, 245, 140);
+    ImU32 ring_hover  = IM_COL32(77, 156, 245, 230);
+    ImU32 ink         = IM_COL32(255, 255, 255, 255);
+    ImU32 caption     = IM_COL32(124, 138, 162, 255);
+    /// The wash a half takes when the pointer is over it. There is no divider
+    /// any more: the two halves are separate shapes with a gap between them,
+    /// and a line drawn on top of that gap only made it read as one disc again.
+    ImU32 half_hover  = IM_COL32(255, 255, 255, 30);
+    /// Each half is washed in the colour of the action it performs, the two
+    /// colours the Dear ImGui buttons used before the verbs moved into the
+    /// circle: green to bring something up, red to take it down. A tint rather
+    /// than a fill -- the disc is still one control, and the artwork stays
+    /// behind it -- but the difference is meant to be seen, not inferred.
+    /// The two action colours, and which half currently takes which. The caller
+    /// sets them, because only it knows what pressing a half would do: the
+    /// upper half is green while it would connect and red while it would
+    /// disconnect, and the lower half is the mirror of that for the tunnel.
+    /// Each half is filled solid with its action's colour, not washed with it:
+    /// the artwork behind the disc is gone from these two shapes, so the disc
+    /// reads at a glance from across a desk instead of at arm's length.
+    /// Four actions, four colours, read left to right as the states they move
+    /// between: red is "this will take the session down", green "this will bring
+    /// it up", amber "this will stop the tunnel", blue "this will start it".
+    /// Connect and disconnect are the session's pair; start and stop are the
+    /// tunnel's. Both halves of the rhombus take their own half's colour, so a
+    /// connected, running session is red over amber and a disconnected, stopped
+    /// one is green over blue -- the two states are told apart from across a desk.
+    ImU32 connect_tint    = IM_COL32(62, 196, 118, 255);   // bring the session up
+    ImU32 disconnect_tint = IM_COL32(226, 74, 74, 255);    // take the session down
+    ImU32 start_tint      = IM_COL32(58, 143, 224, 255);   // bring the tunnel up
+    ImU32 stop_tint       = IM_COL32(240, 166, 60, 255);   // take the tunnel down
+    ImU32 top_tint    = IM_COL32(58, 143, 224, 255);
+    ImU32 bottom_tint = IM_COL32(240, 166, 60, 255);
+    /// Ink for each half's own fill. The state line is the face's own colour
+    /// lifted towards white -- bright enough to read on the fill, dim enough to
+    /// stay under the verb. It is computed from the fill rather than fixed,
+    /// because the fill is now one of four colours instead of two.
+    ImU32 TopCaptionInk() const    { return Lift(top_tint, 0.62f); }
+    ImU32 BottomCaptionInk() const { return Lift(bottom_tint, 0.62f); }
+
+    /// `colour` mixed with white, by `amount`.
+    static ImU32 Lift(ImU32 colour, float amount)
+    {
+        const int r = (int)((colour >> IM_COL32_R_SHIFT) & 0xFF);
+        const int g = (int)((colour >> IM_COL32_G_SHIFT) & 0xFF);
+        const int b = (int)((colour >> IM_COL32_B_SHIFT) & 0xFF);
+        const int channels[3] = { r, g, b };
+        int out[3];
+        for (int i = 0; i < 3; i++)
+            out[i] = (int)(channels[i] + (255 - channels[i]) * amount);
+        return IM_COL32(out[0], out[1], out[2], (colour >> IM_COL32_A_SHIFT) & 0xFF);
+    }
+    /// The gap between the two halves, in pixels, and the radius of the small
+    /// disc each one keeps while the pointer is on it.
+    float half_gap    = 8.0f;
+    /// The lower line never sits wider than this fraction of the diameter. The
+    /// address of a peer plus a transport plus a session age is a long sentence;
+    /// drawn at the body size it ran straight out of the circle, so the disc
+    /// keeps its type inside itself by shrinking the caption rather than by
+    /// truncating what it says.
+    float caption_fill = 0.80f;
+    float caption_min  = 8.0f;
+};
+
+/// The halves, as one item. The two labels and the caption lines are what the
+/// page has always shown; `bottom_enabled` is false when there is no tunnel
+/// state to act on, and the lower half is then drawn as a plain caption rather
+/// than a target.
+inline DialHit SplitDial(const char* id,
+                         const char* top_label, const char* top_state,
+                         const char* bottom_label, const char* bottom_state,
+                         float diameter, const DialStyle& dial = DialStyle(),
+                         bool top_enabled = true, bool bottom_enabled = true)
+{
+    ImGuiWindow* window = ImGui::GetCurrentWindow();
+    if (window->SkipItems)
+        return DialHit::None;
+
+    ImGuiContext& g = *GImGui;
+    const ImGuiStyle& style = g.Style;
+    const ImGuiID item_id = window->GetID(id);
+    const ImVec2 pos = window->DC.CursorPos;
+    const float d = diameter;
+    // The item is the square the control is drawn in, but the row it advances
+    // is the pill's own height: a pill is about a third the height of the box
+    // it is centred in, and reserving the box cost the page a band of empty
+    // space above and below it.
+    const float pill_h = 2.0f * (d * 0.5f * 0.58f) + 6.0f;
+    const ImRect bb(pos, ImVec2(pos.x + d, pos.y + ImMax(pill_h, d * 0.5f)));
+    const ImRect item_bb(pos, ImVec2(pos.x + d, pos.y + d));
+    ImGui::ItemSize(bb, style.FramePadding.y);
+    if (!ImGui::ItemAdd(item_bb, item_id))
+        return DialHit::None;
+
+    // With no tunnel to act on there is no lower half: the disc is one verb, so
+    // it drops the rule and centres its pair on the circle instead of leaving a
+    // dead quadrant under a line that promises a control.
+    const bool has_bottom = (bottom_state != nullptr && bottom_state[0] != '\0'
+                             && bottom_label != nullptr && bottom_label[0] != '\0');
+
+    bool hovered = false, held = false;
+    const bool pressed = ImGui::ButtonBehavior(bb, item_id, &hovered, &held,
+                                               ImGuiButtonFlags_PressedOnClickRelease
+                                               | ImGuiButtonFlags_AllowOverlap);
+
+    const ImVec2 centre((bb.Min.x + bb.Max.x) * 0.5f, (bb.Min.y + bb.Max.y) * 0.5f);
+    const float radius = d * 0.5f;
+    ImDrawList* draw = window->DrawList;
+
+    // Which half, if any, the pointer is over. Measured against the circle, not
+    // the rectangle: a press in the empty corner of the item box must not count
+    // as a press on the nearest half.
+    DialHit hot = DialHit::None;
+    if (hovered && g.IO.MousePos.x != 0.0f)
+    {
+        const float dx = g.IO.MousePos.x - centre.x;
+        const float dy = g.IO.MousePos.y - centre.y;
+        // The control is a rhombus, so its edge is |dx|/r + |dy|/r = 1, not a
+        // circle: a press in the corner of the item box is outside the shape,
+        // and a press near the left or right tip is inside it.
+        const bool inside = ImFabs(dx) <= radius && ImFabs(dy) <= radius;
+        if (inside && ImFabs(dy) > 2.0f) // the seam is a few pixels of dead band
+            hot = (dy < 0.0f) ? DialHit::Top : DialHit::Bottom;
+        if (hot == DialHit::Bottom && !has_bottom)
+            hot = DialHit::None;
+        if (hot == DialHit::Top && !top_enabled)
+            hot = DialHit::None;
+        if (hot == DialHit::Bottom && !bottom_enabled)
+            hot = DialHit::None;
+    }
+
+    // One pill, split across its waist: the upper half is the session, the
+    // lower half the tunnel.
+    //
+    // It was a rhombus -- two triangles meeting on a diagonal -- for a while,
+    // and before that two half discs. A rhombus is a shape nothing else in this
+    // app is: every panel, field and button on the page is a rounded rectangle,
+    // so the one control the eye should find first was the one made of points.
+    // It also spent most of its box on empty corners: the verbs had to be
+    // pushed down against the seam to stay on the shape, which left the top and
+    // bottom thirds of the silhouette doing nothing. A pill is the same two
+    // targets in a shape the page already speaks.
+    //
+    // The seam is a real gap, not a line drawn over a fill: two rounded halves
+    // `gap` apart, each with its own top and bottom rounding, so the control
+    // reads as two buttons that belong together rather than one button with a
+    // scratch on it.
+    const float gap = has_bottom ? ImMax(0.0f, dial.half_gap) : 0.0f;
+    // Each half's height, the pitch of the whole control: `diameter` is the
+    // height of one half, so a two-face pill stands two of them tall plus the
+    // seam. A pill's two halves do not need to be as tall as it is wide, and
+    // making them so is what turns a control into a billboard.
+    const float half_h = has_bottom ? radius * 0.58f : radius * 2.0f;
+    const float w = radius;                       // half the pill's width
+    const float x0 = centre.x - w, x1 = centre.x + w;
+    // The radius is capped at half the half's height. A rounded rectangle whose
+    // radius is larger than half its height does not *look* rounder -- ImGui
+    // draws it, and because the two corner arcs on each side no longer meet,
+    // the path bulges: that, and not a shadow, is what put a grey fin past each
+    // shoulder of the pill for two rounds of this.
+    const float round = ImMin(w, half_h * 0.5f);
+
+    // The two halves' rectangles, in the widget's own frame.
+    const ImVec2 top_min(x0, centre.y - gap * 0.5f - half_h);
+    const ImVec2 top_max(x1, centre.y - gap * 0.5f);
+    const ImVec2 bot_min(x0, centre.y + gap * 0.5f);
+    const ImVec2 bot_max(x1, centre.y + gap * 0.5f + (has_bottom ? half_h : 0.0f));
+
+    const ImU32 top_fill = top_enabled ? dial.top_tint
+        : ImGui::GetColorU32(ImVec4(0.30f, 0.34f, 0.42f, 1.0f));
+    const ImU32 bottom_fill = (has_bottom && bottom_enabled) ? dial.bottom_tint
+        : ImGui::GetColorU32(ImVec4(0.30f, 0.34f, 0.42f, 1.0f));
+
+    // A dark keyline under the pill, before either half is filled: two shapes,
+    // each a half's silhouette grown by a pixel and a half, overlapping at the
+    // seam.
+    //
+    // One rectangle for the whole control was wrong for a reason a screenshot
+    // found and the code did not: a rectangle rounded at the top has a corner
+    // curve that starts below the shape's own, so a band of it showed above each
+    // shoulder as a grey shark fin. Per half there is nothing to stick out --
+    // each keyline follows the half it belongs to -- and the seam is covered
+    // because the two halves' boxes overlap there.
+    // The keyline is back now that the grey blobs above it are explained:
+    // they were the *item's* background -- the row's own panel, sized to the
+    // widget's square and rounding over its top corners -- showing above a pill
+    // that no longer fills the square. Not a shadow from this function at all.
+    const ImU32 keyline = IM_COL32(6, 9, 16, 120);
+    const float key_round = ImMin(round + 1.5f, half_h * 0.5f + 1.5f);
+    draw->AddRectFilled(ImVec2(top_min.x - 1.5f, top_min.y - 1.5f),
+                        ImVec2(top_max.x + 1.5f, top_max.y + gap * 0.5f + 1.5f),
+                        keyline, key_round, ImDrawFlags_RoundCornersTop);
+    if (has_bottom)
+        draw->AddRectFilled(ImVec2(bot_min.x - 1.5f, bot_min.y - gap * 0.5f - 1.5f),
+                            ImVec2(bot_max.x + 1.5f, bot_max.y + 1.5f),
+                            keyline, key_round, ImDrawFlags_RoundCornersBottom);
+
+    auto fill_half = [&](const ImVec2& a, const ImVec2& b, bool upper, ImU32 colour) {
+        const ImDrawFlags corners = upper ? ImDrawFlags_RoundCornersTop
+                                          : ImDrawFlags_RoundCornersBottom;
+        draw->AddRectFilled(a, b, colour, round, corners);
+        // The gloss: a translucent band across the half's own upper edge. One
+        // rectangle, not a gradient -- the draw list has no gradient for a
+        // rounded shape, and a low-alpha band on a flat fill is what a raised
+        // surface looks like at this size.
+        // The band is a thin rectangle, and its corner radius has to be clamped
+        // to *its own* height: a rounded rect whose radius is larger than half
+        // its height has arcing corners that bulge outside the rectangle, which
+        // is how this band drew a grey fin past each shoulder of the pill.
+        const float band = ImMin((b.y - a.y) * 0.42f, round * 0.8f);
+        const float band_round = ImMin(round, band * 0.5f);
+        const ImU32 gloss = DialStyle::Lift(colour, 0.18f) & 0x00FFFFFFu | (IM_COL32_A_MASK / 5);
+        draw->AddRectFilled(a, ImVec2(b.x, a.y + band), gloss, band_round,
+                            upper ? ImDrawFlags_RoundCornersTop : ImDrawFlags_RoundCornersNone);
+        // The rim: the fill lifted, around the whole half. It is what stops a
+        // saturated pill from bleeding into the artwork behind it.
+        draw->AddRect(a, b, DialStyle::Lift(colour, 0.40f), round, corners, 1.3f);
+    };
+
+    fill_half(top_min, top_max, true, top_fill);
+    if (has_bottom)
+        fill_half(bot_min, bot_max, false, bottom_fill);
+
+    // The wash a face takes under the pointer, and a slight dim while it is
+    // held. Drawn inside the face's own shape, so the seam survives.
+    if (hot == DialHit::Top || (hot == DialHit::Bottom && !has_bottom))
+        draw->AddRectFilled(top_min, top_max, held ? IM_COL32(0, 0, 0, 46) : dial.half_hover,
+                            round, ImDrawFlags_RoundCornersTop);
+    else if (hot == DialHit::Bottom)
+        draw->AddRectFilled(bot_min, bot_max, held ? IM_COL32(0, 0, 0, 46) : dial.half_hover,
+                            round, ImDrawFlags_RoundCornersBottom);
+
+    // Text, measured rather than assumed. Each half gets its verb and its state
+    // line, centred on its own half of the disc, so a raised text scale grows
+    // the disc instead of pushing a line out of it.
+    struct Half
+    {
+        const char* verb;
+        const char* state;
+        float centre_y;
+        bool enabled;
+    };
+    // A face's usable height is half the rhombus, so its text sits on the
+    // centroid of its own triangle -- a third of the way down from the tip --
+    // rather than on the quarter point of a disc.
+    const float spread = has_bottom ? radius * 0.29f : 0.0f;
+    // Both faces read verb then state, and both put the verb nearest the seam.
+    // The upper face's text block is pushed down and the lower face's up, so the
+    // seam is the baseline the pair hangs from on either side -- the diamond is
+    // a point at top and bottom and full width only at the seam, so the longer
+    // line has to be the one drawn there. (Flipping the order on one face to
+    // achieve the same thing made the two halves read differently, which is
+    // worse than a line crossing a slope.)
+    const Half halves[2] = {
+        { top_label, top_state, centre.y - spread, top_enabled },
+        { bottom_label, bottom_state, centre.y + spread, bottom_enabled },
+    };
+
+    ImFont* font = g.Font;
+    const float base = g.FontSize;
+    // A line at `offset` from the middle of the rhombus has this much width: the
+    // shape is two triangles meeting at the seam, so it is widest exactly where
+    // the caption starts and narrows towards the tip.
+    // A pill is the same width all the way down, so every line gets the whole
+    // box less its insets. The lambda stays: the callers below measure a line's
+    // *whole* height, and that habit is what kept text off a shape's edge when
+    // the shape still sloped.
+    auto width_at = [&](float /*offset*/) {
+        return ImMax(0.0f, (radius - 6.0f) * 2.0f);
+    };
+
+    for (const Half& half : halves)
+    {
+        if (!half.state || half.state[0] == '\0')
+            continue;
+        const ImVec2 verb_size = ImGui::CalcTextSize(half.verb);
+        const ImVec2 natural = ImGui::CalcTextSize(half.state);
+        const float gap_y = 4.0f;
+        const float total = verb_size.y + gap_y + natural.y;
+        float y = ImFloor(half.centre_y - total * 0.5f);
+        // Line middles, measured from the middle of the rhombus. (Not named
+        // `offset_of`: that is a macro in <cstddef> on this toolchain.)
+        const float verb_mid = y + ImGui::GetTextLineHeight() * 0.5f - centre.y;
+        const float state_mid = y + verb_size.y + gap_y + ImGui::GetTextLineHeight() * 0.5f - centre.y;
+        // Room for a line is the narrowest the shape is *over that line's whole
+        // height*, not at its middle: measuring the middle let a caption's ends
+        // sit on the slope, because the slope falls away under the line box.
+        auto room_for = [&](float mid) {
+            const float h = ImGui::GetTextLineHeight() * 0.5f;
+            return ImMin(width_at(mid - h), ImMin(width_at(mid), width_at(mid + h))) - 10.0f;
+        };
+        // Both lines now sit in a box with straight sides, so they share one
+        // measure instead of each being squeezed by the shape at its own
+        // height -- which used to shrink the state line alone and leave the
+        // block looking broken rather than narrow.
+        const float verb_room = ImMin(room_for(verb_mid), room_for(state_mid));
+        const float state_room = verb_room;
+        const float verb_font = verb_size.x > verb_room && verb_size.x > 0.0f
+            ? ImMax(dial.caption_min, ImFloor(base * verb_room / verb_size.x)) : base;
+        // Shrink the caption to its line of the shape, never below the floor.
+        float state_font = base;
+        if (natural.x > state_room)
+            state_font = ImMax(dial.caption_min, ImFloor(base * state_room / natural.x));
+        const float state_w = natural.x * (state_font / base);
+        const float state_h = natural.y * (state_font / base);
+        const float verb_w = verb_size.x * (verb_font / base);
+        const bool upper = (&half == &halves[0]);
+        const ImU32 verb_ink = half.enabled ? dial.ink : IM_COL32(226, 232, 242, 210);
+        const ImU32 state_ink = half.enabled
+            ? (upper ? dial.TopCaptionInk() : dial.BottomCaptionInk())
+            : IM_COL32(226, 232, 242, 190);
+        // The upper face narrows towards its top, so its state line goes above
+        // its verb, nearest the seam, where the diamond is widest; the lower
+        // face is the mirror of that. On the page the pair still reads
+        // state-over-verb on top and verb-over-state below, and each face keeps
+        // its longer line where the shape can hold it.
+        // `y` is the top of the block; the verb is its first line on both faces.
+        const float state_y = y + verb_size.y + gap_y;
+        const float verb_y = y;
+        draw->AddText(font, verb_font, ImVec2(ImFloor(centre.x - verb_w * 0.5f), verb_y), verb_ink, half.verb);
+        draw->AddText(font, state_font, ImVec2(ImFloor(centre.x - state_w * 0.5f), state_y),
+                      state_ink, half.state);
+    }
+
+    // The interface draws its own focus marks; this keeps the disc in step with
+    // every other control when it is navigated to by keyboard.
+    // Keyboard focus keeps a ring: it is the one case where an outline is
+    // carrying information the two colours cannot.
+    if (g.NavActivateId == item_id || (g.NavId == item_id && g.NavCursorVisible))
+    {
+        const ImU32 focus_ink = ImGui::GetColorU32(ImGuiCol_NavCursor);
+        const float f = half_h + (has_bottom ? gap * 0.5f + half_h : 0.0f);
+        draw->AddRect(ImVec2(centre.x - radius + 1.0f, centre.y - f + 1.0f),
+                      ImVec2(centre.x + radius - 1.0f, centre.y + f - 1.0f),
+                      focus_ink, round, ImDrawFlags_RoundCornersAll, 2.0f);
+    }
+
+    if (!pressed)
+        return DialHit::None;
+
+    // Keyboard activation has no pointer position, and it means the session:
+    // the upper half is what the disc is for.
+    if (hot == DialHit::None)
+        return top_enabled ? DialHit::Top : DialHit::None;
+    return hot;
+}
+
+/// Kept for the pages that still want a single-verb disc; it is the split dial
+/// with no lower half.
+inline bool ConnectDial(const char* id, const char* label, const char* caption,
+                        float diameter, const DialStyle& dial = DialStyle(),
+                        bool enabled = true)
+{
+    if (!enabled)
+        ImGui::BeginDisabled();
+    const DialHit hit = SplitDial(id, label, caption, "", nullptr, diameter, dial, enabled, false);
+    if (!enabled)
+        ImGui::EndDisabled();
+    return hit == DialHit::Top;
+}
+
+} // namespace fcae
+
+#endif // FCAE_WIDGETS_EXTRA_H

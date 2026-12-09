@@ -20,6 +20,9 @@ settings:
       - $(SRCROOT)/../src_cpp
       - $(SRCROOT)/../src_cpp/imgui
       - $(SRCROOT)/../src_cpp/imgui/backends
+      - $(SRCROOT)/../src_cpp/third_party/sheenbidi/Headers
+      - $(SRCROOT)/../src_cpp/third_party/sheenbidi/Source
+      - $(SRCROOT)/../src_cpp/third_party/harfbuzz/src
       - $(SRCROOT)/../core/fcae-ffi/include
     LIBRARY_SEARCH_PATHS: $(SRCROOT)/../target/aarch64-apple-ios/release
     # Rust, Cronet, C++ and Objective-C need four exception personalities.
@@ -31,7 +34,7 @@ settings:
     FCAE_APP_GROUP: group.com.fc.fcaevpn
     FCAE_BUNDLE_ID: com.fc.fcaevpn
     TARGETED_DEVICE_FAMILY: '1,2'
-    GCC_PREPROCESSOR_DEFINITIONS: ['$(inherited)', 'FCAE_IOS=1', '$(FCAE_CHANNEL_FLAGS)', 'FCAE_VERSION=\"$(FCAE_RELEASE_VERSION)\"']
+    GCC_PREPROCESSOR_DEFINITIONS: ['$(inherited)', 'FCAE_IOS=1', 'IMGUI_USE_WCHAR32', '$(FCAE_CHANNEL_FLAGS)', 'FCAE_VERSION=\"$(FCAE_RELEASE_VERSION)\"']
     FCAE_RELEASE_VERSION: '1.0.0'
     FCAE_CHANNEL_FLAGS: ''
 targets:
@@ -43,13 +46,32 @@ targets:
       - VPN.mm
       - Config.mm
       - Assets.xcassets
-      - ../src_cpp/ui_render.cpp
+      - ../src_cpp/fcae_ui/imgui/ui_render.cpp
+      - path: ../src_cpp/rmlui/Source/Core
+        excludes: ['**/*.h', '**/CMakeLists.txt']
+      - ../src_cpp/fcae_ui/rml/fcae_rmlui_main.cpp
+      - ../src_cpp/fcae_ui/backends/metal/rmlui_renderer.mm
+      - ../src_cpp/third_party/sheenbidi/Source/SheenBidi.c
+      - ../src_cpp/third_party/harfbuzz/src/harfbuzz.cc
       - ../src_cpp/imgui/imgui.cpp
       - ../src_cpp/imgui/imgui_draw.cpp
       - ../src_cpp/imgui/imgui_tables.cpp
       - ../src_cpp/imgui/imgui_widgets.cpp
+      - ../src_cpp/imgui/misc/freetype/imgui_freetype.cpp
       - ../src_cpp/imgui/backends/imgui_impl_metal.mm
     preBuildScripts:
+      - name: Build RmlUi FreeType for iOS
+        script: '"${SRCROOT}/build_rmlui_freetype.sh"'
+        basedOnDependencyAnalysis: false
+      - name: Stage RmlUi documents and fonts
+        script: |
+          set -eu
+          out="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/fcae_ui"
+          mkdir -p "$out"
+          for file in home.rml settings.rml logs.rml fcae_theme.rcss Symbols.ttf; do
+            cp "${SRCROOT}/../src_cpp/fcae_ui/rml/$file" "$out/$file"
+          done
+        basedOnDependencyAnalysis: false
       - name: Generate mountain background header
         inputFiles:
           - $(SRCROOT)/../mountain.png
@@ -74,8 +96,16 @@ targets:
         inputFiles:
           - $(SRCROOT)/../src_cpp/imgui/misc/fonts/Roboto-Medium.ttf
           - $(SRCROOT)/../src_cpp/fonts/vazirmatn/Vazirmatn-NL-Medium.ttf
+          - $(SRCROOT)/../src_cpp/fonts/mono/FCAE-Mono.ttf
+          - $(SRCROOT)/../src_cpp/fonts/emoji/FCAE-Emoji.ttf
+          - $(SRCROOT)/../src_cpp/fonts/cjk/FCAE-CJK.ttf
+          - $(SRCROOT)/../src_cpp/fonts/languages/FCAE-Korean.ttf
+          - $(SRCROOT)/../src_cpp/fonts/languages/FCAE-Hebrew.ttf
+          - $(SRCROOT)/../src_cpp/fonts/languages/FCAE-Scripts.ttf
+          - $(SRCROOT)/../src_cpp/fonts/languages/FCAE-Shaping.ttf
         outputFiles:
           - $(DERIVED_FILE_DIR)/ui_font_ttf.h
+          - $(DERIVED_FILE_DIR)/ui_cjk_font_data.h
         script: |
           python3 - <<'PY'
           import os
@@ -85,6 +115,7 @@ targets:
           fonts = {
               "kUiFontTtf": sources / "imgui/misc/fonts/Roboto-Medium.ttf",
               "kUiFontArabicTtf": sources / "fonts/vazirmatn/Vazirmatn-NL-Medium.ttf",
+              "kUiCodeFontTtf": sources / "fonts/mono/FCAE-Mono.ttf",
           }
           output = Path(os.environ["DERIVED_FILE_DIR"]) / "ui_font_ttf.h"
           header = "#pragma once\n"
@@ -96,9 +127,23 @@ targets:
               )
           output.parent.mkdir(parents=True, exist_ok=True)
           output.write_text(header)
+          language_header = "#pragma once\n"
+          for face, path in (("cjk", "fonts/cjk/FCAE-CJK.ttf"), ("korean", "fonts/languages/FCAE-Korean.ttf"), ("hebrew", "fonts/languages/FCAE-Hebrew.ttf"), ("scripts", "fonts/languages/FCAE-Scripts.ttf"), ("shaping", "fonts/languages/FCAE-Shaping.ttf"), ("emoji", "fonts/emoji/FCAE-Emoji.ttf")):
+              data = (sources / path).read_bytes().hex()
+              language_header += f"inline const char* const* fcae_{face}_hex() {{\n  static const char* const chunks[] = {{\n"
+              language_header += "".join('"' + data[i:i+8000] + '",\n' for i in range(0, len(data), 8000))
+              language_header += "nullptr};\n  return chunks;\n}\n"
+          (output.parent / "ui_cjk_font_data.h").write_text(language_header)
           PY
     settings:
       base:
+        HEADER_SEARCH_PATHS:
+          - $(inherited)
+          - $(SRCROOT)/../src_cpp/rmlui/Include
+          - $(SRCROOT)/../src_cpp/rmlui/Source
+          - $(DERIVED_FILE_DIR)/rml-freetype/freetype-2.13.3/include
+        GCC_PREPROCESSOR_DEFINITIONS: ['$(inherited)', 'FCAE_HAVE_FREETYPE=1', 'FCAE_USE_SHEENBIDI=1', 'FCAE_USE_HARFBUZZ=1', 'SB_CONFIG_UNITY', 'FCAE_RMLUI_ENABLED=1', 'FCAE_RMLUI_METAL=1', 'RMLUI_FONT_ENGINE_FREETYPE', 'RMLUI_STATIC_LIB']
+        OTHER_LDFLAGS: ['$(inherited)', '-L$(DERIVED_FILE_DIR)/rml-freetype/freetype-2.13.3/objs/.libs', '-lfreetype']
         PRODUCT_BUNDLE_IDENTIFIER: $(FCAE_BUNDLE_ID)
         PRODUCT_NAME: FCAE
         INFOPLIST_FILE: App-Info.plist

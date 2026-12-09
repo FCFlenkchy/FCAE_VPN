@@ -450,48 +450,10 @@ fn native_name(value: &Value, backend: FcaeBackend) -> Option<String> {
     }
 }
 
-/// `name` with every flag spelled as the country code it stands for.
-///
-/// A flag is a pair of regional indicator letters, and the app's font has a
-/// glyph for neither: a feed that names its servers by flag alone would list
-/// them all as the same two placeholders. The pair is the country's ISO code
-/// letter for letter, so the code is what the name keeps, as a word of its own.
-fn spell_flags(name: &str) -> String {
-    const A: u32 = 0x1F1E6; // REGIONAL INDICATOR SYMBOL LETTER A
-    let letter = |c: char| {
-        let code = c as u32;
-        (A..A + 26)
-            .contains(&code)
-            .then(|| char::from(b'A' + (code - A) as u8))
-    };
-    let mut spelled = String::with_capacity(name.len());
-    let mut chars = name.chars().peekable();
-    while let Some(c) = chars.next() {
-        let pair = letter(c).zip(chars.peek().copied().and_then(letter));
-        let Some((first, second)) = pair else {
-            spelled.push(c);
-            continue;
-        };
-        chars.next();
-        if spelled.chars().next_back().is_some_and(char::is_alphanumeric) {
-            spelled.push(' ');
-        }
-        spelled.push(first);
-        spelled.push(second);
-        if chars
-            .peek()
-            .is_some_and(|next| next.is_alphanumeric() || letter(*next).is_some())
-        {
-            spelled.push(' ');
-        }
-    }
-    spelled
-}
-
 /// A name the library accepts: no control characters, no surrounding space,
 /// at most [`MAX_NAME`] bytes, cut on a character boundary.
 fn clean_name(name: &str) -> Option<String> {
-    let name: String = spell_flags(name)
+    let name: String = name
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
@@ -791,10 +753,10 @@ mod tests {
     #[test]
     fn a_share_link_is_named_by_its_fragment() {
         let link = "vless://2f8a4c8e-4d0a-4f8e-9c1b-6f7d0a1b2c3d@example.com:443?security=tls&type=tcp#%F0%9F%87%A9%F0%9F%87%AA%20Berlin%2001";
-        // The flag is spelled as the country code it stands for.
+        // The decoded flag remains part of the saved name.
         assert_eq!(
             suggested_name(FcaeBackend::Xray, link).as_deref(),
-            Some("DE Berlin 01")
+            Some("🇩🇪 Berlin 01")
         );
         // The same link names itself whichever core is asked.
         assert_eq!(
@@ -915,7 +877,7 @@ mod tests {
         ));
         assert_eq!(
             suggested_name(FcaeBackend::Mihomo, &named).as_deref(),
-            Some("Tokyo JP 02")
+            Some("Tokyo 🇯🇵 02")
         );
         // It says the same to a core that cannot run it.
         assert_eq!(
@@ -1095,7 +1057,7 @@ mod tests {
                      &amp;pbk={key}&amp;headerType=none&amp;fp=chrome&amp;type=tcp\
                      &amp;flow=xtls-rprx-vision&amp;sni=example.com&amp;sid=01#🇺🇸"
                 ),
-                "US",
+                "🇺🇸",
             ),
             // The channel's stamp, twice, and a path on a transport with none.
             (
@@ -1104,7 +1066,7 @@ mod tests {
                      &amp;security=reality&amp;pbk={key}&amp;fp=chrome&amp;type=tcp\
                      &amp;flow=xtls-rprx-vision&amp;sni=example.com&amp;sid=01&amp;path=/#🇳🇱"
                 ),
-                "NL",
+                "🇳🇱",
             ),
             // A certificate flag where no certificate is checked.
             (
@@ -1113,7 +1075,7 @@ mod tests {
                      &allowInsecure=0&encryption=none&type=tcp&sni=example.com&sid=01\
                      &fp=chrome&pbk={key}&headerType=none#🇳🇱"
                 ),
-                "NL",
+                "🇳🇱",
             ),
             (
                 "ss://YWVzLTEyOC1nY206c2hhZG93c29ja3M@203.0.113.10:443#@channel".to_owned(),
@@ -1123,13 +1085,13 @@ mod tests {
                 vmess(format!(
                     r#"{{"add":"203.0.113.11","aid":"0","alpn":null,"fp":null,"host":"","id":"{uuid}","net":"tcp","path":"/","port":18000,"ps":"\ud83c\udde8\ud83c\udde6 Join+Telegram:@channel \ud83c\udde8\ud83c\udde6","scy":null,"skip-cert-verify":true,"sni":null,"tls":"","type":null,"v":null}}"#
                 )),
-                "CA Join+Telegram:@channel CA",
+                "🇨🇦 Join+Telegram:@channel 🇨🇦",
             ),
             (
                 vmess(format!(
                     r#"{{"add":"203.0.113.12","aid":"0","host":"","id":"{uuid}","net":"tcp","path":"","port":"18000","ps":"\ud83c\uddfa\ud83c\uddf8 Join","scy":"auto","sni":"","test_name":"2","tls":"","type":"none","v":"2","skip-cert-verify":true}}"#
                 )),
-                "US Join",
+                "🇺🇸 Join",
             ),
         ];
         for (link, name) in &feed {
@@ -1189,13 +1151,12 @@ mod tests {
     }
 
     #[test]
-    fn flags_are_spelled_as_country_codes() {
-        assert_eq!(clean_name("🇺🇸").as_deref(), Some("US"));
-        assert_eq!(clean_name("🇩🇪Berlin 2").as_deref(), Some("DE Berlin 2"));
-        assert_eq!(clean_name("Fast🇯🇵").as_deref(), Some("Fast JP"));
-        assert_eq!(clean_name("🇺🇸🇩🇪 relay").as_deref(), Some("US DE relay"));
-        assert_eq!(clean_name("[🇬🇧] London").as_deref(), Some("[GB] London"));
-        // One indicator on its own is not a flag.
+    fn flags_and_emoji_are_preserved_in_names() {
+        assert_eq!(clean_name("🇺🇸").as_deref(), Some("🇺🇸"));
+        assert_eq!(clean_name("🇩🇪Berlin 2").as_deref(), Some("🇩🇪Berlin 2"));
+        assert_eq!(clean_name("Fast🇯🇵 🚀").as_deref(), Some("Fast🇯🇵 🚀"));
+        assert_eq!(clean_name("🇺🇸🇩🇪 relay").as_deref(), Some("🇺🇸🇩🇪 relay"));
+        assert_eq!(clean_name("[🇬🇧] London").as_deref(), Some("[🇬🇧] London"));
         assert_eq!(clean_name("🇺 x").as_deref(), Some("🇺 x"));
     }
 

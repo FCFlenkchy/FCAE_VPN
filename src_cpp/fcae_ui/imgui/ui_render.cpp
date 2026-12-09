@@ -1,6 +1,12 @@
+#include "fcae_ui/shared/fullscreen_modal.h"
 #include "ui_text_input.h"
 #include "ui_media_fit.h"
 #include "ui_render.h"
+#include "fcae_ui/shared/profile_test_ui_state.h"
+#include "fcae_ui/rml/fcae_icons.h"
+#include "fcae_ui/fcae_widgets_extra.h" // fcae::Switch: a switch, on any widget layer
+#include "fcae_ui/fcae_ui_layer.h"       // whether this build can also draw the RmlUi layer
+#include "fcae_ui/fcae_paint.h"          // the theme's colours, for the child scrollbars
 #include "account_request_status.h"
 #if !defined(ANDROID)
 #include "platform_app_routing_ui.h"
@@ -81,6 +87,8 @@ extern "C" void fcae_backend_set_log_level(uint32_t backend, uint32_t level);
 // cores are listening on, as `core|position|name|protocol|port|scope` records.
 extern "C" uint32_t fcae_live_listeners(char* out, uint32_t capacity);
 
+uint32_t fcae_ui_live_listeners(char* out, uint32_t capacity) { return fcae_live_listeners(out, capacity); }
+
 
 static std::string join_chain_transports(const std::vector<int>& transports) {
     std::string out;
@@ -104,6 +112,9 @@ static std::vector<int> parse_chain_transports(const std::string& value) {
 }
 
 AppState g_app;
+
+// Set when the user changes the interface layer. The picker itself lives in
+// App Settings, so the note has to outlive the frame that set it.
 static uint64_t s_save_status_revision = 0;
 static uint64_t s_save_status_painted_revision = 0;
 static void set_save_status_error(const char* format, ...) {
@@ -154,6 +165,21 @@ static bool s_connection_info_popup_open = false;
 static char s_update_date[32] = {};
 static std::chrono::steady_clock::time_point s_check_start_time = std::chrono::steady_clock::now();
 static bool s_update_in_progress = false;
+
+// Both frontends must discard the old channel result and trigger the same
+// refresh when the pre-release preference changes.
+void ui_update_channel_changed() {
+    FcaeUpdateInfo info = {};
+    info.struct_size = sizeof(info);
+    info.abi_version = FCAE_ABI_VERSION;
+    if (fcae_poll_update(&info) == FCAE_OK && info.check_in_progress) return;
+    fcae_check_update_async(FCAE_VERSION, g_app.check_prereleases);
+    s_update_checked = false;
+    s_update_available = false;
+    s_check_start_time = std::chrono::steady_clock::now();
+    ui_request_redraw();
+}
+
 static FcaeSponsorInfo s_sponsor = {};
 static std::vector<uint8_t> s_sponsor_rgba;
 static std::vector<uint8_t> s_sponsor_background_rgba;
@@ -169,6 +195,13 @@ static bool sponsor_foreground_changed(uint64_t current, uint64_t previous) {
 static bool sponsor_background_changed(uint64_t current, uint64_t previous) {
     return ((current ^ previous) & ~kSponsorForegroundFrameMask) != 0;
 }
+UiSponsorSnapshot ui_sponsor_snapshot() {
+    return {s_sponsor, s_sponsor_rgba.empty() ? nullptr : s_sponsor_rgba.data(),
+            s_sponsor_background_rgba.empty() ? nullptr : s_sponsor_background_rgba.data(),
+            s_sponsor_rgba.size(), s_sponsor_background_rgba.size(),
+            s_sponsor_loaded_foreground_generation, s_sponsor_loaded_background_generation};
+}
+
 static bool s_sponsor_started = false;
 static uint64_t s_sponsor_logged_generation = 0;
 static std::chrono::steady_clock::time_point s_sponsor_manifest_check = {};
@@ -196,6 +229,68 @@ static std::string s_sponsor_last_error;
 static bool s_tun_paused = false;
 static uint64_t s_logs_revision = ~0ULL;
 static std::vector<std::pair<int, std::string>> s_logs_snapshot;
+
+// Text selection in the log, so the reader can take a line and keep it.
+//
+// Dear ImGui has no selectable text, and the log is drawn with TextUnformatted
+// for good reasons: it is clipped by a list clipper, it can be thousands of
+// lines, and it must be cheap to paint. A real text widget per line would undo
+// all three. So selection is modelled here instead of in the widget: a row and
+// a character carry both ends of the selection, and the highlight is drawn as
+// rectangles behind the glyphs of each visible row. Selectable() is then used
+// for hit-testing one row -- it is already a click-drag control that knows
+// about hover, long presses and keyboard focus -- and the pointer position
+// decides which character of that row was hit.
+//
+// That means one implementation for every platform: on a phone, Selectable()
+// turns a press-and-hold into a drag for us, on a desktop a click-drag selects
+// and a double click takes the word, and Ctrl+A and Ctrl+C work as they would
+// in any text control.
+struct LogSelection
+{
+    /// Character offset of one end. `row` is an index into the snapshot.
+    int anchor_row = -1;
+    float anchor_x = 0.0f;
+    int focus_row = -1;
+    float focus_x = 0.0f;
+    bool dragging = false;
+    /// True between the press and the release. Distinct from `dragging`: a
+    /// press on a row and letting go without moving is a click, which clears
+    /// the selection rather than copying one character.
+    bool pressed = false;
+
+    bool empty() const { return anchor_row < 0 || focus_row < 0; }
+
+    void clear() { anchor_row = focus_row = -1; anchor_x = focus_x = 0.0f; dragging = false; pressed = false; }
+
+    void begin(int row, float x) { anchor_row = focus_row = row; anchor_x = focus_x = x; dragging = true; }
+
+    void extend(int row, float x) { focus_row = row; focus_x = x; }
+
+    /// The two ends in reading order, as (row, x) pairs.
+    void ordered(int& row0, float& x0, int& row1, float& x1) const
+    {
+        if (focus_row < anchor_row || (focus_row == anchor_row && focus_x < anchor_x))
+        {
+            row0 = focus_row; x0 = focus_x;
+            row1 = anchor_row; x1 = anchor_x;
+        }
+        else
+        {
+            row0 = anchor_row; x0 = anchor_x;
+            row1 = focus_row; x1 = focus_x;
+        }
+    }
+};
+
+static LogSelection s_log_selection;
+#if defined(FCAE_UI_TESTING)
+static ImVec2 s_preview_latest_pos(-1, -1);
+bool fcae_preview_latest_button(float* x, float* y) {
+    if (s_preview_latest_pos.x < 0) return false;
+    *x = s_preview_latest_pos.x; *y = s_preview_latest_pos.y; return true;
+}
+#endif
 // Where the user is in the UI. At file scope rather than inside render_ui(),
 // so that ui_release_view() can put it back: on Android the process outlives
 // the Activity, and a reopened UI has to start like a new one, on Home.
@@ -451,7 +546,7 @@ bool build_is_prerelease() {
 #endif
 }
 
-static const char* fcae_display_version() {
+const char* fcae_display_version() {
     static char buf[64] = {};
     if (buf[0] == '\0') {
         snprintf(buf, sizeof(buf), "%s", FCAE_VERSION);
@@ -487,14 +582,16 @@ static uint64_t fnv_value(uint64_t h, const T& v) {
 
 /// The saved core configs and the one the main protocol runs: an edit has to
 /// repaint and has to reach the config the engine reads.
-static uint64_t fnv_core_configs(uint64_t h) {
+static uint64_t fnv_core_configs(uint64_t h, bool include_tests = true) {
     h = fnv_value(h, g_app.core_selected);
+    if (include_tests) for (int i = 0; i < kCoreTransportBase; ++i) h = fnv_value(h, g_app.builtin_ping_ms[i]);
     h = fnv_value(h, (int)g_app.core_configs.size());
     for (const AppState::CoreConfigEntry& entry : g_app.core_configs) {
         h = fnv_cstr(h, entry.name.c_str());
         h = fnv_value(h, entry.backend);
         h = fnv_cstr(h, entry.text.c_str());
         h = fnv_value(h, entry.group);
+        if (include_tests) h = fnv_value(h, entry.last_test_ms);
     }
     h = fnv_value(h, (int)g_app.core_groups.size());
     for (const AppState::CoreGroupEntry& group : g_app.core_groups) {
@@ -506,11 +603,12 @@ static uint64_t fnv_core_configs(uint64_t h) {
     return h;
 }
 
-static uint64_t config_signature() {
+static uint64_t config_signature(bool include_tests = true) {
     uint64_t h = 1469598103934665603ull;
     h = fnv_value(h, g_app.chain_transports.size());
     for (int transport : g_app.chain_transports) h = fnv_value(h, transport);
-    h = fnv_core_configs(h);
+    h = fnv_core_configs(h, include_tests);
+    h = fnv_value(h, g_app.auto_route);
     h = fnv_value(h, g_app.protocol);
     h = fnv_value(h, g_app.backend);
     h = fnv_cstr(h, g_app.firefox_account_id);
@@ -633,7 +731,6 @@ static uint64_t config_signature() {
     return h;
 }
 
-static bool s_error_detail_visible = false;
 
 
 
@@ -652,6 +749,60 @@ static double s_telemetry_soon_until = 0.0;
 /// measured yet, it is read ten times a second: at one read a second
 /// "connected" reached the screen up to a second after the engine had said so,
 /// by which time the round trip was usually there as well.
+// UI-thread owned: changing pages or frontends does not dismiss a notice.
+static bool s_connection_error_active = false;
+static bool s_connection_error_pending = false;
+static std::string s_connection_error_last;
+static std::string s_connection_error_message;
+static std::mutex s_connection_error_queue_mutex;
+static std::string s_connection_error_queued;
+static bool s_connection_error_queued_set = false;
+void ui_post_connection_error(const char* message) {
+    {
+        std::lock_guard<std::mutex> lock(s_connection_error_queue_mutex);
+        s_connection_error_queued = message ? message : "";
+        s_connection_error_queued_set = true;
+    }
+    ui_request_redraw();
+}
+void ui_observe_connection_error(const FcaeTelemetry& telemetry) {
+    if (telemetry.state != FCAE_STATE_ERROR) {
+        s_connection_error_active = false;
+        s_connection_error_last.clear();
+        return;
+    }
+    const char* end = std::find(telemetry.last_error, telemetry.last_error + sizeof(telemetry.last_error), '\0');
+    const std::string detail(telemetry.last_error, end);
+    if (!s_connection_error_active || detail != s_connection_error_last) {
+        s_connection_error_active = true;
+        s_connection_error_last = detail;
+        s_connection_error_message = detail.empty()
+            ? "The connection could not be established. Check the logs for more details." : detail;
+        s_connection_error_pending = true;
+        ui_request_redraw();
+    }
+}
+static void ui_drain_connection_error() {
+    std::string message;
+    {
+        std::lock_guard<std::mutex> lock(s_connection_error_queue_mutex);
+        if (!s_connection_error_queued_set) return;
+        s_connection_error_queued_set = false;
+        message.swap(s_connection_error_queued);
+    }
+    // A single failed start may also be reported by telemetry. Do not re-open
+    // the same error if that path already showed it.
+    FcaeTelemetry error = {};
+    error.state = FCAE_STATE_ERROR;
+    std::snprintf(error.last_error, sizeof(error.last_error), "%s", message.c_str());
+    if (s_connection_error_active && error.last_error == s_connection_error_last) return;
+    ui_observe_connection_error(error);
+}
+bool ui_connection_error_pending() { return s_connection_error_pending; }
+const char* ui_connection_error_message() { return s_connection_error_message.c_str(); }
+void ui_dismiss_connection_error() { s_connection_error_pending = false; ui_request_redraw(); }
+
+static bool ui_auto_route_active();
 static void ui_poll_telemetry(double now) {
     const FcaeState shown = g_app.telem.state;
     const bool arriving = shown == FCAE_STATE_PROVISIONING || shown == FCAE_STATE_SCANNING
@@ -667,7 +818,7 @@ static void ui_poll_telemetry(double now) {
     FcaeTelemetry telem = {};
     telem.struct_size = sizeof(telem);
     telem.abi_version = FCAE_ABI_VERSION;
-    fcae_get_telemetry(&telem);
+    if (fcae_get_telemetry(&telem) != FCAE_OK) return;
 #if defined(ANDROID)
     android_ui_telemetry(telem);
 #endif
@@ -680,6 +831,7 @@ static void ui_poll_telemetry(double now) {
         next_lan_probe = now + 5.0;
     }
     g_app.telem = telem;
+    if (!ui_auto_route_active()) ui_observe_connection_error(telem);
     g_app.ffi_state.store(telem.state);
     g_app.ffi_connected.store(telem.state == FCAE_STATE_CONNECTED);
     g_app.last_telem_t = now;
@@ -713,6 +865,8 @@ void ui_request_redraw() {
 bool ui_runtime_ready() {
     return s_runtime_init.load(std::memory_order_acquire) == RuntimeInitState::Ready;
 }
+bool ui_runtime_finished() { return s_runtime_init.load(std::memory_order_acquire) != RuntimeInitState::Starting; }
+void ui_show_settings() { s_main_page = 0; ui_request_redraw(); }
 
 /// Finish an elevation hand-off from the window thread.
 ///
@@ -779,27 +933,6 @@ void ui_set_window_focused(bool focused) {
     s_ui_window_focused.store(focused);
 }
 
-static void update_error_detail(double now) {
-    static std::string previous_error;
-    static bool was_error = false;
-    static double deadline = 0.0;
-    const bool is_error = g_app.telem.state == FCAE_STATE_ERROR;
-    const std::string error = is_error ? g_app.telem.last_error : "";
-    if (!is_error || error.empty()) {
-        previous_error.clear();
-        was_error = is_error;
-        s_error_detail_visible = false;
-        deadline = 0.0;
-        return;
-    }
-    if (!was_error || error != previous_error) {
-        previous_error = error;
-        deadline = now + 3.0;
-    }
-    was_error = true;
-    s_error_detail_visible = now < deadline;
-}
-
 static void expire_save_status(double now) {
     static uint64_t observed_revision = 0;
     static double deadline = 0.0;
@@ -822,10 +955,37 @@ static bool firefox_requests_working();
 static void firefox_refresh_usage(double now);
 
 static void autosave_config(double now);
+static bool save_config(bool quiet);
+
+void ui_save_config() {
+    save_config(false);
+}
+
+static void ui_auto_route_tick();
+
+void ui_sync_core_test_results() {
+    bool changed = false;
+    for (int i=0; i<kCoreTransportBase; ++i) {
+        int64_t ms = -2;
+        if (ui_protocol_test_result(i, ms) && g_app.builtin_ping_ms[i] != ms) { g_app.builtin_ping_ms[i] = ms; changed = true; }
+    }
+    for (auto& entry : g_app.core_configs) {
+        fcae_core_test::Result result;
+        if (fcae_core_test::get({AppState::core_backend_id(entry.backend), entry.text}, result)
+            && result.ms >= -1 && entry.last_test_ms != result.ms) {
+            entry.last_test_ms = result.ms;
+            changed = true;
+        }
+    }
+    if (changed) save_config(true);
+    ui_auto_route_tick();
+}
 
 void ui_autosave_tick() {
-    if (s_runtime_init.load(std::memory_order_acquire) == RuntimeInitState::Ready)
+    if (s_runtime_init.load(std::memory_order_acquire) == RuntimeInitState::Ready) {
+        ui_sync_core_test_results();
         autosave_config(ui_now_seconds());
+    }
 }
 
 bool ui_should_render(bool interacting) {
@@ -841,7 +1001,7 @@ bool ui_should_render(bool interacting) {
 
     // Telemetry and locally animated sponsor frames change without input.
     ui_poll_telemetry(now);
-    update_error_detail(now);
+    ui_drain_connection_error();
     expire_save_status(now);
     expire_core_import_status(now);
     poll_sponsor();
@@ -1194,9 +1354,9 @@ static constexpr size_t kMaxCoreConfigName = 48;
 /// a corrupt file cannot ask for an unbounded resize.
 static constexpr int kMaxCoreGroups = 64;
 
-static bool transport_is_core(int transport);
-static int current_transport();
-static void apply_transport(int transport);
+bool transport_is_core(int transport);
+int current_transport();
+void apply_transport(int transport);
 
 /// Tor can run alone or as a chain hop. Psiphon can run as a standalone backend
 /// or as an exit behind another carrier.
@@ -1281,6 +1441,7 @@ static bool decode_config_text(const std::string& encoded, char* out, size_t siz
 static void apply_config_kv(const std::string& key, const std::string& val) {
     if (key == "protocol") g_app.protocol = atoi(val.c_str());
     else if (key == "backend") g_app.backend = atoi(val.c_str());
+    else if (key == "auto_route") g_app.auto_route = atoi(val.c_str()) != 0;
     else if (key == "core_transport_base") s_loaded_transport_base = atoi(val.c_str());
     else if (key == "chain_transports") {
         g_app.chain_transports = parse_chain_transports(val);
@@ -1298,6 +1459,8 @@ static void apply_config_kv(const std::string& key, const std::string& val) {
             val == "none" ? "none" : val == "image" ? "image" : "mountain");
     }
     else if (key == "background_image") g_app.background_image = background_file_name(val);
+    else if (key == "background_dim") g_app.background_dim = std::clamp(atoi(val.c_str()), 0, 100);
+    else if (key == "ui_background_opacity") g_app.ui_background_opacity = std::clamp(atoi(val.c_str()), 0, 100);
     else if (key == "background_saved") {
         // One line per picture the user added.
         const std::string name = background_file_name(val);
@@ -1343,6 +1506,7 @@ static void apply_config_kv(const std::string& key, const std::string& val) {
     }
     else if (key == "tun_engine") { int e = atoi(val.c_str()); g_app.tun_engine = (e > 0 && e < (int)fcae_tun_engine_count()) ? e : 0; }
     else if (key == "lan_sharing") g_app.lan_sharing = atoi(val.c_str()) != 0;
+    else if (key == "ui_layer") { int l = atoi(val.c_str()); g_app.ui_layer = (l == 1) ? 1 : 0; }
     else if (key == "scan_mode") g_app.scan_mode = atoi(val.c_str());
     else if (key == "ip_version") g_app.ip_version = atoi(val.c_str());
     else if (key == "quick_reconnect") g_app.quick_reconnect = atoi(val.c_str()) != 0;
@@ -1462,6 +1626,15 @@ static void apply_config_kv(const std::string& key, const std::string& val) {
     else if (key == "routes_inline_hex")
         decode_config_text(val, g_app.routes_inline, sizeof(g_app.routes_inline));
     else if (key == "core_selected") g_app.core_selected = atoi(val.c_str());
+    else if (key.rfind("builtin_ping", 0) == 0) {
+        const char* cursor = key.c_str() + strlen("builtin_ping"); char* end = nullptr;
+        const long index = strtol(cursor, &end, 10);
+        if (end != cursor && *end == '\0' && index >= 0 && index < kCoreTransportBase) {
+            char* tail = nullptr; long long value = strtoll(val.c_str(), &tail, 10);
+            if (tail != val.c_str() && *tail == '\0' && value >= -1 && value <= UINT32_MAX)
+                { g_app.builtin_ping_ms[index] = value; fcae_route_test_result_put((int32_t)index,value); }
+        }
+    }
     else if (key.rfind("core_config", 0) == 0) {
         // core_config<index>_<field>. The count key is not needed: an entry is
         // created by the fields that describe it, so a short or reordered file
@@ -1478,6 +1651,10 @@ static void apply_config_kv(const std::string& key, const std::string& val) {
         if (strcmp(end, "_name") == 0 && val.size() <= kMaxCoreConfigName) entry.name = val;
         else if (strcmp(end, "_backend") == 0) entry.backend = std::clamp(atoi(val.c_str()), 0, 2);
         else if (strcmp(end, "_group") == 0) entry.group = atoi(val.c_str());
+        else if (strcmp(end, "_ping_ms") == 0) {
+            char* tail = nullptr; const long long ms = strtoll(val.c_str(), &tail, 10);
+            if (tail && *tail == '\0' && tail != val.c_str() && ms >= -1 && ms <= UINT32_MAX) entry.last_test_ms = ms;
+        }
         else if (strcmp(end, "_text") == 0) {
             std::string text = core_text_decode(val);
             if (text.size() <= kMaxCoreConfigText) entry.text = std::move(text);
@@ -1519,18 +1696,24 @@ static bool save_config(bool quiet = false) {
     fprintf(f, "protocol=%d\n", g_app.protocol);
     fprintf(f, "background_mode=%s\n", g_app.background_mode);
     fprintf(f, "background_image=%s\n", g_app.background_image.c_str());
+    fprintf(f, "background_dim=%d\n", g_app.background_dim);
+    fprintf(f, "ui_background_opacity=%d\n", g_app.ui_background_opacity);
     for (const std::string& name : g_app.background_images) fprintf(f, "background_saved=%s\n", name.c_str());
     fprintf(f, "dns_firewall=%d\n", g_app.dns_firewall ? 1 : 0);
     fprintf(f, "backend=%d\n", g_app.backend);
+    fprintf(f, "auto_route=%d\n", g_app.auto_route ? 1 : 0);
     fprintf(f, "core_transport_base=%d\n", kCoreTransportBase);
     fprintf(f, "chain_transports=%s\n", join_chain_transports(g_app.chain_transports).c_str());
     fprintf(f, "core_selected=%d\n", g_app.core_selected);
+    for (int i = 0; i < kCoreTransportBase; ++i)
+        if (g_app.builtin_ping_ms[i] >= -1) fprintf(f, "builtin_ping%d=%lld\n", i, (long long)g_app.builtin_ping_ms[i]);
     for (size_t i = 0; i < g_app.core_configs.size(); ++i) {
         const AppState::CoreConfigEntry& entry = g_app.core_configs[i];
         fprintf(f, "core_config%zu_name=%s\n", i, entry.name.c_str());
         fprintf(f, "core_config%zu_backend=%d\n", i, entry.backend);
         fprintf(f, "core_config%zu_text=%s\n", i, core_text_encode(entry.text).c_str());
         if (entry.group >= 0) fprintf(f, "core_config%zu_group=%d\n", i, entry.group);
+        if (entry.last_test_ms >= -1) fprintf(f, "core_config%zu_ping_ms=%lld\n", i, (long long)entry.last_test_ms);
     }
     for (size_t i = 0; i < g_app.core_groups.size(); ++i) {
         const AppState::CoreGroupEntry& group = g_app.core_groups[i];
@@ -1561,6 +1744,7 @@ static bool save_config(bool quiet = false) {
     fprintf(f, "desktop_app_provider=%s\n", g_app.desktop_app_provider.c_str());
     for (const auto& path : g_app.desktop_app_paths) fprintf(f, "desktop_app_path=%s\n", core_text_encode(path).c_str());
     fprintf(f, "lan_sharing=%d\n", g_app.lan_sharing ? 1 : 0);
+    fprintf(f, "ui_layer=%d\n", g_app.ui_layer);
     fprintf(f, "scan_mode=%d\n", g_app.scan_mode);
     fprintf(f, "ip_version=%d\n", g_app.ip_version);
     fprintf(f, "quick_reconnect=%d\n", g_app.quick_reconnect ? 1 : 0);
@@ -1879,6 +2063,9 @@ static bool load_config_from(const std::string& path) {
     // which leaves a plain saved config rather than one tied to the wrong feed.
     for (AppState::CoreConfigEntry& entry : g_app.core_configs)
         if (entry.group < 0 || entry.group >= (int)g_app.core_groups.size()) entry.group = -1;
+    for (const auto& entry : g_app.core_configs)
+        if (entry.last_test_ms >= -1)
+            fcae_core_test::put({AppState::core_backend_id(entry.backend),entry.text},{entry.last_test_ms,{}});
     g_app.refresh_core_listeners();
     g_app.add_log(4, ("[ui] config loaded (" + std::to_string(applied) + " keys): " + path).c_str());
     return true;
@@ -1912,7 +2099,7 @@ static void same_line_right_aligned(float right_edge_x, float item_w, float min_
     ImGui::SameLine(0.0f, gap > min_spacing ? gap : min_spacing);
 }
 
-enum class UiIcon : uint8_t { Info, Refresh, SoundOn, SoundOff };
+enum class UiIcon : uint8_t { Info, Refresh, SoundOn, SoundOff, Update };
 
 // The round icon buttons follow the text: the whole row they sit on scales
 // with the font, and a 20 px circle next to 26 px type looked like a speck.
@@ -1923,74 +2110,115 @@ static float icon_button_size() {
 }
 
 // Shared by the About and sponsor buttons so they match Android's round icon
-// buttons. Geometry is snapped to whole pixels: strokes centred on pixel edges
-// were smeared across two columns and shimmered next to the crisp UI text.
-// The button is vertically centred on the text line it follows. Info adds a
-// white ring on top of the shared fill.
+// buttons. About, refresh and audio use the same antialiased artwork as RmlUi;
+// other glyphs use vector paths. Keep the hit target independent from the
+// inset glyph, including on high-DPI displays.
 static bool round_icon_button(const char* id, UiIcon icon, bool toggled, const char* tooltip) {
-    const float kIconButtonSize = icon_button_size();
+    const float kIconButtonSize = icon == UiIcon::Info ? std::max(25.0f, icon_button_size()) : icon_button_size();
     // Glyph geometry was authored against a 20 px circle; k rescales it.
     const float k = kIconButtonSize / 20.0f;
     const ImVec2 pos = ImGui::GetCursorScreenPos();
-    const bool clicked = ImGui::InvisibleButton(id, ImVec2(kIconButtonSize, kIconButtonSize));
+    const bool clicked = ImGui::InvisibleButton(id, ImVec2(kIconButtonSize, kIconButtonSize), ImGuiButtonFlags_EnableNav);
     const bool hovered = ImGui::IsItemHovered();
     const bool held = ImGui::IsItemActive();
     if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     UiText::ItemTooltip("%s", tooltip);
 
     const ImU32 fg = IM_COL32(241, 247, 255, 255);
-    const float cx = std::floor(pos.x) + kIconButtonSize * 0.5f;
-    const float cy = std::floor(pos.y) + kIconButtonSize * 0.5f;
+    const float cx = pos.x + kIconButtonSize * 0.5f;
+    const float cy = pos.y + kIconButtonSize * 0.5f;
     ImDrawList* const draw = ImGui::GetWindowDrawList();
     const ImVec4 base = toggled ? ImVec4(0.102f, 0.380f, 0.620f, 1.0f)
                                 : ImVec4(0.200f, 0.255f, 0.333f, 1.0f);
     const float tint = held ? -0.04f : hovered ? 0.06f : 0.0f;
     draw->AddCircleFilled(ImVec2(cx, cy), kIconButtonSize * 0.5f,
         ImGui::GetColorU32(ImVec4(base.x + tint, base.y + tint, base.z + tint, 1.0f)), 32);
-    const float kRingWidth = 1.5f * k;
-    if (icon == UiIcon::Info) {
-        draw->AddCircle(ImVec2(cx, cy), kIconButtonSize * 0.5f - kRingWidth * 0.5f, fg, 32, kRingWidth);
-    }
+    // The information glyph already has a ring. IsItemFocused() is also true
+    // after a mouse click, so drawing another circle here made a persistent
+    // double border. Give keyboard navigation a distinct outer focus outline.
+    if (ImGui::IsItemFocused() && ImGui::GetIO().NavVisible)
+        draw->AddRect(ImVec2(pos.x - 2.0f, pos.y - 2.0f),
+                      ImVec2(pos.x + kIconButtonSize + 2.0f, pos.y + kIconButtonSize + 2.0f),
+                      IM_COL32(173, 220, 255, 255), 5.0f, 0, 1.2f);
 
     switch (icon) {
-    case UiIcon::Info:
-        draw->AddRectFilled(ImVec2(cx - 1.0f * k, cy - 5.0f * k), ImVec2(cx + 1.0f * k, cy - 3.0f * k), fg);
-        draw->AddRectFilled(ImVec2(cx - 1.0f * k, cy - 1.0f * k), ImVec2(cx + 1.0f * k, cy + 5.0f * k), fg);
+    case UiIcon::Update: {
+        // Down into a tray: the one glyph that means "bring me the new build"
+        // without a word. Stroke weight matches the refresh ring beside it.
+        const float t = 1.5f * k;
+        draw->AddLine(ImVec2(cx, cy - 5.5f * k), ImVec2(cx, cy + 1.5f * k), fg, t);
+        draw->AddLine(ImVec2(cx - 2.8f * k, cy - 1.2f * k), ImVec2(cx, cy + 1.6f * k), fg, t);
+        draw->AddLine(ImVec2(cx + 2.8f * k, cy - 1.2f * k), ImVec2(cx, cy + 1.6f * k), fg, t);
+        draw->AddLine(ImVec2(cx - 4.5f * k, cy + 3.5f * k), ImVec2(cx - 4.5f * k, cy + 5.5f * k), fg, t);
+        draw->AddLine(ImVec2(cx - 4.5f * k, cy + 5.5f * k), ImVec2(cx + 4.5f * k, cy + 5.5f * k), fg, t);
+        draw->AddLine(ImVec2(cx + 4.5f * k, cy + 5.5f * k), ImVec2(cx + 4.5f * k, cy + 3.5f * k), fg, t);
         break;
+    }
+    case UiIcon::Info: {
+        // The same antialiased bitmap that RmlUi's help decorator uses.
+        // Slot 4 is independent of sponsor media, backdrop and CAPTCHA.
+        const ImTextureID help = sponsor_texture_update(fcae_icons::kHelp,
+            fcae_icons::kSize, fcae_icons::kSize, 1, kUiAboutIconSlot);
+        const float inset = kIconButtonSize / 30.0f;
+        if (help)
+            draw->AddImage(help, ImVec2(pos.x + inset, pos.y + inset),
+                           ImVec2(pos.x + kIconButtonSize - inset, pos.y + kIconButtonSize - inset));
+        else { // A device without a texture still has a legible About button.
+            draw->AddCircle(ImVec2(cx, cy), 6.8f*k, fg, 0, 1.4f*k);
+            draw->AddCircleFilled(ImVec2(cx, cy - 3.0f*k), 0.95f*k, fg, 0);
+            draw->AddLine(ImVec2(cx, cy - 0.3f*k), ImVec2(cx, cy + 3.5f*k), fg, 1.4f*k);
+        }
+        break;
+    }
     case UiIcon::Refresh: {
-        constexpr float kPi = 3.14159265f;
-        const float kRadius = 5.5f * k;
-        constexpr float kGapCentre = -kPi * 0.25f;
-        constexpr float kGapHalf = 0.5f;
-        const float a0 = kGapCentre + kGapHalf;
-        const float a1 = kGapCentre - kGapHalf + kPi * 2.0f;
-        draw->PathArcTo(ImVec2(cx, cy), kRadius, a0, a1, 24);
-        draw->PathStroke(fg, ImDrawFlags_None, 1.5f * k);
-        const ImVec2 n(cosf(a1), sinf(a1));
-        const ImVec2 t(-n.y, n.x);
-        const ImVec2 e(cx + n.x * kRadius, cy + n.y * kRadius);
-        draw->AddTriangleFilled(ImVec2(e.x + n.x * 3.0f * k, e.y + n.y * 3.0f * k),
-                                ImVec2(e.x + t.x * 3.5f * k, e.y + t.y * 3.5f * k),
-                                ImVec2(e.x - n.x * 3.0f * k, e.y - n.y * 3.0f * k), fg);
+        // Both UI layers use the same antialiased single-arrow geometry. Its
+        // own cached slot cannot overwrite sponsor, backdrop or CAPTCHA data.
+        const ImTextureID refresh = sponsor_texture_update(fcae_icons::kRefresh,
+            fcae_icons::kSize, fcae_icons::kSize, 1, kUiRefreshIconSlot);
+        const float inset = kIconButtonSize / 30.0f;
+        if (refresh)
+            draw->AddImage(refresh, ImVec2(pos.x + inset, pos.y + inset),
+                           ImVec2(pos.x + kIconButtonSize - inset, pos.y + kIconButtonSize - inset));
+        else {
+            const float r = 5.3f * k, end = 5.25f;
+            draw->PathArcTo(ImVec2(cx, cy), r, -0.05f, end, 0);
+            draw->PathStroke(fg, ImDrawFlags_None, 1.45f * k);
+            const ImVec2 n(cosf(end), sinf(end)), t(-n.y, n.x);
+            const ImVec2 e(cx + n.x * r, cy + n.y * r);
+            draw->AddTriangleFilled(ImVec2(e.x + t.x*2.4f*k, e.y + t.y*2.4f*k),
+                ImVec2(e.x - t.x*1.4f*k + n.x*2.1f*k, e.y - t.y*1.4f*k + n.y*2.1f*k),
+                ImVec2(e.x - t.x*1.4f*k - n.x*2.1f*k, e.y - t.y*1.4f*k - n.y*2.1f*k), fg);
+        }
         break;
     }
     case UiIcon::SoundOn:
     case UiIcon::SoundOff: {
-        const float ox = icon == UiIcon::SoundOn ? cx - 2.0f * k : cx;
-        draw->AddRectFilled(ImVec2(ox - 5.0f * k, cy - 2.0f * k), ImVec2(ox - 2.0f * k, cy + 2.0f * k), fg);
-        const ImVec2 cone[4] = {
-            ImVec2(ox - 2.0f * k, cy - 2.0f * k), ImVec2(ox + 2.0f * k, cy - 5.0f * k),
-            ImVec2(ox + 2.0f * k, cy + 5.0f * k), ImVec2(ox - 2.0f * k, cy + 2.0f * k),
+        const bool on = icon == UiIcon::SoundOn;
+        const ImTextureID sound = sponsor_texture_update(on ? fcae_icons::kSoundOn : fcae_icons::kSoundOff,
+            fcae_icons::kSize, fcae_icons::kSize, 1, on ? kUiSoundOnIconSlot : kUiSoundOffIconSlot);
+        if (sound) {
+            const float inset = kIconButtonSize / 30.0f;
+            draw->AddImage(sound, ImVec2(pos.x + inset, pos.y + inset),
+                           ImVec2(pos.x + kIconButtonSize - inset, pos.y + kIconButtonSize - inset));
+            break;
+        }
+        // Fallback without a texture: a closed outline avoids doubled joints.
+        const float ox = cx - 1.0f * k;
+        const float t = 1.35f * k;
+        const ImVec2 speaker[] = {
+            ImVec2(ox - 5.0f*k, cy - 2.0f*k), ImVec2(ox - 2.7f*k, cy - 2.0f*k),
+            ImVec2(ox + 0.8f*k, cy - 4.6f*k), ImVec2(ox + 0.8f*k, cy + 4.6f*k),
+            ImVec2(ox - 2.7f*k, cy + 2.0f*k), ImVec2(ox - 5.0f*k, cy + 2.0f*k)
         };
-        draw->AddConvexPolyFilled(cone, 4, fg);
+        draw->AddPolyline(speaker, 6, fg, ImDrawFlags_Closed, t);
         if (icon == UiIcon::SoundOn) {
-            draw->PathArcTo(ImVec2(ox + 2.0f * k, cy), 3.5f * k, -0.9f, 0.9f, 8);
-            draw->PathStroke(fg, ImDrawFlags_None, 1.5f * k);
-            draw->PathArcTo(ImVec2(ox + 2.0f * k, cy), 6.5f * k, -0.8f, 0.8f, 10);
-            draw->PathStroke(fg, ImDrawFlags_None, 1.5f * k);
+            draw->PathArcTo(ImVec2(ox + 1.0f*k, cy), 3.4f*k, -0.75f, 0.75f, 0);
+            draw->PathStroke(fg, ImDrawFlags_None, t);
+            draw->PathArcTo(ImVec2(ox + 1.0f*k, cy), 5.6f*k, -0.7f, 0.7f, 0);
+            draw->PathStroke(fg, ImDrawFlags_None, t);
         } else {
-            draw->AddLine(ImVec2(cx - 5.0f * k, cy - 5.0f * k), ImVec2(cx + 5.0f * k, cy + 5.0f * k),
-                          IM_COL32(239, 68, 68, 255), 1.5f * k);
+            draw->AddLine(ImVec2(ox + 3.0f*k, cy - 2.0f*k), ImVec2(ox + 6.0f*k, cy + 2.0f*k), fg, t);
+            draw->AddLine(ImVec2(ox + 6.0f*k, cy - 2.0f*k), ImVec2(ox + 3.0f*k, cy + 2.0f*k), fg, t);
         }
         break;
     }
@@ -1998,19 +2226,23 @@ static bool round_icon_button(const char* id, UiIcon icon, bool toggled, const c
     return clicked;
 }
 
-static void fmt_bytes(char* buf, size_t len, uint64_t b) {
-    if (b >= 1073741824ULL) snprintf(buf, len, "%.2f GB", (double)b / 1073741824.0);
-    else if (b >= 1048576ULL) snprintf(buf, len, "%.2f MB", (double)b / 1048576.0);
-    else if (b >= 1024ULL) snprintf(buf, len, "%.2f KB", (double)b / 1024.0);
-    else snprintf(buf, len, "%llu B", (unsigned long long)b);
+// Scale through exabytes instead of printing billions of GB in a narrow cell.
+void telemetry_format_quantity(char* buf, size_t len, uint64_t value, bool rate) {
+    static const char* const units[] = { "B", "KB", "MB", "GB", "TB", "PB", "EB" };
+    double scaled = static_cast<double>(value);
+    size_t unit = 0;
+    while (scaled >= 1024.0 && unit + 1 < sizeof(units) / sizeof(units[0])) {
+        scaled /= 1024.0;
+        ++unit;
+    }
+    if (unit == 0)
+        snprintf(buf, len, "%llu %s%s", static_cast<unsigned long long>(value), units[unit], rate ? "/s" : "");
+    else
+        snprintf(buf, len, "%.2f %s%s", scaled, units[unit], rate ? "/s" : "");
 }
 
-static void fmt_rate(char* buf, size_t len, uint64_t bps) {
-    if (bps >= 1073741824ULL) snprintf(buf, len, "%.2f GB/s", (double)bps / 1073741824.0);
-    else if (bps >= 1048576ULL) snprintf(buf, len, "%.2f MB/s", (double)bps / 1048576.0);
-    else if (bps >= 1024ULL) snprintf(buf, len, "%.2f KB/s", (double)bps / 1024.0);
-    else snprintf(buf, len, "%llu B/s", (unsigned long long)bps);
-}
+static void fmt_bytes(char* buf, size_t len, uint64_t b) { telemetry_format_quantity(buf, len, b, false); }
+static void fmt_rate(char* buf, size_t len, uint64_t bps) { telemetry_format_quantity(buf, len, bps, true); }
 
 static ImVec4 state_color(FcaeState s) {
     switch (s) {
@@ -2073,7 +2305,7 @@ static bool listener_row(const char* label, bool* enabled, ImU16* port,
                          ImU16 min_port, ImU16 max_port) {
     ImGui::PushID(label);
     // The switch carries the port, so the row is: [x] SOCKS5   port [ 1819 ]
-    const bool row_toggled = ImGui::Checkbox("##enabled", enabled);
+    const bool row_toggled = fcae::Switch("##enabled", enabled);
     // The checkbox, the label and the port field are three different heights on
     // one line. ImGui aligns them by their top edge, so at anything above the
     // default type size the label sat high against the box and the field -- the
@@ -2147,6 +2379,14 @@ static void draw_spinner(float radius, float speed) {
 }
 
 void ui_init() {
+    s_connection_error_active = s_connection_error_pending = false;
+    s_connection_error_last.clear();
+    s_connection_error_message.clear();
+    {
+        std::lock_guard<std::mutex> lock(s_connection_error_queue_mutex);
+        s_connection_error_queued.clear();
+        s_connection_error_queued_set = false;
+    }
     s_runtime_init.store(RuntimeInitState::Starting, std::memory_order_relaxed);
     s_runtime_init_thread = std::thread([] {
         // Settings first: the file parse takes milliseconds and the first
@@ -2349,7 +2589,8 @@ static bool background_load_pixels() {
         uint32_t w = 0, h = 0;
         const uint32_t size = fcae_decode_image_rgba(bytes.data(), (uint32_t)bytes.size(),
             kBackgroundMaxSide, nullptr, 0, &w, &h);
-        if (size && w && h) {
+        if (size && w && h && w <= kBackgroundMaxSide && h <= kBackgroundMaxSide &&
+            static_cast<uint64_t>(w) * h * 4 == size) {
             bg.rgba.resize(size);
             uint32_t aw = 0, ah = 0;
             if (fcae_decode_image_rgba(bytes.data(), (uint32_t)bytes.size(), kBackgroundMaxSide,
@@ -2478,6 +2719,69 @@ static bool s_background_pick_ready = false;
 static std::atomic<bool> s_background_picking{false};
 #endif
 
+static void background_pick_request(bool from_files = false);
+
+// ---- The same list, for the RmlUi page --------------------------------------
+//
+// The Dear ImGui page draws the picker inline; the RmlUi page builds markup from
+// these. Neither owns the setting: it is `background_mode` / `background_image`
+// in the config, and both pages read and write the same two keys through the
+// same helpers above.
+
+bool ui_background_custom_pixels(const uint8_t*& rgba, int& width, int& height, uint64_t& generation) {
+    rgba = nullptr; width = height = 0; generation = 0;
+    if (!background_custom_active() || !background_load_pixels()) return false;
+    rgba = s_custom_background.rgba.data();
+    width = s_custom_background.w; height = s_custom_background.h;
+    generation = s_custom_background.generation;
+    return true;
+}
+
+int ui_background_mode() {
+    if (strcmp(g_app.background_mode, "none") == 0) return 1;
+    if (strcmp(g_app.background_mode, "image") == 0) return 2;
+    return 0;
+}
+
+int ui_background_image_count() { return (int)g_app.background_images.size(); }
+
+const char* ui_background_image_name(int index) {
+    if (index < 0 || index >= (int)g_app.background_images.size()) return "";
+    return g_app.background_images[(size_t)index].c_str();
+}
+
+bool ui_background_image_active(int index) {
+    return index >= 0 && index < (int)g_app.background_images.size()
+        && strcmp(g_app.background_mode, "image") == 0
+        && g_app.background_images[(size_t)index] == g_app.background_image;
+}
+
+void ui_background_choose_preset(int preset) {
+    snprintf(g_app.background_mode, sizeof(g_app.background_mode), "%s",
+             preset == 1 ? "none" : "mountain");
+    if (preset != 1) g_app.background_image.clear();
+    background_forget_pixels();
+    s_background_note.clear();
+    save_config();
+    ui_request_redraw();
+}
+
+void ui_background_choose_image(int index) {
+    if (index < 0 || index >= (int)g_app.background_images.size()) return;
+    g_app.background_image = g_app.background_images[(size_t)index];
+    snprintf(g_app.background_mode, sizeof(g_app.background_mode), "image");
+    background_forget_pixels();
+    s_background_note.clear();
+    save_config();
+    ui_request_redraw();
+}
+
+void ui_background_remove_image(int index) { background_remove_image((size_t)index); }
+
+void ui_background_add_image() { background_pick_request(); }
+
+const char* ui_background_note() { return s_background_note.c_str(); }
+
 void ui_background_image_picked(const char* path) {
     {
         std::lock_guard<std::mutex> lock(s_background_pick_mutex);
@@ -2506,6 +2810,8 @@ static void background_pick_poll() {
     }
     background_add_image(path);
 }
+
+void ui_process_background_selection() { background_pick_poll(); }
 
 #if !defined(_WIN32) && !defined(__APPLE__) && !defined(ANDROID)
 /// Run a desktop's own file dialog and read the path it prints. Returns its
@@ -2555,7 +2861,7 @@ static int background_run_dialog(const char* const* argv, std::string& chosen) {
 /// Open the system's picker for one image. It answers through
 /// ui_background_image_picked(); the UI keeps drawing meanwhile. `from_files`
 /// matters on iOS alone, where Photos and Files are two pickers.
-static void background_pick_request(bool from_files = false) {
+static void background_pick_request(bool from_files) {
     (void)from_files;
 #if defined(FCAE_IOS)
     ios_pick_background_image(from_files);
@@ -2633,6 +2939,13 @@ static bool draw_background_picture(const ImGuiIO& io, const std::vector<uint8_t
         uv1.x = 0.5f + 0.5f * w_frac;
     }
     ImGui::GetBackgroundDrawList()->AddImage(tex, ImVec2(0.0f, 0.0f), io.DisplaySize, uv0, uv1);
+    // A black scrim over the image implements the independent darkness setting.
+    const int dim = std::clamp(g_app.background_dim, 0, 100);
+    if (dim > 0) {
+        const float a = (float)dim / 100.0f;
+        ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0.0f, 0.0f), io.DisplaySize,
+            IM_COL32(0, 0, 0, (int)(a * 255.0f)));
+    }
     return true;
 }
 
@@ -2689,13 +3002,14 @@ static void render_startup_shell(bool failed) {
                               : ImVec4(0.55f, 0.58f, 0.65f, 1.0f),
                        failed ? "INITIALIZATION FAILED" : "INITIALIZING...");
     ImGui::BeginDisabled();
-    ImGui::Button("CONNECT", ImVec2(140, 34));
+    fcae::Button("CONNECT", ImVec2(140, 34));
     ImGui::EndDisabled();
     ImGui::End();
 }
 
 void ui_frame() {
     const ImGuiIO& io = ImGui::GetIO();
+    fcae_paint::SetSurfaceOpacity(g_app.ui_background_opacity);
     // An elevation hand-off is armed on a worker and has to be finished on this
     // thread. This is the only place that keeps running: the old single call
     // site was inside the CONNECT click handler, one instant after arming the
@@ -2703,6 +3017,7 @@ void ui_frame() {
     // never fired again -- the relaunched elevated instance appeared while this
     // one went on living, which is the second window behind it.
     ui_handoff_tick();
+    ui_core_import_tick();
     background_pick_poll();
 
     // The user's text scale, applied every frame. Font size is not baked at
@@ -2745,15 +3060,17 @@ void ui_frame() {
     // behind the INITIALIZING shell.
     const bool has_background = draw_mountain_background(io);
     if (has_background) {
-        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.06f, 0.08f, 0.12f, 0.52f));
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0, 0, 0, 0));
         ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
-        ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(0.06f, 0.08f, 0.13f, 0.95f));
         ImGui::PushStyleColor(ImGuiCol_TitleBg, ImVec4(0.06f, 0.08f, 0.12f, 0.62f));
         ImGui::PushStyleColor(ImGuiCol_TitleBgActive, ImVec4(0.08f, 0.10f, 0.16f, 0.68f));
         ImGui::PushStyleColor(ImGuiCol_TitleBgCollapsed, ImVec4(0.06f, 0.08f, 0.12f, 0.52f));
     }
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(17.0f/255, 22.0f/255, 33.0f/255,
+        std::clamp(g_app.ui_background_opacity, 0, 100) / 100.0f));
     render_ui();
-    if (has_background) ImGui::PopStyleColor(6);
+    ImGui::PopStyleColor();
+    if (has_background) ImGui::PopStyleColor(5);
 
     // The connect/scan spinner keeps requesting frames while it moves; every
     // other repaint is gated on content changes in ui_should_render().
@@ -2827,271 +3144,6 @@ void ui_shutdown() {
 #endif
 }
 
-static const char* psiphon_country_name(const std::string& code) {
-    static const std::unordered_map<std::string, const char*> kCountryNames = {
-        {"AD", "Andorra"},
-        {"AE", "United Arab Emirates"},
-        {"AF", "Afghanistan"},
-        {"AG", "Antigua and Barbuda"},
-        {"AI", "Anguilla"},
-        {"AL", "Albania"},
-        {"AM", "Armenia"},
-        {"AO", "Angola"},
-        {"AQ", "Antarctica"},
-        {"AR", "Argentina"},
-        {"AS", "American Samoa"},
-        {"AT", "Austria"},
-        {"AU", "Australia"},
-        {"AW", "Aruba"},
-        {"AX", "Åland Islands"},
-        {"AZ", "Azerbaijan"},
-        {"BA", "Bosnia and Herzegovina"},
-        {"BB", "Barbados"},
-        {"BD", "Bangladesh"},
-        {"BE", "Belgium"},
-        {"BF", "Burkina Faso"},
-        {"BG", "Bulgaria"},
-        {"BH", "Bahrain"},
-        {"BI", "Burundi"},
-        {"BJ", "Benin"},
-        {"BL", "Saint Barthélemy"},
-        {"BM", "Bermuda"},
-        {"BN", "Brunei"},
-        {"BO", "Bolivia"},
-        {"BQ", "Caribbean Netherlands"},
-        {"BR", "Brazil"},
-        {"BS", "Bahamas"},
-        {"BT", "Bhutan"},
-        {"BV", "Bouvet Island"},
-        {"BW", "Botswana"},
-        {"BY", "Belarus"},
-        {"BZ", "Belize"},
-        {"CA", "Canada"},
-        {"CC", "Cocos (Keeling) Islands"},
-        {"CD", "Congo (DRC)"},
-        {"CF", "Central African Republic"},
-        {"CG", "Congo (Republic)"},
-        {"CH", "Switzerland"},
-        {"CI", "Côte d'Ivoire"},
-        {"CK", "Cook Islands"},
-        {"CL", "Chile"},
-        {"CM", "Cameroon"},
-        {"CN", "China"},
-        {"CO", "Colombia"},
-        {"CR", "Costa Rica"},
-        {"CU", "Cuba"},
-        {"CV", "Cape Verde"},
-        {"CW", "Curaçao"},
-        {"CX", "Christmas Island"},
-        {"CY", "Cyprus"},
-        {"CZ", "Czechia"},
-        {"DE", "Germany"},
-        {"DJ", "Djibouti"},
-        {"DK", "Denmark"},
-        {"DM", "Dominica"},
-        {"DO", "Dominican Republic"},
-        {"DZ", "Algeria"},
-        {"EC", "Ecuador"},
-        {"EE", "Estonia"},
-        {"EG", "Egypt"},
-        {"EH", "Western Sahara"},
-        {"ER", "Eritrea"},
-        {"ES", "Spain"},
-        {"ET", "Ethiopia"},
-        {"FI", "Finland"},
-        {"FJ", "Fiji"},
-        {"FK", "Falkland Islands"},
-        {"FM", "Micronesia"},
-        {"FO", "Faroe Islands"},
-        {"FR", "France"},
-        {"GA", "Gabon"},
-        {"GB", "United Kingdom"},
-        {"GD", "Grenada"},
-        {"GE", "Georgia"},
-        {"GF", "French Guiana"},
-        {"GG", "Guernsey"},
-        {"GH", "Ghana"},
-        {"GI", "Gibraltar"},
-        {"GL", "Greenland"},
-        {"GM", "Gambia"},
-        {"GN", "Guinea"},
-        {"GP", "Guadeloupe"},
-        {"GQ", "Equatorial Guinea"},
-        {"GR", "Greece"},
-        {"GS", "South Georgia"},
-        {"GT", "Guatemala"},
-        {"GU", "Guam"},
-        {"GW", "Guinea-Bissau"},
-        {"GY", "Guyana"},
-        {"HK", "Hong Kong"},
-        {"HM", "Heard and McDonald Islands"},
-        {"HN", "Honduras"},
-        {"HR", "Croatia"},
-        {"HT", "Haiti"},
-        {"HU", "Hungary"},
-        {"ID", "Indonesia"},
-        {"IE", "Ireland"},
-        {"IL", "Israel"},
-        {"IM", "Isle of Man"},
-        {"IN", "India"},
-        {"IO", "British Indian Ocean Territory"},
-        {"IQ", "Iraq"},
-        {"IR", "Iran"},
-        {"IS", "Iceland"},
-        {"IT", "Italy"},
-        {"JE", "Jersey"},
-        {"JM", "Jamaica"},
-        {"JO", "Jordan"},
-        {"JP", "Japan"},
-        {"KE", "Kenya"},
-        {"KG", "Kyrgyzstan"},
-        {"KH", "Cambodia"},
-        {"KI", "Kiribati"},
-        {"KM", "Comoros"},
-        {"KN", "Saint Kitts and Nevis"},
-        {"KP", "North Korea"},
-        {"KR", "South Korea"},
-        {"KW", "Kuwait"},
-        {"KY", "Cayman Islands"},
-        {"KZ", "Kazakhstan"},
-        {"LA", "Laos"},
-        {"LB", "Lebanon"},
-        {"LC", "Saint Lucia"},
-        {"LI", "Liechtenstein"},
-        {"LK", "Sri Lanka"},
-        {"LR", "Liberia"},
-        {"LS", "Lesotho"},
-        {"LT", "Lithuania"},
-        {"LU", "Luxembourg"},
-        {"LV", "Latvia"},
-        {"LY", "Libya"},
-        {"MA", "Morocco"},
-        {"MC", "Monaco"},
-        {"MD", "Moldova"},
-        {"ME", "Montenegro"},
-        {"MF", "Saint Martin"},
-        {"MG", "Madagascar"},
-        {"MH", "Marshall Islands"},
-        {"MK", "North Macedonia"},
-        {"ML", "Mali"},
-        {"MM", "Myanmar"},
-        {"MN", "Mongolia"},
-        {"MO", "Macao"},
-        {"MP", "Northern Mariana Islands"},
-        {"MQ", "Martinique"},
-        {"MR", "Mauritania"},
-        {"MS", "Montserrat"},
-        {"MT", "Malta"},
-        {"MU", "Mauritius"},
-        {"MV", "Maldives"},
-        {"MW", "Malawi"},
-        {"MX", "Mexico"},
-        {"MY", "Malaysia"},
-        {"MZ", "Mozambique"},
-        {"NA", "Namibia"},
-        {"NC", "New Caledonia"},
-        {"NE", "Niger"},
-        {"NF", "Norfolk Island"},
-        {"NG", "Nigeria"},
-        {"NI", "Nicaragua"},
-        {"NL", "Netherlands"},
-        {"NO", "Norway"},
-        {"NP", "Nepal"},
-        {"NR", "Nauru"},
-        {"NU", "Niue"},
-        {"NZ", "New Zealand"},
-        {"OM", "Oman"},
-        {"PA", "Panama"},
-        {"PE", "Peru"},
-        {"PF", "French Polynesia"},
-        {"PG", "Papua New Guinea"},
-        {"PH", "Philippines"},
-        {"PK", "Pakistan"},
-        {"PL", "Poland"},
-        {"PM", "Saint Pierre and Miquelon"},
-        {"PN", "Pitcairn"},
-        {"PR", "Puerto Rico"},
-        {"PS", "Palestine"},
-        {"PT", "Portugal"},
-        {"PW", "Palau"},
-        {"PY", "Paraguay"},
-        {"QA", "Qatar"},
-        {"RE", "Réunion"},
-        {"RO", "Romania"},
-        {"RS", "Serbia"},
-        {"RU", "Russia"},
-        {"RW", "Rwanda"},
-        {"SA", "Saudi Arabia"},
-        {"SB", "Solomon Islands"},
-        {"SC", "Seychelles"},
-        {"SD", "Sudan"},
-        {"SE", "Sweden"},
-        {"SG", "Singapore"},
-        {"SH", "Saint Helena"},
-        {"SI", "Slovenia"},
-        {"SJ", "Svalbard and Jan Mayen"},
-        {"SK", "Slovakia"},
-        {"SL", "Sierra Leone"},
-        {"SM", "San Marino"},
-        {"SN", "Senegal"},
-        {"SO", "Somalia"},
-        {"SR", "Suriname"},
-        {"SS", "South Sudan"},
-        {"ST", "São Tomé and Príncipe"},
-        {"SV", "El Salvador"},
-        {"SX", "Sint Maarten"},
-        {"SY", "Syria"},
-        {"SZ", "Eswatini"},
-        {"TC", "Turks and Caicos Islands"},
-        {"TD", "Chad"},
-        {"TF", "French Southern Territories"},
-        {"TG", "Togo"},
-        {"TH", "Thailand"},
-        {"TJ", "Tajikistan"},
-        {"TK", "Tokelau"},
-        {"TL", "Timor-Leste"},
-        {"TM", "Turkmenistan"},
-        {"TN", "Tunisia"},
-        {"TO", "Tonga"},
-        {"TR", "Turkey"},
-        {"TT", "Trinidad and Tobago"},
-        {"TV", "Tuvalu"},
-        {"TW", "Taiwan"},
-        {"TZ", "Tanzania"},
-        {"UA", "Ukraine"},
-        {"UG", "Uganda"},
-        {"UM", "U.S. Minor Outlying Islands"},
-        {"US", "United States"},
-        {"UY", "Uruguay"},
-        {"UZ", "Uzbekistan"},
-        {"VA", "Vatican City"},
-        {"VC", "Saint Vincent and the Grenadines"},
-        {"VE", "Venezuela"},
-        {"VG", "British Virgin Islands"},
-        {"VI", "U.S. Virgin Islands"},
-        {"VN", "Vietnam"},
-        {"VU", "Vanuatu"},
-        {"WF", "Wallis and Futuna"},
-        {"WS", "Samoa"},
-        {"YE", "Yemen"},
-        {"YT", "Mayotte"},
-        {"ZA", "South Africa"},
-        {"ZM", "Zambia"},
-        {"ZW", "Zimbabwe"}
-    };
-    auto it = kCountryNames.find(code);
-    return (it != kCountryNames.end()) ? it->second : nullptr;
-}
-
-static std::string psiphon_region_label(const std::string& code) {
-    if (code.empty()) return "Auto";
-    const char* name = psiphon_country_name(code);
-    if (name) {
-        return std::string(name) + " (" + code + ")";
-    }
-    return code;
-}
-
 static const char* const kLinkUrSignup = "https://ur.io/c?bonus=HZ0G13";
 
 // https only, host-allowlisted, exec'd as one argv entry (never shell text).
@@ -3146,6 +3198,13 @@ static void open_link(const char* url) {
     if (open_external_url(url)) return;
     ImGui::SetClipboardText(url);
     g_app.add_log(FCAE_LOG_WARN, "[ui] could not open the link in a browser; it is on the clipboard");
+}
+
+void ui_open_sponsor_link(bool policy) {
+    const char* url = policy || !s_sponsor.available
+        ? "https://github.com/FCFlenkchy/FCAE_VPN/blob/main/SPONSOR_POLICY.md"
+        : s_sponsor.destination_url;
+    if (url && strncmp(url, "https://", 8) == 0) open_link(url);
 }
 
 static ImVec2 viewport_center() {
@@ -3284,7 +3343,7 @@ static bool s_firefox_add_should_close = false;
 static bool s_firefox_code_should_close = false;
 static bool s_firefox_unblock_required = false;
 static bool s_firefox_email_link = false;
-static bool s_chain_editor_popup_open = false;
+static bool s_protocol_editor_popup_open = false;
 static int s_protocol_draft = 0;
 static std::vector<int> s_chain_draft;
 
@@ -3380,11 +3439,11 @@ static void firefox_account_rows(const std::string& root) {
         ImGui::TextUnformatted(email.c_str());
         ImGui::TextDisabled("Usage: %s", account.monthly_usage.empty() ? "Unavailable" : account.monthly_usage.c_str());
         ImGui::BeginDisabled(selected);
-        if (ImGui::SmallButton(selected ? "Selected" : "Use")) firefox_select_account(account);
+        if (fcae::SmallButton(selected ? "Selected" : "Use")) firefox_select_account(account);
         ImGui::EndDisabled();
         ImGui::SameLine();
         ImGui::BeginDisabled(g_app.firefox_job != 0);
-        if (ImGui::SmallButton("Remove")) {
+        if (fcae::SmallButton("Remove")) {
             s_firefox_removing_account_id = account.id;
             g_app.firefox_remove_in_flight = true;
             firefox_submit("{\"op\":\"remove\",\"data_dir\":\"" + root
@@ -3395,20 +3454,58 @@ static void firefox_account_rows(const std::string& root) {
         ImGui::Separator();
         ImGui::PopID();
     }
-    if (g_app.firefox_pending_id[0] && ImGui::Button("Continue verification")) {
+    if (g_app.firefox_pending_id[0] && fcae::Button("Continue verification")) {
         s_firefox_code_popup_open = true;
     }
-    if (s_firefox_unblock_required && ImGui::Button("Continue sign-in with emailed code")) {
+    if (s_firefox_unblock_required && fcae::Button("Continue sign-in with emailed code")) {
         s_firefox_code_popup_open = true;
     }
     ImGui::BeginDisabled(g_app.firefox_job != 0);
-    if (ImGui::Button("Add new account")) {
+    if (fcae::Button("Add new account")) {
         firefox_clear_login_form();
         s_firefox_add_popup_open = true;
         s_firefox_add_should_close = false;
     }
     ImGui::EndDisabled();
     ImGui::Spacing();
+}
+
+#include "fcae_ui/shared/region_labels.h"
+
+// The discovery cache is shared by both frontends; never rewrite the selected
+// identifier just because a provider temporarily omits it from its list.
+std::vector<std::string> ui_psiphon_regions() {
+    static std::vector<std::string> codes;
+    static bool seeded=false;
+    static double last_poll=-100;
+    auto add_list = [&](const char* input) {
+        bool added=false; std::string text=input ? input : ""; size_t start=0;
+        while(start<=text.size()) {
+            const auto end=text.find(',',start);
+            std::string code=RegionUi::upper(text.substr(start,end==std::string::npos ? end : end-start));
+            code.erase(0,code.find_first_not_of(" \t\r\n"));
+            const auto last=code.find_last_not_of(" \t\r\n"); if(last!=std::string::npos)code.erase(last+1);
+            if(code.size()==2 && code[0]>='A' && code[0]<='Z' && code[1]>='A' && code[1]<='Z' &&
+               std::find(codes.begin(),codes.end(),code)==codes.end()) { codes.push_back(code); added=true; }
+            if(end==std::string::npos) break; start=end+1;
+        }
+        return added;
+    };
+    if(!seeded) { seeded=true; add_list(g_app.psiphon_region_list); }
+    const double now=ui_now_seconds();
+    if(now-last_poll>=2.0) {
+        last_poll=now; char buf[2048]{}; fcae_psiphon_regions(buf,(uint32_t)sizeof(buf));
+        if(add_list(buf)) {
+            std::sort(codes.begin(),codes.end()); std::string joined;
+            for(const auto& c:codes) { if(!joined.empty())joined+=","; joined+=c; }
+            snprintf(g_app.psiphon_region_list,sizeof(g_app.psiphon_region_list),"%s",joined.c_str());
+            ui_save_config();
+        }
+    }
+    std::vector<std::string> result={""}; result.insert(result.end(),codes.begin(),codes.end());
+    std::string selected=RegionUi::upper(g_app.psiphon_region);
+    if(!selected.empty() && std::find(result.begin(),result.end(),selected)==result.end())result.push_back(selected);
+    return result;
 }
 
 #include "shared_account_ui.h"
@@ -3451,7 +3548,9 @@ static uint64_t firefox_account_submit(const std::string& request) {
     if (end == std::string::npos) return 0;
     std::string with_transport = request;
     with_transport.insert(end, std::string(",\"transport\":\"") + transport + "\"");
-    return fcae_firefox_account_submit(with_transport.c_str());
+    const uint64_t job=fcae_firefox_account_submit(with_transport.c_str());
+    std::fill(with_transport.begin(),with_transport.end(),'\0');
+    return job;
 }
 
 static void firefox_submit(const std::string& request, const char* pending) {
@@ -3836,7 +3935,7 @@ static void render_firefox_captcha_content() {
         ImGui::TextWrapped("The CAPTCHA image is unavailable or uses an unsupported format.");
     }
     UiText::InputText("CAPTCHA answer", g_app.firefox_captcha_answer, sizeof(g_app.firefox_captcha_answer));
-    if (ImGui::Button("Submit CAPTCHA answer")) {
+    if (fcae::Button("Submit CAPTCHA answer")) {
         if (fcae_firefox_captcha_answer(g_app.firefox_captcha_id, g_app.firefox_captcha_answer)) {
             g_app.firefox_captcha_answer[0] = 0;
             set_firefox_status("CAPTCHA answer submitted; continuing Firefox account sign-in");
@@ -3894,7 +3993,7 @@ static void render_firefox_captcha_popup() {
     // longest sentence -- sizing to prose here produced a 885 px window.
     ImGui::SetNextWindowSize(ImVec2(480, 0), ImGuiCond_Appearing);
     constrain_modal();
-    if (!ImGui::BeginPopupModal(name, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+    if (!fcae_fullscreen_modal(name, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
     if (!g_app.firefox_captcha_id) {
         ImGui::CloseCurrentPopup();
     } else {
@@ -3946,12 +4045,7 @@ static constexpr float kCoreTagGap = 8.0f;
 /// settings dialog that manages them says, where the choice between Xray and
 /// sing-box is being made; a protocol chooser offers a route, and a row that
 /// carried its core there would read as a different protocol per entry.
-struct TransportLabels {
-    std::vector<std::string> names;
-    std::vector<const char*> pointers;
-};
-
-static void transport_labels(TransportLabels& labels) {
+void transport_labels(TransportLabels& labels, bool visual_order) {
     const size_t count = (size_t)kCoreTransportBase + g_app.core_configs.size();
     labels.names.clear();
     labels.names.reserve(count);
@@ -3960,18 +4054,19 @@ static void transport_labels(TransportLabels& labels) {
     }
     for (size_t i = 0; i < g_app.core_configs.size(); ++i) {
         const std::string& name = g_app.core_configs[i].name;
-        labels.names.push_back(name.empty() ? "Saved config " + std::to_string(i + 1) : std::string(UiText::rtl(name)));
+        labels.names.push_back(name.empty() ? "Saved config " + std::to_string(i + 1) : (visual_order ? std::string(UiText::rtl(name)) : name));
     }
     labels.pointers.clear();
     labels.pointers.reserve(labels.names.size());
     for (const std::string& name : labels.names) labels.pointers.push_back(name.c_str());
 }
 
-static bool transport_is_core(int transport) {
+bool transport_is_core(int transport) {
     return transport >= kCoreTransportBase;
 }
 
-static int current_transport() {
+int current_transport() {
+    if (g_app.auto_route) return -1;
     // A saved config is the main protocol exactly when core_selected names one.
     if ((g_app.backend >= 3 && g_app.backend <= 5)) {
         if (g_app.core_selected >= 0 && g_app.core_selected < (int)g_app.core_configs.size())
@@ -3999,7 +4094,9 @@ static int transport_carrier(int transport) {
     return 0;
 }
 
-static void apply_transport(int transport) {
+void apply_transport(int transport) {
+    if (transport == -1) { g_app.auto_route = true; return; }
+    g_app.auto_route = false;
     if (transport_is_core(transport)) {
         const int index = transport - kCoreTransportBase;
         if (index >= 0 && index < (int)g_app.core_configs.size()) {
@@ -4028,6 +4125,169 @@ static void apply_transport(int transport) {
     }
 }
 
+// A complete config is parsed and owned by Rust before the worker starts.
+// This keeps all FcaeConfig pointers on the UI thread and keeps the configured
+// chain in each candidate snapshot. The native engine currently reserves idle
+// engines, so an attempt while connected fails rather than disturbing a VPN.
+namespace {
+struct RouteTestJob {
+    int transport; void* handle; int backend; std::string text;
+    RouteTestJob(int t, void* h, int b, std::string value) : transport(t), handle(h), backend(b), text(std::move(value)) {}
+    RouteTestJob(const RouteTestJob&) = delete;
+    RouteTestJob& operator=(const RouteTestJob&) = delete;
+    RouteTestJob(RouteTestJob&& other) noexcept : transport(other.transport), handle(other.handle), backend(other.backend), text(std::move(other.text)) { other.handle = nullptr; }
+    ~RouteTestJob() { if (handle) fcae_test_route_discard(handle); }
+};
+// State is owned by the UI thread except for the atomic completion/cancel flags.
+// An attempt owns its snapshots and drains the temporary supervisor before it
+// publishes completion. Cancel prevents further attempts and the final start.
+struct AutoRouteState {
+    std::atomic<bool> active{false};
+    std::atomic<bool> cancel{false};
+    std::atomic<int> result{-2}; // -2 running, -1 no candidate, -3 cancelled
+    uint64_t signature = 0;
+};
+AutoRouteState& auto_route_state() { static auto* s = new AutoRouteState; return *s; }
+bool start_protocol_jobs(const std::vector<int>& transports, bool automatic = false) {
+    if (transports.empty()) return false;
+    const int state = g_app.ffi_state.load();
+    if (g_app.start_busy.load() || state == FCAE_STATE_CONNECTED || state == FCAE_STATE_RECONNECTING ||
+        state == FCAE_STATE_PROVISIONING || state == FCAE_STATE_SCANNING || state == FCAE_STATE_CONNECTING) {
+        ui_post_connection_error("Disconnect and wait for cleanup before testing routes.");
+        return false;
+    }
+    if (!fcae_core_test::try_begin()) return false;
+    const int old_backend = g_app.backend, old_protocol = g_app.protocol, old_selected = g_app.core_selected;
+    const bool old_h2 = g_app.h2_enabled, old_auto = g_app.auto_route;
+    std::vector<RouteTestJob> jobs;
+    try {
+        for (int transport : transports) {
+            if (transport < 0 || transport >= kCoreTransportBase + (int)g_app.core_configs.size()) continue;
+            apply_transport(transport);
+            FcaeConfig cfg = g_app.to_config();
+            // Match the normal connection's portable paths. The Rust prepare
+            // call copies these strings synchronously before locals disappear.
+            const std::string config_path = resolve_data_path(g_app.config_path);
+            const std::string root = data_dir();
+            const std::string psi_dir = resolve_data_path(g_app.psiphon_data_dir);
+            std::string embedded;
+            if (FILE* file = open_cfg(join_path(root, "psiphon_servers.txt"), "rb")) {
+                char bytes[16384]; size_t count;
+                while ((count = fread(bytes, 1, sizeof(bytes), file)) > 0) embedded.append(bytes, count);
+                fclose(file);
+            }
+            cfg.config_path = config_path.c_str(); cfg.data_dir = root.c_str();
+            cfg.psiphon.data_root_dir = psi_dir.empty() ? nullptr : psi_dir.c_str();
+            cfg.psiphon.embedded_server_list = embedded.empty() ? nullptr : embedded.c_str();
+            void* handle = nullptr;
+            RouteTestJob job{transport, nullptr, 0, {}};
+            if (transport >= kCoreTransportBase) {
+                const auto& entry = g_app.core_configs[(size_t)(transport - kCoreTransportBase)];
+                job.backend = AppState::core_backend_id(entry.backend); job.text = entry.text;
+            }
+            if (fcae_test_route_prepare(&cfg, &handle) == FCAE_OK && handle) { job.handle = handle; jobs.push_back(std::move(job)); }
+            else {
+                const char* message = fcae_last_error();
+                if (transport >= kCoreTransportBase) {
+                    fcae_core_test::put({job.backend,job.text},{-1,message ? message : "Invalid route"});
+                } else {
+                    fcae_route_test_result_put(transport,-1);
+                }
+            }
+        }
+        g_app.backend = old_backend; g_app.protocol = old_protocol; g_app.core_selected = old_selected; g_app.h2_enabled = old_h2; g_app.auto_route = old_auto;
+        if (jobs.empty()) { fcae_core_test::finish(); ui_request_redraw(); return false; }
+        if (automatic) {
+            auto& state = auto_route_state();
+            state.signature = config_signature(false);
+            state.cancel.store(false); state.result.store(-2); state.active.store(true);
+            g_app.start_busy.store(true);
+        }
+        std::string routing;
+#if !defined(ANDROID) && !defined(FCAE_IOS)
+        if (automatic) routing = PlatformAppRouting::connection_policy();
+#endif
+        std::thread([jobs = std::move(jobs), automatic, routing = std::move(routing)]() mutable {
+            int chosen = -1;
+            for (auto& job : jobs) {
+                if (automatic && auto_route_state().cancel.load()) break;
+                uint32_t ms = UINT32_MAX;
+                FcaeStatus status;
+#if !defined(ANDROID) && !defined(FCAE_IOS)
+                if (automatic) {
+                    // Cancellation can land after the loop's check but before
+                    // the FFI has installed a session. A single stop request
+                    // then sees nothing to stop. Keep issuing the idempotent,
+                    // non-blocking abort until this attempt has returned; join
+                    // before another attempt or connection can begin.
+                    std::atomic<bool> attempt_done{false};
+                    std::thread cancel_watch;
+                    try {
+                        cancel_watch = std::thread([&attempt_done] {
+                            while (!attempt_done.load()) {
+                                if (auto_route_state().cancel.load()) fcae_stop_begin();
+                                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                            }
+                        });
+                    } catch (...) {
+                        fcae_test_route_discard(job.handle);
+                        job.handle = nullptr;
+                        g_app.add_log(FCAE_LOG_ERROR, "[auto] Unable to start cancellation monitor");
+                        break;
+                    }
+                    status = fcae_auto_route_run(job.handle, routing.c_str(), &ms);
+                    attempt_done.store(true);
+                    cancel_watch.join();
+                } else
+#endif
+                    status = fcae_test_route_run(job.handle, &ms);
+                job.handle = nullptr;
+                const int64_t value = status == FCAE_OK && ms != UINT32_MAX ? (int64_t)ms : -1;
+                const char* message = status == FCAE_OK ? "" : fcae_last_error();
+                if (automatic) {
+                    std::string line = "[auto] Route " + std::to_string(job.transport) +
+                        (value >= 0 ? " passed" : " failed");
+                    if (value < 0 && message && *message) line += ": " + std::string(message);
+                    g_app.add_log(value >= 0 ? FCAE_LOG_INFO : FCAE_LOG_WARN, line.c_str());
+                }
+                if (job.transport >= kCoreTransportBase) {
+                    fcae_core_test::put({job.backend,job.text},{value,message ? message : "Test failed"});
+                } else {
+                    fcae_route_test_result_put(job.transport,value);
+                }
+                ui_request_redraw();
+                if (automatic && value >= 0) { chosen = job.transport; break; }
+            }
+            fcae_core_test::finish();
+            if (automatic) auto_route_state().result.store(auto_route_state().cancel.load() ? -3 : chosen);
+            ui_request_redraw();
+        }).detach();
+        return true;
+    } catch (...) {
+        g_app.backend = old_backend; g_app.protocol = old_protocol; g_app.core_selected = old_selected; g_app.h2_enabled = old_h2; g_app.auto_route = old_auto;
+        if (automatic) { auto_route_state().active.store(false); g_app.start_busy.store(false); }
+        fcae_core_test::finish(); return false;
+    }
+}
+}
+static bool ui_auto_route_active() { return auto_route_state().active.load(); }
+bool ui_test_protocol(int transport) { return start_protocol_jobs({transport}); }
+bool ui_test_all_protocols() {
+    std::vector<int> jobs; for (int i = 0; i < kCoreTransportBase + (int)g_app.core_configs.size(); ++i) jobs.push_back(i);
+    return start_protocol_jobs(jobs);
+}
+bool ui_protocol_test_result(int transport, int64_t& ms) {
+    if (transport < 0) return false;
+    if (transport < kCoreTransportBase) {
+        if (!fcae_route_test_result_get(transport,&ms)) ms=g_app.builtin_ping_ms[transport];
+        return ms >= -1;
+    }
+    const auto* entry = g_app.core_config_at(transport); if (!entry) return false;
+    fcae_core_test::Result result;
+    if (fcae_core_test::get({AppState::core_backend_id(entry->backend), entry->text}, result)) { ms=result.ms; return true; }
+    ms = entry->last_test_ms; return ms >= -1;
+}
+
 static ImVec2 modal_size(float width, float height) {
     const ImVec2 work = ImGui::GetMainViewport()->WorkSize;
     return ImVec2(std::max(1.0f, std::min(width, work.x - 24.0f)),
@@ -4038,11 +4298,39 @@ static void constrain_modal() {
     ImGui::SetNextWindowSizeConstraints(ImVec2(1, 1), modal_size(10000.0f, 10000.0f));
 }
 
+/// The protocol dialog, opened from the Protocol button on the card. It is the
+/// only place the route and the chain of extra exits are edited, and both
+/// drafts start from what the session has now -- Add exit appends to the chain
+/// as it stands rather than to an empty list.
 static void open_protocol_editor() {
     s_protocol_draft = current_transport();
     s_chain_draft = g_app.chain_transports;
-    s_chain_editor_popup_open = true;
+    s_protocol_editor_popup_open = true;
 }
+
+#if defined(FCAE_UI_TESTING)
+static bool s_preview_protocol_routes = false;
+void fcae_preview_open_protocol_top() { apply_transport(-1); open_protocol_editor(); }
+void fcae_preview_open_protocol_builtin() { apply_transport(0); open_protocol_editor(); }
+void fcae_preview_open_connection_info() { s_connection_info_popup_open = true; }
+void fcae_preview_open_protocol_routes() {
+    g_app.core_configs.clear(); g_app.core_groups.clear();
+    AppState::CoreGroupEntry group; group.name = "Example subscription"; group.url = "https://example.com/feed";
+    g_app.core_groups.push_back(group);
+    for (int i = 0; i < 3; ++i) {
+        AppState::CoreConfigEntry entry;
+        entry.name = i == 0 ? "Saved config" : i == 1 ? "Example subscription server" : "Backup server";
+        entry.text = "fixture-" + std::to_string(i); entry.backend = i; entry.group = i ? 0 : -1;
+        entry.last_test_ms = i == 0 ? 47 : i == 1 ? 82 : -1; g_app.core_configs.push_back(std::move(entry));
+    }
+    s_preview_protocol_routes = true; open_protocol_editor();
+}
+void fcae_preview_open_protocol_selected_config(int index) {
+    fcae_preview_open_protocol_routes();
+    apply_transport(kCoreTransportBase + index);
+    open_protocol_editor();
+}
+#endif
 
 // ---- Saved Xray / sing-box / Mihomo configs --------------------------------
 //
@@ -4095,6 +4383,9 @@ enum CoreFetchOrigin { kCoreFetchList, kCoreFetchManage, kCoreFetchImport };
 static CoreFetchOrigin s_core_fetch_origin = kCoreFetchList;
 /// Which groups the saved-configs list shows opened, by position.
 static std::vector<char> s_core_group_open;
+#if defined(FCAE_UI_TESTING)
+static ImVec4 s_preview_group_button{};
+#endif
 /// A group the list scrolls to the next time it is drawn, or -1: the one an
 /// import just made, which may be below everything that was already there.
 static int s_core_group_reveal = -1;
@@ -4163,6 +4454,55 @@ static void open_core_configs() {
     // Neither is a clipboard nobody was there to see arrive.
     s_core_paste_pending = false;
 }
+
+#if defined(FCAE_UI_TESTING)
+// Headless fixture only: the real dialog renders these example entries.
+void fcae_preview_open_core_configs() {
+    g_app.core_configs.clear();
+    for (int i = 0; i < 3; ++i) {
+        AppState::CoreConfigEntry entry;
+        entry.name = i == 0 ? "Example Xray" : i == 1 ? "Example sing-box" : "Example Mihomo";
+        entry.backend = i;
+        entry.text = "example only";
+        g_app.core_configs.push_back(std::move(entry));
+    }
+    open_core_configs();
+}
+void fcae_preview_core_group() {
+    fcae_preview_open_core_configs();
+    g_app.core_groups.clear();
+    AppState::CoreGroupEntry group; group.name="Example subscription with a very long name that must be truncated on narrow screens"; group.url="https://example.com/feed";
+    g_app.core_groups.push_back(group);
+    for (size_t i=0;i<g_app.core_configs.size();++i) {
+        g_app.core_configs[i].text="example " + std::to_string(i);
+        if (i > 0) g_app.core_configs[i].name="Example config with a very long name that must be truncated on narrow screens";
+        g_app.core_configs[i].group=i==0?-1:0;
+    }
+    s_core_group_open.assign(1,0); s_preview_group_button=ImVec4();
+    fcae_core_test::clear();
+}
+bool fcae_preview_group_button(float* x,float* y) {
+    if (s_preview_group_button.z<=s_preview_group_button.x || s_preview_group_button.w<=s_preview_group_button.y) return false;
+    *x=(s_preview_group_button.x+s_preview_group_button.z)*0.5f;
+    *y=(s_preview_group_button.y+s_preview_group_button.w)*0.5f; return true;
+}
+bool fcae_preview_group_test_ok() {
+    if (g_app.core_configs.size()!=3 || s_core_group_open.empty() || !s_core_group_open[0] || fcae_core_test::busy()) return false;
+    fcae_core_test::Result one,two,other;
+    const auto& a=g_app.core_configs[0]; const auto& b=g_app.core_configs[1]; const auto& c=g_app.core_configs[2];
+    return fcae_core_test::get({AppState::core_backend_id(b.backend),b.text},one) && one.ms==-1 &&
+           fcae_core_test::get({AppState::core_backend_id(c.backend),c.text},two) && two.ms==-1 &&
+           !fcae_core_test::get({AppState::core_backend_id(a.backend),a.text},other);
+}
+void fcae_preview_run_core_tests(bool all) {
+    std::vector<fcae_core_test::Config> jobs;
+    for (size_t i = 0; i < g_app.core_configs.size() && (all || i == 0); ++i)
+        jobs.push_back({AppState::core_backend_id(g_app.core_configs[i].backend), g_app.core_configs[i].text});
+    fcae_core_test::start(std::move(jobs));
+    for (int i = 0; i < 200 && fcae_core_test::busy(); ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+}
+#endif
 
 /// Open the editor on `row`, or on a config that does not exist yet (`-1`).
 static void open_core_editor(int row) {
@@ -4612,6 +4952,40 @@ static bool validate_subscription_profile(const std::string& text, int backend,
     return true;
 }
 
+bool ui_core_save(int row, const std::string& raw_name, int backend, const std::string& text, std::string& error) {
+    if (row < -1 || row >= (int)g_app.core_configs.size() || backend < 0 || backend > 2) {
+        error = "The config changed. Reopen the editor."; return false;
+    }
+    if (row == -1 && g_app.core_configs.size() >= (size_t)kMaxCoreConfigs) {
+        error = "The saved config limit has been reached."; return false;
+    }
+    std::string name = trim_subscription_text(raw_name);
+    if (name.size() > kMaxCoreConfigName || std::any_of(name.begin(), name.end(), [](unsigned char c){ return std::iscntrl(c); })) {
+        error = "Name must be at most 48 bytes and contain no control characters."; return false;
+    }
+    if (!name.empty() && !core_config_name_free(name.c_str(), row)) {
+        error = "Another config already uses that name."; return false;
+    }
+    if (!validate_subscription_profile(text, backend, error)) return false;
+    if (name.empty()) name = core_auto_name(text, backend, [&](const std::string& candidate) { return !core_config_name_free(candidate.c_str(), row); });
+    AppState::CoreConfigEntry entry;
+    entry.name = std::move(name); entry.backend = backend; entry.text = text;
+    if (row >= 0) {
+        const auto& previous = g_app.core_configs[(size_t)row];
+        entry.group = previous.group;
+        if (previous.backend == backend && previous.text == text) entry.last_test_ms = previous.last_test_ms;
+        g_app.core_configs[(size_t)row] = std::move(entry);
+    }
+    else g_app.core_configs.push_back(std::move(entry));
+    g_app.refresh_core_listeners(); ui_save_config(); error.clear(); return true;
+}
+
+bool ui_core_remove(int row) {
+    if (row < 0 || row >= (int)g_app.core_configs.size()) return false;
+    g_app.core_configs.erase(g_app.core_configs.begin() + row);
+    core_configs_forget(row); g_app.refresh_core_listeners(); ui_save_config(); return true;
+}
+
 /// Why configs past the end of the list were left out.
 static std::string core_list_limit_text() {
     return "the saved-config list holds at most " + std::to_string(kMaxCoreConfigs) + " configs";
@@ -4961,6 +5335,7 @@ static void finish_core_subscription_fetch(const std::string& body, const std::s
     // The response header is the feed speaking for itself; a title line in the
     // body is the same statement by other means. The name of the file it is
     // sent as is all a Clash-style feed says, and says less: it comes last.
+    // The core returns a URL fragment in file_name only when no filename exists.
     const std::string title = !header_title.empty() ? header_title
         : !parsed.title.empty() ? parsed.title : file_name;
     std::string name;
@@ -5318,6 +5693,58 @@ static void paste_core_configs(const char* clipboard) {
     set_core_import_status(false, added == 0 || parsed.skipped > 0, "%s", message.c_str());
 }
 
+void ui_core_import_text(const char* text) {
+    if (s_core_import_in_progress) return;
+    paste_core_configs(text);
+    ui_save_config();
+}
+void ui_core_import_tick() {
+    const bool was_busy = s_core_import_in_progress;
+    poll_core_subscription_fetch();
+    if (was_busy && !s_core_import_in_progress) ui_save_config();
+}
+std::string ui_core_import_status() { return s_core_import_status; }
+void ui_apply_backend_log_level(int backend, int level) {
+    if ((backend==2 || backend==6) && level>=0 && level<=4)
+        fcae_backend_set_log_level((uint32_t)backend,(uint32_t)level);
+}
+bool ui_core_test_group(int group) {
+    if (group<0 || (size_t)group>=g_app.core_groups.size()) return false;
+    std::vector<fcae_core_test::Config> jobs;
+    for (const auto& entry : g_app.core_configs)
+        if (entry.group == group) jobs.push_back({AppState::core_backend_id(entry.backend),entry.text});
+    return fcae_core_test::start(std::move(jobs));
+}
+bool ui_core_group_busy() { return s_core_import_in_progress; }
+bool ui_core_group_fetch(int group, const std::string& raw_url, const std::string& name, std::string& error) {
+    if (s_core_import_in_progress) { error="A subscription download is already in progress."; return false; }
+    if (group < -1 || group >= (int)g_app.core_groups.size()) { error="The group changed. Reopen it."; return false; }
+    const std::string url=trim_subscription_text(raw_url);
+    if (url.empty()) { error="Enter the subscription URL."; return false; }
+    if (url.size() > 4096 || name.size() > kMaxCoreConfigName) { error="The URL or group name is too long."; return false; }
+    const bool importing=(group == -1);
+    if (importing) {
+        for (size_t i=0; i<g_app.core_groups.size(); ++i)
+            if (g_app.core_groups[i].url==url) { group=(int)i; break; }
+    }
+    begin_core_subscription_fetch(group,url,name,importing ? kCoreFetchImport : kCoreFetchManage);
+    error.clear(); return true;
+}
+bool ui_core_group_save(int group, const std::string& raw_url, const std::string& name, std::string& error) {
+    if (s_core_import_in_progress) { error="Wait for the subscription download to finish."; return false; }
+    if (group<0 || group >= (int)g_app.core_groups.size()) { error="The group changed. Reopen it."; return false; }
+    const std::string url=trim_subscription_text(raw_url);
+    if (url.empty() || url.size()>4096 || name.size()>kMaxCoreConfigName) { error="Enter a valid URL and a group name of at most 48 bytes."; return false; }
+    auto& entry=g_app.core_groups[(size_t)group];
+    entry.name=core_group_auto_name(name,{},url,group); entry.url=url;
+    ui_save_config(); error.clear(); return true;
+}
+bool ui_core_group_remove(int group, std::string& error) {
+    if (s_core_import_in_progress) { error="Wait for the subscription download to finish."; return false; }
+    if (group<0 || group >= (int)g_app.core_groups.size()) { error="The group changed. Reopen it."; return false; }
+    core_group_remove(group); g_app.refresh_core_listeners(); ui_save_config(); error.clear(); return true;
+}
+
 /// "+ Paste" was pressed.
 static void request_core_paste() {
     if (!UiText::refresh_clipboard) {
@@ -5498,7 +5925,7 @@ static void render_core_editor() {
     }
     ImGui::SetNextWindowPos(viewport_center(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSize(modal_size(680.0f, 620.0f), ImGuiCond_Always);
-    if (!ImGui::BeginPopupModal(kTitle, nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_HorizontalScrollbar)) return;
+    if (!fcae_fullscreen_modal(kTitle, nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_HorizontalScrollbar)) return;
 
     ImGui::TextColored(ImVec4(0.38f, 0.65f, 0.98f, 1.0f),
                        s_core_editor_row < 0 ? "Add config" : "Edit config");
@@ -5571,13 +5998,13 @@ static void render_core_editor() {
     const float dlg_btn_w = (std::max)(ImGui::CalcTextSize("Save").x,
                                        ImGui::CalcTextSize("Cancel").x)
                           + ImGui::GetStyle().FramePadding.x * 2.0f + 24.0f;
-    if (ImGui::Button("Save", ImVec2(dlg_btn_w, 0))) {
+    if (fcae::Button("Save", ImVec2(dlg_btn_w, 0))) {
         apply_core_editor();
         ImGui::CloseCurrentPopup();
     }
     ImGui::EndDisabled();
     ImGui::SameLine();
-    if (ImGui::Button("Cancel", ImVec2(dlg_btn_w, 0))) ImGui::CloseCurrentPopup();
+    if (fcae::Button("Cancel", ImVec2(dlg_btn_w, 0))) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
 }
 
@@ -5662,7 +6089,7 @@ static void render_core_subscription_import() {
     const bool can_fetch = !busy && !trim_subscription_text(s_core_import_url).empty();
     ImGui::BeginDisabled(!can_fetch);
     if (!managing) {
-        if ((ImGui::Button("Import") || enter) && can_fetch) {
+        if ((fcae::Button("Import") || enter) && can_fetch) {
             // The same URL is the group that already exists: importing it
             // again refreshes that group instead of copying it.
             const std::string url = trim_subscription_text(s_core_import_url);
@@ -5672,7 +6099,7 @@ static void render_core_subscription_import() {
             begin_core_subscription_fetch(existing, url, s_core_import_name, kCoreFetchImport);
         }
     } else {
-        const bool refresh = ImGui::Button("Refresh");
+        const bool refresh = fcae::Button("Refresh");
         core_button_tooltip(refresh,
             "Download the subscription again and replace this group's configs with what it lists now.");
         if ((refresh || enter) && can_fetch)
@@ -5725,36 +6152,69 @@ static void render_core_subscription_import() {
 /// input, so nothing can swallow their clicks: a full-width Selectable claimed
 /// the whole row, which is why Remove never fired.
 static void core_config_row(int i, int& edit_row, int& remove_row) {
-    const ImGuiStyle& style = ImGui::GetStyle();
-    const float buttons_width = ImGui::CalcTextSize("Edit").x + ImGui::CalcTextSize("Remove").x
-        + 4.0f * style.FramePadding.x + style.ItemSpacing.x;
     const AppState::CoreConfigEntry& entry = g_app.core_configs[(size_t)i];
     const char* tag = transport_tag(kCoreTransportBase + i);
-    // Measured before the row draws anything: what the name may take is the
-    // row less the buttons and the tag beside it, so the tag and the buttons
-    // sit in the same place on every row and a long name cannot reach them.
-    const float row_x = ImGui::GetCursorPosX();
-    const float tag_width = tag ? ImGui::CalcTextSize(tag).x + kCoreTagGap : 0.0f;
-    const float row_avail = std::max(ImGui::GetContentRegionAvail().x,
-        buttons_width + tag_width + style.ItemSpacing.x * 2.0f + ImGui::CalcTextSize("...").x);
-    const std::string label = entry.name.empty() ? "(unnamed)" : entry.name;
-    const float name_width = std::max(0.0f, row_avail - buttons_width
-        - 2.0f * style.ItemSpacing.x - tag_width);
+    fcae_core_test::Config test_config{AppState::core_backend_id(entry.backend), entry.text};
+    fcae_core_test::Result result;
+    bool tested = fcae_core_test::get(test_config, result);
+    if (!tested && entry.last_test_ms >= -1) { result.ms = entry.last_test_ms; tested = true; }
     ImGui::PushID(i);
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted(fit_core_name(label, name_width).c_str());
-    if (tag) {
-        ImGui::SameLine(0.0f, kCoreTagGap);
-        ImGui::TextColored(kCoreTagColor, "%s", tag);
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 7.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.5f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(9, 7));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.33f, 0.45f, 0.56f, 1.0f));
+    ImGui::BeginChild("##saved_config", ImVec2(0, 0), ImGuiChildFlags_Borders |
+        ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_AutoResizeY,
+        ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    const std::string latency = !tested ? std::string() : result.ms < 0 ? "-1ms" : std::to_string(result.ms) + "ms";
+    const float tag_width = tag ? ImGui::CalcTextSize(tag).x + kCoreTagGap : 0.0f;
+    const float latency_width = tested ? ImGui::CalcTextSize(latency.c_str()).x + kCoreTagGap : 0.0f;
+    const std::string name = entry.name.empty() ? "(unnamed)" : entry.name;
+    ImGui::TextUnformatted(fit_core_name(name, std::max(0.0f, ImGui::GetContentRegionAvail().x - tag_width - latency_width)).c_str());
+    if (tag) { ImGui::SameLine(0, kCoreTagGap); ImGui::TextColored(kCoreTagColor, "%s", tag); }
+    if (tested) {
+        ImGui::SameLine(0, kCoreTagGap);
+        if (result.ms < 0) ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1), "%s", latency.c_str());
+        else ImGui::TextUnformatted(latency.c_str());
     }
-    ImGui::SameLine(row_x + row_avail - buttons_width);
-    if (ImGui::SmallButton("Edit")) edit_row = i;
-    ImGui::SameLine();
-    if (ImGui::SmallButton("Remove")) remove_row = i;
+#if defined(FCAE_UI_TESTING)
+    const auto check_action_bounds = [] {
+        const float right = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
+        // Auto-resizing child windows need a few frames to settle.
+        if (ImGui::GetFrameCount() > 5 && ImGui::GetItemRectMax().y > ImGui::GetItemRectMin().y)
+            IM_ASSERT(ImGui::GetItemRectMax().x <= right + 1.0f && "config action clipped by row");
+    };
+#endif
+    ImGui::BeginDisabled(fcae_core_test::busy());
+    if (fcae::SmallButton("Test")) fcae_core_test::start({test_config});
+    ImGui::EndDisabled();
+#if defined(FCAE_UI_TESTING)
+    check_action_bounds();
+#endif
+    const auto next_small = [](const char* label) {
+        const float needed=ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x*2.0f;
+        const float right = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
+        if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + needed <= right + 0.5f) ImGui::SameLine();
+    };
+    next_small("Edit");
+    if (fcae::SmallButton("Edit")) edit_row = i;
+#if defined(FCAE_UI_TESTING)
+    check_action_bounds();
+#endif
+    next_small("Remove");
+    if (fcae::SmallButton("Remove")) remove_row = i;
+#if defined(FCAE_UI_TESTING)
+    check_action_bounds();
+#endif
+    if (tested && !result.error.empty())
+        UiText::TextColoredWrapped(ImVec4(1.0f, 0.65f, 0.55f, 1), "%s", result.error.c_str());
+    ImGui::EndChild();
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(3);
     ImGui::PopID();
 }
 
-/// A subscription group's header: its name, what it holds, and the two things
+/// A subscription group's header: its name, what it holds, and the actions
 /// that can be done to it. The whole bar opens and closes the group; the
 /// buttons sit on top of it and take their own clicks. Returns whether the
 /// group is open.
@@ -5767,11 +6227,11 @@ static bool core_group_header(int g, int& refresh_group, int& manage_group) {
     snprintf(count_text, sizeof(count_text), "%d config%s", count, count == 1 ? "" : "s");
     const std::string age = core_group_age(group.updated);
     const std::string count_and_age = age.empty() ? std::string(count_text) : std::string(count_text) + ", " + age;
-    const float buttons_width = ImGui::CalcTextSize("Refresh").x + ImGui::CalcTextSize("Edit").x
-        + 4.0f * style.FramePadding.x + style.ItemSpacing.x;
+    const float buttons_width = ImGui::CalcTextSize("Test").x + ImGui::CalcTextSize("Refresh").x + ImGui::CalcTextSize("Edit").x
+        + 6.0f * style.FramePadding.x + 2.0f * style.ItemSpacing.x;
     const float row_x = ImGui::GetCursorPosX();
-    const float row_avail = std::max(ImGui::GetContentRegionAvail().x,
-        buttons_width + ImGui::GetFrameHeight() + style.ItemSpacing.x * 3.0f + ImGui::CalcTextSize("...").x);
+    const float row_avail = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+    const bool compact = row_avail < buttons_width + ImGui::GetFrameHeight() + ImGui::CalcTextSize("...").x + 50.0f;
     ImGui::PushID("group");
     ImGui::PushID(g);
     ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.13f, 0.18f, 0.27f, 1.0f));
@@ -5785,7 +6245,7 @@ static bool core_group_header(int g, int& refresh_group, int& manage_group) {
     s_core_group_open[(size_t)g] = open ? 1 : 0;
 
     ImGui::SameLine();
-    const float name_room = std::max(0.0f, row_x + row_avail - buttons_width - style.ItemSpacing.x - ImGui::GetCursorPosX());
+    const float name_room = std::max(0.0f, row_x + row_avail - (compact ? 0.0f : buttons_width + style.ItemSpacing.x) - ImGui::GetCursorPosX());
     // Beside the name, as far as the row has room: how many configs and how
     // long since they were fetched, else how many, else the name alone. The
     // age gives way before the name is cut at all; the count only once the
@@ -5803,9 +6263,21 @@ static bool core_group_header(int g, int& refresh_group, int& manage_group) {
         ImGui::TextDisabled("%s", detail);
     }
     bool button_hovered = false;
-    ImGui::SameLine(row_x + row_avail - buttons_width);
+    if (!compact) ImGui::SameLine(row_x + row_avail - buttons_width);
+    ImGui::BeginDisabled(fcae_core_test::busy() || count == 0);
+    const bool test_pressed=fcae::SmallButton("Test");
+#if defined(FCAE_UI_TESTING)
+    if (g==0) { const ImVec2 a=ImGui::GetItemRectMin(), b=ImGui::GetItemRectMax(); s_preview_group_button=ImVec4(a.x,a.y,b.x,b.y); }
+#endif
+    if (test_pressed && ui_core_test_group(g)) s_core_group_open[(size_t)g] = 1;
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        button_hovered=true;
+        UiText::Tooltip("Test every config in this subscription group.");
+    }
+    ImGui::SameLine();
     ImGui::BeginDisabled(s_core_import_in_progress);
-    const bool refresh = ImGui::SmallButton("Refresh");
+    const bool refresh = fcae::SmallButton("Refresh");
     if (refresh) refresh_group = g;
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) button_hovered = true;
@@ -5813,7 +6285,7 @@ static bool core_group_header(int g, int& refresh_group, int& manage_group) {
     core_button_tooltip(refresh,
         "Download the subscription again and replace this group's configs with what it lists now.");
     ImGui::SameLine();
-    if (ImGui::SmallButton("Edit")) manage_group = g;
+    if (fcae::SmallButton("Edit")) manage_group = g;
     if (ImGui::IsItemHovered()) {
         button_hovered = true;
         UiText::Tooltip("Rename the group, change its URL, or remove it with its configs.");
@@ -5861,7 +6333,7 @@ static void render_core_library() {
         }
     }
     const float list_height = (std::max)(146.0f,
-        ImGui::GetContentRegionAvail().y - ImGui::GetFrameHeightWithSpacing() * (float)(button_rows + 1));
+        ImGui::GetContentRegionAvail().y - ImGui::GetFrameHeightWithSpacing() * (float)(button_rows + 2));
     // What a subscription download is doing, or how the last one ended, is said
     // on a strip along the bottom of the list's own frame, up to three lines of
     // it. The message takes itself down again (expire_core_import_status), and
@@ -5902,19 +6374,32 @@ static void render_core_library() {
     }
     s_core_row_reveal = -1;
     for (int g = 0; g < (int)g_app.core_groups.size(); ++g) {
+        // The group surface contains both the header and its expanded rows,
+        // so nested configs remain visually distinct from ungrouped ones.
+        ImGui::PushID(g);
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.055f,0.095f,0.15f,1.0f));
+        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.24f,0.43f,0.61f,0.9f));
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 7.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f,6.0f));
+        ImGui::BeginChild("##subscription_group", ImVec2(0,0), ImGuiChildFlags_Borders |
+            ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding,
+            ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
         const bool open = core_group_header(g, refresh_group, manage_group);
-        if (g == s_core_group_reveal) ImGui::SetScrollHereY(0.0f);
-        if (!open) continue;
-        const float indent = ImGui::GetFontSize() + style.FramePadding.x;
-        ImGui::Indent(indent);
-        bool any = false;
-        for (int i = 0; i < (int)g_app.core_configs.size(); ++i) {
-            if (g_app.core_configs[(size_t)i].group != g) continue;
-            core_config_row(i, edit_row, remove_row);
-            any = true;
+        if (open) {
+            const float indent = ImGui::GetContentRegionAvail().x < 400.0f ? 4.0f : ImGui::GetFontSize();
+            ImGui::Indent(indent);
+            bool any = false;
+            for (int i = 0; i < (int)g_app.core_configs.size(); ++i) {
+                if (g_app.core_configs[(size_t)i].group != g) continue;
+                core_config_row(i, edit_row, remove_row);
+                any = true;
+            }
+            if (!any) ImGui::TextDisabled("No configs. Refresh to fetch them.");
+            ImGui::Unindent(indent);
         }
-        if (!any) ImGui::TextDisabled("No configs. Refresh to fetch them.");
-        ImGui::Unindent(indent);
+        ImGui::EndChild();
+        ImGui::PopStyleVar(2); ImGui::PopStyleColor(2); ImGui::PopID();
+        if (g == s_core_group_reveal) ImGui::SetScrollHereY(0.0f);
     }
     s_core_group_reveal = -1;
     if (g_app.core_configs.empty() && g_app.core_groups.empty()) {
@@ -5937,22 +6422,32 @@ static void render_core_library() {
     }
     ImGui::EndChild();
 
+    ImGui::BeginDisabled(fcae_core_test::busy() || g_app.core_configs.empty());
+    if (fcae::Button("Test All")) {
+        std::vector<fcae_core_test::Config> tests;
+        for (const auto& config : g_app.core_configs)
+            tests.push_back({AppState::core_backend_id(config.backend), config.text});
+        fcae_core_test::start(std::move(tests));
+    }
+    ImGui::EndDisabled();
+    if (fcae_core_test::busy()) { ImGui::SameLine(); ImGui::TextDisabled("Testing..."); }
+
     // Nothing is stored until Save: a config the engine cannot parse is one
     // library that does not start, and a draft is not a config yet. The count
     // beside it is the list's place in the library the engine accepts, and
     // nothing gates on it: the limit is there to be read, not to be hit.
-    if (ImGui::Button(kButtons[0])) open_core_editor(-1);
+    if (fcae::Button(kButtons[0])) open_core_editor(-1);
     if (beside[1]) ImGui::SameLine();
     // One thing at a time on the status line: a paste waits for the download
     // that is writing there, and for the clipboard it has already asked for.
     ImGui::BeginDisabled(s_core_import_in_progress || s_core_paste_pending);
-    const bool paste = ImGui::Button(kButtons[1]);
+    const bool paste = fcae::Button(kButtons[1]);
     ImGui::EndDisabled();
     core_button_tooltip(paste,
         "Add what is on the clipboard: share links, a native config or a subscription URL. "
         "Each config goes under the first of Xray, sing-box and Mihomo that accepts it.");
     if (beside[2]) ImGui::SameLine();
-    if (ImGui::Button(kButtons[2])) open_core_subscription_import(-1);
+    if (fcae::Button(kButtons[2])) open_core_subscription_import(-1);
     if (beside[3]) ImGui::SameLine();
     else ImGui::AlignTextToFramePadding();
     ImGui::TextDisabled("%s", count_text);
@@ -5975,7 +6470,7 @@ static void render_core_library() {
 }
 
 static void render_core_configs() {
-    static const char* const kTitle = "Xray / sing-box / Mihomo settings";
+    static const char* const kTitle = "Saved core configs";
     bool opened = false;
     if (s_core_configs_popup_open) {
         ImGui::OpenPopup(kTitle);
@@ -5984,7 +6479,14 @@ static void render_core_configs() {
     }
     ImGui::SetNextWindowPos(viewport_center(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSize(modal_size(760.0f, 720.0f), ImGuiCond_Always);
-    if (!ImGui::BeginPopupModal(kTitle, nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_HorizontalScrollbar)) return;
+    // A dialog must remain readable over the page at any surface-opacity
+    // setting; the saved-config list contains important controls and text.
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(17.0f/255, 22.0f/255, 33.0f/255, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_TitleBgActive, ImVec4(0.04f, 0.07f, 0.11f, 1.0f));
+    if (!fcae_fullscreen_modal(kTitle, nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_HorizontalScrollbar, true)) {
+        ImGui::PopStyleColor(2);
+        return;
+    }
 
     // Before the list is drawn, so the frame the clipboard arrives on already
     // shows what was pasted.
@@ -6036,22 +6538,30 @@ static void render_core_configs() {
     // the core settings.
     render_core_editor();
     render_core_subscription_import();
-    if (ImGui::Button("Close")) ImGui::CloseCurrentPopup();
+    if (fcae::Button("Close")) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
+    ImGui::PopStyleColor(2);
 }
 
+static void PushDarkCombo();
+static void PopDarkCombo();
+
 static void render_protocol_editor() {
-    if (s_chain_editor_popup_open) {
-        ImGui::OpenPopup("##protocol-editor");
-        s_chain_editor_popup_open = false;
+    if (s_protocol_editor_popup_open) {
+        ImGui::OpenPopup("Protocol##protocol-editor");
+        s_protocol_editor_popup_open = false;
     }
+    // One dialog, opened from the Protocol button, and it carries what the
+    // session is made of: the route on top, the chain of extra exits below it.
+    // Mode stays on the card: it is the one setting that is flipped while a
+    // session starts, and a dialog is a poor place for a two-value switch.
     ImGui::SetNextWindowPos(viewport_center(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(modal_size(600.0f, 650.0f), ImGuiCond_Always);
-    if (!ImGui::BeginPopupModal("##protocol-editor", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_HorizontalScrollbar)) return;
+    ImGui::SetNextWindowSize(modal_size(560.0f, 470.0f), ImGuiCond_Always);
+    if (!fcae_fullscreen_modal("Protocol##protocol-editor", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_HorizontalScrollbar)) return;
 
     bool changed = false;
-    const float footer_width = ImGui::CalcTextSize("+ Add exit").x + ImGui::CalcTextSize("Close").x
-        + 4.0f * ImGui::GetStyle().FramePadding.x + ImGui::GetStyle().ItemSpacing.x;
+    const float footer_width = ImGui::CalcTextSize("+ Add exit").x + ImGui::CalcTextSize("Testing...").x + ImGui::CalcTextSize("Close").x
+        + 6.0f * ImGui::GetStyle().FramePadding.x + 2.0f * ImGui::GetStyle().ItemSpacing.x;
     const bool compact_footer = ImGui::GetContentRegionAvail().x < footer_width;
     const float footer_height = ImGui::GetFrameHeightWithSpacing() * (compact_footer ? 2.0f : 1.0f) + 8.0f;
     ImGui::BeginChild("##protocol-scroll", ImVec2(0, -footer_height),
@@ -6063,6 +6573,27 @@ static void render_protocol_editor() {
     // A dangling saved selection remains unresolved until the user chooses a
     // replacement; opening this popup must not reset it to MASQUE.
     const int protocol_before = s_protocol_draft;
+
+    // The route, under its own heading: the list is twelve rows and a bookmark
+    // each, and it sits above the chain that hangs off the chosen one.
+    ImGui::TextUnformatted("Route");
+    // Every main-route choice uses the same compact outline, including Auto.
+    // Test All sits outside the Auto card because it acts on all routes.
+    auto begin_route_card = [](bool selected) {
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 6.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8, 5));
+        ImGui::PushStyleColor(ImGuiCol_Border, selected ? ImVec4(118.0f/255, 184.0f/255, 250.0f/255, 1) : ImVec4(0.33f, 0.45f, 0.56f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, selected ? ImVec4(28.0f/255, 54.0f/255, 81.0f/255, 1) : ImVec4(0, 0, 0, 0));
+        ImGui::BeginChild("##route_config", ImVec2(0, 0), ImGuiChildFlags_Borders |
+            ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_AutoResizeY,
+            ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    };
+    auto end_route_card = [] { ImGui::EndChild(); ImGui::PopStyleColor(2); ImGui::PopStyleVar(3); };
+    ImGui::PushID(-1); begin_route_card(s_protocol_draft == -1);
+    changed |= ImGui::RadioButton("Auto", &s_protocol_draft, -1);
+    end_route_card(); ImGui::PopID();
+    ImGui::Spacing();
     // Saved configs read the way the settings list shows them: the ones added
     // by hand, then each subscription group under its name. Only the order on
     // screen is different; a row's value is still its position in the list.
@@ -6073,23 +6604,65 @@ static void render_protocol_editor() {
         for (int i = kCoreTransportBase; i < transport_choices; ++i)
             if (core_config_group(g_app.core_configs[(size_t)(i - kCoreTransportBase)]) == group) rows.push_back(i);
     int heading = -2;
+    bool group_open = true;
     for (int i : rows) {
         if (i >= kCoreTransportBase) {
             const int group = core_config_group(g_app.core_configs[(size_t)(i - kCoreTransportBase)]);
             if (group != heading) {
                 heading = group;
-                ImGui::SeparatorText(group < 0 ? "Saved configs"
-                    : UiText::rtl(g_app.core_groups[(size_t)group].name));
+                if (group < 0) { ImGui::SeparatorText("Saved configs"); group_open = true; }
+                else {
+                    ImGui::PushID(group);
+#if defined(FCAE_UI_TESTING)
+                    if (s_preview_protocol_routes) ImGui::SetNextItemOpen(true, ImGuiCond_Always);
+#endif
+                    group_open = ImGui::CollapsingHeader(UiText::rtl(g_app.core_groups[(size_t)group].name));
+                    ImGui::PopID();
+#if defined(FCAE_UI_TESTING)
+                    if (s_preview_protocol_routes) ImGui::SetScrollHereY(0.0f);
+#endif
+                }
             }
+            if (!group_open) continue;
         }
         // The position is the row's identity here: two saved configs may well
         // share a name, and a radio button's own id is its label.
         ImGui::PushID(i);
-        changed |= ImGui::RadioButton(labels.names[(size_t)i].c_str(), &s_protocol_draft, i);
+        begin_route_card(s_protocol_draft == i);
+        const std::string label = fit_core_name(labels.names[(size_t)i],
+            std::max(1.0f, ImGui::GetContentRegionAvail().x - ImGui::GetFrameHeight() - 10.0f));
+        changed |= ImGui::RadioButton(label.c_str(), &s_protocol_draft, i);
+        if (i >= kCoreTransportBase) {
+            const auto& entry = g_app.core_configs[(size_t)(i - kCoreTransportBase)];
+            const fcae_core_test::Config config{AppState::core_backend_id(entry.backend), entry.text};
+            fcae_core_test::Result result;
+            ImGui::Indent();
+            ImGui::BeginDisabled(fcae_core_test::busy());
+            if (fcae::SmallButton("Test")) ui_test_protocol(i);
+            ImGui::EndDisabled();
+            bool tested = fcae_core_test::get(config, result);
+            if (!tested && entry.last_test_ms >= -1) { result.ms = entry.last_test_ms; tested = true; }
+            if (tested) {
+                ImGui::SameLine(); ImGui::Text("%lld ms", (long long)result.ms);
+                if (!result.error.empty()) UiText::ItemTooltip("%s", result.error.c_str());
+            }
+            ImGui::Unindent();
+        }
+        if (i < kCoreTransportBase) {
+            ImGui::Indent(); ImGui::BeginDisabled(fcae_core_test::busy());
+            if (fcae::SmallButton("Test")) ui_test_protocol(i);
+            ImGui::EndDisabled();
+            int64_t ms = -2; if (ui_protocol_test_result(i, ms)) { ImGui::SameLine(); ImGui::Text("%lld ms", (long long)ms); }
+            ImGui::Unindent();
+        }
+        end_route_card();
         ImGui::PopID();
     }
     ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
-    ImGui::Text("Additional exits");
+
+    // Additional exits are shown in the order the session walks them.
+    ImGui::TextUnformatted("Additional exits");
+    ImGui::Spacing();
     int remove_index = -1;
     for (size_t i = 0; i < s_chain_draft.size(); ++i) {
         ImGui::PushID((int)i);
@@ -6098,14 +6671,19 @@ static void render_protocol_editor() {
         ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - remove_width - ImGui::GetStyle().ItemSpacing.x));
         changed |= ImGui::Combo("##transport", &s_chain_draft[i], names, transport_choices);
         ImGui::SameLine();
-        if (ImGui::Button("Remove")) remove_index = (int)i;
+        if (fcae::Button("Remove")) remove_index = (int)i;
         ImGui::PopID();
     }
     ImGui::EndChild();
     if (remove_index >= 0) { s_chain_draft.erase(s_chain_draft.begin() + remove_index); changed = true; }
-    if (ImGui::Button("+ Add exit")) { s_chain_draft.push_back(0); changed = true; }
+    if (fcae::Button("+ Add exit")) { s_chain_draft.push_back(s_protocol_draft < 0 ? 0 : s_protocol_draft); changed = true; }
     if (!compact_footer) ImGui::SameLine();
-    if (ImGui::Button("Close")) ImGui::CloseCurrentPopup();
+    const bool testing = fcae_core_test::busy();
+    ImGui::BeginDisabled(testing);
+    if (fcae::Button(testing ? "Testing..." : "Test All")) ui_test_all_protocols();
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (fcae::Button("Close")) ImGui::CloseCurrentPopup();
     if (changed) {
         if (s_protocol_draft != protocol_before) apply_transport(s_protocol_draft);
         // Selecting Tor or Psiphon never invents a MASQUE H3/Aether exit; only
@@ -6115,10 +6693,63 @@ static void render_protocol_editor() {
     ImGui::EndPopup();
 }
 
+bool ui_firefox_relay_get(std::string& value) {
+    char url[4097] = {};
+    const uint32_t length=fcae_firefox_relay_get(data_dir().c_str(),url,sizeof(url));
+    if (length==UINT32_MAX || length>=sizeof(url)) return false;
+    value.assign(url,length);
+    return true;
+}
+bool ui_firefox_relay_set(const std::string& value) {
+    return value.size()<4097 && fcae_firefox_relay_set(data_dir().c_str(),value.c_str());
+}
+
 static char s_firefox_relay_url[4097] = {};
 static bool s_firefox_relay_error = false;
 
 #include "urnetwork_ui.h"
+
+void ui_open_account_signup(bool firefox) { open_link(firefox ? "https://accounts.firefox.com/signup" : kLinkUrSignup); }
+void ui_ur_tick() { ur_poll(); }
+void ui_ur_feedback(const char* text) { ur_set_status(text ? text : ""); }
+UiUrSnapshot ui_ur_snapshot() {
+    UiUrSnapshot result; result.busy=s_ur_job!=0; result.verify=s_ur_verify;
+    result.signed_in=s_ur_signed_in; result.status=s_ur_status;
+    result.selected=s_ur_selected; result.region=s_ur_region; result.transport=s_ur_transport;
+    for(const auto& row:s_ur_accounts) {auto usage=s_ur_usage.find(row.first);result.accounts.push_back({row.first,row.second,usage==s_ur_usage.end()?std::string():usage->second.text});}
+    result.regions=s_ur_regions; return result;
+}
+bool ui_ur_command(const std::string& action, const std::string& first, const std::string& second) {
+    if(s_ur_job) return false;
+    if(action=="load" || action=="regions") ur_submit(action.c_str());
+    else if(action=="login") {
+        if(first.empty() || first.size()>=sizeof(s_ur_email) || second.size()>=sizeof(s_ur_password)) return false;
+        snprintf(s_ur_email,sizeof(s_ur_email),"%s",first.c_str());s_ur_verify=false;
+        if(second.empty()) ur_submit("verify-send", ",\"email\":\""+firefox_json_escape(s_ur_email)+"\"");
+        else ur_submit("login", ",\"email\":\""+firefox_json_escape(s_ur_email)+"\",\"password\":\""+firefox_json_escape(second.c_str())+"\"");
+    } else if(action=="code-login") {
+        const std::string code=ur_auth_code(first.c_str()); if(code.empty())return false;s_ur_verify=false;
+        ur_submit("code-login", ",\"code\":\""+firefox_json_escape(code.c_str())+"\"");
+    } else if(action=="verify") {
+        if(!s_ur_email[0] || first.empty())return false;
+        ur_submit("verify", ",\"email\":\""+firefox_json_escape(s_ur_email)+"\",\"code\":\""+firefox_json_escape(ur_trimmed(first.c_str()).c_str())+"\"");
+    } else if(action=="resend") {
+        if(!s_ur_email[0])return false;
+        ur_submit("verify-send", ",\"email\":\""+firefox_json_escape(s_ur_email)+"\"");
+    } else if(action=="usage") {
+        if(std::none_of(s_ur_accounts.begin(),s_ur_accounts.end(),[&](const auto& a){return a.first==first;}))return false;
+        ur_submit("usage", ",\"account_id\":\""+firefox_json_escape(first.c_str())+"\"");
+    } else if(action=="select" || action=="remove") {
+        if(std::none_of(s_ur_accounts.begin(),s_ur_accounts.end(),[&](const auto& a){return a.first==first;}))return false;
+        ur_submit(action.c_str(), ",\"account_id\":\""+firefox_json_escape(first.c_str())+"\"");
+    } else if(action=="save") {
+        int transport=0; for(int i=0;i<5;++i)if(second==s_ur_modes[i])transport=i;
+        ur_submit("save", ",\"region\":\""+firefox_json_escape(first.c_str())+"\",\"transport\":\""+s_ur_modes[transport]+"\"");
+        if(s_ur_job){s_ur_region=first;s_ur_transport=transport;}
+    } else return false;
+    return s_ur_job!=0;
+}
+
 
 static void open_firefox_settings() {
     s_firefox_relay_url[0] = 0;
@@ -6134,6 +6765,106 @@ static void open_firefox_settings() {
     }
 }
 
+
+void ui_app_routing_open() {
+#if defined(ANDROID)
+    android_app_routing_open();
+#else
+    PlatformAppRouting::panel().renderer_open();
+#endif
+}
+UiAppRoutingSnapshot ui_app_routing_snapshot() {
+#if defined(ANDROID)
+    return android_app_routing_snapshot();
+#else
+    return PlatformAppRouting::panel().renderer_snapshot();
+#endif
+}
+bool ui_app_routing_mode(int mode) {
+#if defined(ANDROID)
+    return android_app_routing_mode(mode);
+#else
+    return PlatformAppRouting::panel().renderer_mode(mode);
+#endif
+}
+bool ui_app_routing_toggle(const std::string& id) {
+#if defined(ANDROID)
+    return android_app_routing_toggle(id);
+#else
+    return PlatformAppRouting::panel().renderer_toggle(id);
+#endif
+}
+bool ui_app_routing_add(const std::string& id) {
+#if defined(ANDROID)
+    return android_app_routing_add(id);
+#else
+    return PlatformAppRouting::panel().renderer_add(id);
+#endif
+}
+
+bool ui_app_routing_android_control(bool tile, bool enabled) {
+#if defined(ANDROID)
+    return android_app_routing_control(tile,enabled);
+#else
+    (void)tile;(void)enabled;return false;
+#endif
+}
+void ui_firefox_feedback(const char* text) {set_firefox_status("%s",text?text:"");}
+void ui_firefox_tick() { firefox_poll_captcha(); firefox_poll_job(); firefox_poll_background(); }
+UiFirefoxSnapshot ui_firefox_snapshot() {
+    UiFirefoxSnapshot out; out.busy=g_app.firefox_job!=0; out.verification=g_app.firefox_pending_id[0]!=0;
+    out.unblock=s_firefox_unblock_required; out.email_link=s_firefox_email_link; out.totp=g_app.firefox_totp; out.completed=s_firefox_code_should_close || (s_firefox_add_should_close && !out.verification && !out.unblock);
+    out.captcha=g_app.firefox_captcha_id; out.status=g_app.firefox_status;out.selected=g_app.firefox_account_id;out.location=g_app.firefox_location;
+    for(const auto& a:s_firefox_account_options)out.accounts.push_back({a.id,a.email,a.monthly_usage});
+    for(const auto& p:s_firefox_location_options)out.locations.emplace_back(p.value,p.label);
+    return out;
+}
+bool ui_firefox_captcha_pixels(const uint8_t*& rgba,int& width,int& height,uint64_t& generation) {
+    rgba=s_firefox_captcha_rgba.empty()?nullptr:s_firefox_captcha_rgba.data(); width=(int)s_firefox_captcha_width;height=(int)s_firefox_captcha_height;generation=g_app.firefox_captcha_id;
+    return rgba && width>0 && height>0;
+}
+bool ui_firefox_command(const std::string& action,const std::string& first,const std::string& second) {
+    if(action=="clear-secrets") {if(!g_app.firefox_job && !s_firefox_unblock_required){g_app.firefox_password[0]=0;g_app.firefox_code[0]=0;}return true;}
+    if(action=="captcha") {
+        if(!g_app.firefox_captcha_id || first.empty())return false;
+        return fcae_firefox_captcha_answer(g_app.firefox_captcha_id,first.c_str());
+    }
+    if(action=="location") { if(first.size()>=sizeof(g_app.firefox_location))return false;snprintf(g_app.firefox_location,sizeof(g_app.firefox_location),"%s",first.c_str());save_config();return true; }
+    if(action=="select") {auto it=std::find_if(s_firefox_account_options.begin(),s_firefox_account_options.end(),[&](const auto& a){return a.id==first;});if(it==s_firefox_account_options.end())return false;firefox_select_account(*it);return true;}
+    if(g_app.firefox_job)return false;
+    std::string root=firefox_json_escape(data_dir().c_str());
+    std::string request="{\"data_dir\":\""+root+"\"";
+    if(action=="load") {firefox_start_regions(true);request+=",\"op\":\"list\"}";}
+    else if(action=="login") {
+        if(first.empty()||second.empty()||first.size()>=sizeof(g_app.firefox_email)||second.size()>=sizeof(g_app.firefox_password))return false;
+        s_firefox_add_should_close=false;s_firefox_code_should_close=false;firefox_clear_login_form();snprintf(g_app.firefox_email,sizeof(g_app.firefox_email),"%s",first.c_str());snprintf(g_app.firefox_password,sizeof(g_app.firefox_password),"%s",second.c_str());
+        request+=",\"op\":\"login\",\"email\":\""+firefox_json_escape(first.c_str())+"\",\"password\":\""+firefox_json_escape(second.c_str())+"\"}";
+    } else if(action=="verify") {
+        s_firefox_add_should_close=false;s_firefox_code_should_close=false;
+        if(s_firefox_unblock_required) {
+            if(first.empty()||!g_app.firefox_password[0])return false;
+            request+=",\"op\":\"login\",\"email\":\""+firefox_json_escape(g_app.firefox_email)+"\",\"password\":\""+firefox_json_escape(g_app.firefox_password)+"\",\"unblock_code\":\""+firefox_json_escape(first.c_str())+"\"}";
+        } else {
+            if(!g_app.firefox_pending_id[0] || (first.empty()&&!s_firefox_email_link))return false;
+            const char* op=g_app.firefox_totp?"verify_totp":s_firefox_email_link?"confirm_email_link":"verify_email";
+            request+=",\"op\":\""+std::string(op)+"\",\"pending_id\":\""+firefox_json_escape(g_app.firefox_pending_id)+"\"";
+            if(!s_firefox_email_link)request+=",\"code\":\""+firefox_json_escape(first.c_str())+"\"";request+="}";
+        }
+    } else if(action=="cancel") {
+        if(s_firefox_unblock_required){g_app.firefox_password[0]=0;g_app.firefox_code[0]=0;s_firefox_unblock_required=false;s_firefox_email_link=false;s_firefox_code_should_close=true;set_firefox_status("Direct sign-in cancelled");return true;}
+        if(!g_app.firefox_pending_id[0])return false;
+        s_firefox_code_should_close=false;request+=",\"op\":\"cancel\",\"pending_id\":\""+firefox_json_escape(g_app.firefox_pending_id)+"\"}";
+    } else if(action=="resend") {
+        if(s_firefox_unblock_required)request+=",\"op\":\"unblock\",\"email\":\""+firefox_json_escape(g_app.firefox_email)+"\"}";
+        else if(g_app.firefox_pending_id[0]&&!g_app.firefox_totp&&!s_firefox_email_link)request+=",\"op\":\"resend\",\"pending_id\":\""+firefox_json_escape(g_app.firefox_pending_id)+"\"}";
+        else return false;
+    } else if(action=="remove") {
+        if(std::none_of(s_firefox_account_options.begin(),s_firefox_account_options.end(),[&](const auto& a){return a.id==first;}))return false;
+        s_firefox_removing_account_id=first;g_app.firefox_remove_in_flight=true;request+=",\"op\":\"remove\",\"account_id\":\""+firefox_json_escape(first.c_str())+"\"}";
+    } else return false;
+    firefox_submit(request,"Working...");std::fill(request.begin(),request.end(),'\0');if(action=="login" && !g_app.firefox_job)g_app.firefox_password[0]=0;return g_app.firefox_job!=0;
+}
+
 static void render_firefox_settings() {
     if (s_firefox_settings_popup_open) {
         ImGui::OpenPopup("Firefox IP Protection settings");
@@ -6141,7 +6872,7 @@ static void render_firefox_settings() {
     }
     ImGui::SetNextWindowPos(viewport_center(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSize(modal_size(680.0f, 620.0f), ImGuiCond_Always);
-    if (!ImGui::BeginPopupModal("Firefox IP Protection settings", nullptr, ImGuiWindowFlags_NoResize)) {
+    if (!fcae_fullscreen_modal("Firefox IP Protection settings", nullptr, ImGuiWindowFlags_NoResize)) {
         s_firefox_settings_visible = false;
         return;
     }
@@ -6172,7 +6903,7 @@ static void render_firefox_settings() {
     ImGui::Combo("Firefox transport", &g_app.firefox_transport, firefox_transports, 4);
     backend_log_combo("Firefox log level", 2, g_app.firefox_log);
     ImGui::EndChild();
-    if (ImGui::Button("Close")) {
+    if (fcae::Button("Close")) {
         if (!g_app.firefox_job && !s_firefox_unblock_required) {
             g_app.firefox_password[0] = 0;
             g_app.firefox_code[0] = 0;
@@ -6201,7 +6932,7 @@ static void render_firefox_add_account() {
         g_app.firefox_password, sizeof(g_app.firefox_password));
     const bool ready = g_app.firefox_job == 0 && g_app.firefox_email[0] && g_app.firefox_password[0];
     ImGui::BeginDisabled(!ready);
-    const bool pressed = ImGui::Button("Sign in");
+    const bool pressed = fcae::Button("Sign in");
     ImGui::EndDisabled();
     if ((pressed || enter) && ready) {
         const std::string root = firefox_json_escape(data_dir().c_str());
@@ -6262,7 +6993,7 @@ static void render_firefox_code_prompt() {
     const bool can_submit = g_app.firefox_job == 0 && (email_link || g_app.firefox_code[0]);
     enter = enter && can_submit;
     ImGui::BeginDisabled(!can_submit);
-    if (verification && (ImGui::Button(email_link ? "Continue after opening link" : "Verify") || enter)) {
+    if (verification && (fcae::Button(email_link ? "Continue after opening link" : "Verify") || enter)) {
         const char* operation = g_app.firefox_totp ? "verify_totp" : email_link ? "confirm_email_link" : "verify_email";
         std::string request = std::string("{\"op\":\"") + operation + "\",\"data_dir\":\"" + root
             + "\",\"pending_id\":\"" + firefox_json_escape(g_app.firefox_pending_id) + "\"";
@@ -6270,7 +7001,7 @@ static void render_firefox_code_prompt() {
         request += "}";
         firefox_submit(request, "Checking Firefox account verification…");
     }
-    if (!verification && (ImGui::Button("Sign in with code") || enter)) {
+    if (!verification && (fcae::Button("Sign in with code") || enter)) {
         if (!g_app.firefox_password[0]) {
             set_firefox_status("Restart direct sign-in to enter the password again");
             s_firefox_unblock_required = false;
@@ -6355,12 +7086,102 @@ bool ui_tray_action_pending() {
 /// the window's colour without a picture (`ImGuiCol_WindowBg` in ui_style.h),
 /// 30% see-through. With "Background: None" it is that background.
 static void home_panel_background(const ImVec2& min, const ImVec2& max, float rounding = 10.0f) {
+    // 86% rather than 70%: the artwork behind the page was showing through the
+    // panels far enough to wash out the colours of the stat row, which is the
+    // one place on this page that is meant to be read as colour and not as
+    // texture. The RmlUi panels are the same tone.
     ImGui::GetWindowDrawList()->AddRectFilled(min, max,
-        ImGui::GetColorU32(ImVec4(0.08f, 0.08f, 0.12f, 0.70f)), rounding);
+        IM_COL32(0, 0, 0, (std::clamp(g_app.ui_background_opacity, 0, 100) * 255 + 50) / 100), rounding);
 }
 /// The room a Home panel leaves around what it holds.
 static float home_panel_padding() {
     return std::floor(ImGui::GetTextLineHeight() * 0.5f);
+}
+
+// -- log selection ----------------------------------------------------------
+//
+// Two helpers, both of them about measuring text the way the row was drawn:
+// the character under a pointer position, and the text a selection covers.
+// They live beside render_home_summary() because that is the first thing below
+// the log page's block in this file.
+
+/// Where the caret sits in `text` for a pointer at `x`, in characters.
+///
+/// The log rows are monospaced (UiText::code_font()), but not all of them: any
+/// log line can carry non-ASCII, and a fallback glyph is not one cell wide. So
+/// this bisects on the rendered width of the prefix rather than dividing by the
+/// advance, which is a handful of CalcTextSize calls per row and exact.
+static int log_caret_for_x(const std::string& shown, ImFont* font, float size, float x)
+{
+    if (shown.empty() || x <= 0.0f)
+        return 0;
+    const ImVec2 full = font->CalcTextSizeA(size, FLT_MAX, 0.0f, shown.c_str());
+    if (x >= full.x)
+        return (int)shown.size();
+    int lo = 0, hi = (int)shown.size();
+    while (lo < hi)
+    {
+        const int mid = (lo + hi + 1) / 2;
+        const ImVec2 part = font->CalcTextSizeA(size, FLT_MAX, 0.0f, shown.c_str(), shown.c_str() + mid);
+        if (part.x <= x)
+            lo = mid;
+        else
+            hi = mid - 1;
+    }
+    return lo;
+}
+
+/// The last byte boundary at or below `at`, so a slice is never split inside a
+/// UTF-8 sequence -- a selection that ended mid-character would print as
+/// mojibake when it reached the clipboard.
+static size_t log_utf8_floor(const std::string& text, int at)
+{
+    size_t i = (size_t)std::max(0, std::min(at, (int)text.size()));
+    while (i > 0 && i < text.size() && ((unsigned char)text[i] & 0xC0) == 0x80)
+        --i;
+    return i;
+}
+
+/// The text a selection covers, one line per row, newline-terminated.
+///
+/// Both ends are x positions inside their own row as drawn; a row between the
+/// two ends is taken whole. Everything is sliced on UTF-8 boundaries so a
+/// selection that stopped mid-character copies a whole character, and it is
+/// taken from `raw` rather than from the bidi-reordered string the row was
+/// painted with -- the clipboard should hold the log, not the display.
+static std::string log_selection_text(const LogSelection& selection,
+                                      const std::vector<std::pair<int, std::string>>& rows,
+                                      ImFont* font, float size)
+{
+    if (selection.empty())
+        return std::string();
+    int r0 = 0, r1 = 0;
+    float x0 = 0.0f, x1 = 0.0f;
+    selection.ordered(r0, x0, r1, x1);
+    std::string picked;
+    for (int r = std::max(0, r0); r <= r1 && r < (int)rows.size(); r++) {
+        const std::string& raw = rows[(size_t)r].second;
+        const std::string shown = raw.empty() ? std::string(" ") : UiText::rtl(raw);
+        const int a = (r == r0) ? log_caret_for_x(shown, font, size, x0) : 0;
+        const int b = (r == r1) ? log_caret_for_x(shown, font, size, x1) : (int)shown.size();
+        const size_t lo = log_utf8_floor(raw, a);
+        const size_t hi = log_utf8_floor(raw, b);
+        if (hi > lo)
+            picked.append(raw, lo, hi - lo);
+        if (r != r1)
+            picked.push_back('\n');
+    }
+    return picked;
+}
+
+float ui_sponsor_card_height(unsigned message_scale) {
+    float line = 22.0f, spacing = 4.0f;
+    if (ImGui::GetCurrentContext()) {
+        if (ImGui::GetFontSize() > 0.0f) line = ImGui::GetFontSize();
+        spacing = ImGui::GetStyle().ItemSpacing.y;
+    }
+    const float scale = (14.0f / 16.0f) * std::clamp((float)(message_scale ? message_scale : 100) / 100.0f, 0.5f, 2.0f);
+    return std::max(62.0f, (line + spacing) * 2.0f * scale + 28.0f);
 }
 
 static void render_home_summary() {
@@ -6389,9 +7210,11 @@ static void render_home_summary() {
         const float message_scale = kSponsorMessageFontRatio
             * std::clamp((float)(s_sponsor.message_scale ? s_sponsor.message_scale : 100) / 100.0f, 0.5f, 2.0f);
         constexpr float kSponsorTextInset = 8.0f;
-        const float sponsor_card_height = std::max(80.0f,
-            ImGui::GetTextLineHeightWithSpacing() * 2.0f * message_scale
-            + kSponsorTextInset * 3.0f + 8.0f);
+        // Content height, with no floor beyond what two lines need: the card had
+        // an 80 px minimum, so the built-in "become a sponsor" state -- which is
+        // two lines and no picture -- sat in a box with a band of empty colour
+        // under it. The RmlUi slot is the same shape and the same height.
+        const float sponsor_card_height = ui_sponsor_card_height(s_sponsor.message_scale);
 
         const float sponsor_total_h = kHeaderHeight + 8.0f + sponsor_card_height;
         const ImVec2 panel_cursor = ImGui::GetCursorScreenPos();
@@ -6443,6 +7266,10 @@ static void render_home_summary() {
                 fcae_sponsor_set_audio_enabled(!audio_enabled);
                 ui_request_redraw();
             }
+            // The download arrow that used to sit at the end of this row said
+            // "check for updates": the pill in the title bar says that, and says
+            // it in words, and it is the control that opens the release. A third
+            // round button here was the same act twice on one page.
             ImGui::SetCursorScreenPos(ImVec2(header_min.x, header_max.y + 8.0f));
 
             ImTextureID texture = ImTextureID{};
@@ -6461,8 +7288,11 @@ static void render_home_summary() {
                     (int)s_sponsor.background_height,
                     s_sponsor_loaded_background_generation & ~kSponsorForegroundFrameMask, 1);
             }
-            const ImVec4 card_color = sponsor_color(s_sponsor.card_color, ImVec4(0.08f, 0.13f, 0.22f, 1.0f),
-                s_sponsor.background_color_opacity);
+            // No campaign means metadata is zero-initialised, not a request
+            // for a transparent card. Match RmlUi's opaque empty-state surface.
+            const ImVec4 card_color = sponsor_has_content
+                ? sponsor_color(s_sponsor.card_color, ImVec4(0.08f, 0.13f, 0.22f, 1.0f), s_sponsor.background_color_opacity)
+                : ImVec4(20.0f/255.0f, 33.0f/255.0f, 56.0f/255.0f, 1.0f);
             ImGui::PushStyleColor(ImGuiCol_ChildBg, card_color);
             ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.28f, 0.49f, 0.76f, 1.0f));
             ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 6.0f);
@@ -6529,24 +7359,37 @@ static void render_home_summary() {
 
             const ImVec2 text_card = media_area;
             const ImVec2 text_origin = media_origin;
-            if (sponsor_has_content) {
-                SponsorText title = layout_sponsor_text(sponsor_title, text_card, kSponsorTextInset,
-                    s_sponsor.title_x, text_card.y * (float)s_sponsor.title_y / 100.0f, title_scale);
-                SponsorText message = layout_sponsor_text(sponsor_message, text_card, kSponsorTextInset,
-                    s_sponsor.message_x, text_card.y * (float)s_sponsor.message_y / 100.0f, message_scale);
-                separate_sponsor_text(title, message, text_card.y, 2.0f);
-                draw_sponsor_text(title, text_origin,
-                    sponsor_color(s_sponsor.title_color, ImVec4(1.0f, 1.0f, 1.0f, 1.0f), s_sponsor.title_opacity));
-                draw_sponsor_text(message, text_origin,
-                    sponsor_color(s_sponsor.message_color, ImVec4(0.85f, 0.91f, 1.0f, 1.0f), s_sponsor.message_opacity));
-            } else {
-                const float line_h = ImGui::GetFontSize();
-                const float top = (text_card.y - line_h * 3.0f) * 0.5f;
-                draw_sponsor_text(layout_sponsor_text(sponsor_title, text_card, kSponsorTextInset, 50, top, 1.0f),
-                    text_origin, ImVec4(0.80f, 0.90f, 1.0f, 1.0f));
-                draw_sponsor_text(layout_sponsor_text(sponsor_message, text_card, kSponsorTextInset, 50,
-                    top + line_h * 2.0f, kSponsorMessageFontRatio), text_origin, ImVec4(0.45f, 0.65f, 0.95f, 1.0f));
+            // Fit the two text blocks together inside the card. The old
+            // empty-state layout inserted a full extra line between them and
+            // silently clipped the message at phone widths. Long campaigns
+            // are reduced together before their positions are resolved.
+            SponsorText title, message;
+            float fit = 1.0f;
+            for (int attempt=0; attempt<20; ++attempt) {
+                const float title_y = sponsor_has_content ? text_card.y * (float)s_sponsor.title_y / 100.0f : 0.0f;
+                const float message_y = sponsor_has_content ? text_card.y * (float)s_sponsor.message_y / 100.0f : 0.0f;
+                title = layout_sponsor_text(sponsor_title, text_card, kSponsorTextInset,
+                    sponsor_has_content ? s_sponsor.title_x : 50, title_y, title_scale*fit);
+                message = layout_sponsor_text(sponsor_message, text_card, kSponsorTextInset,
+                    sponsor_has_content ? s_sponsor.message_x : 50, message_y, message_scale*fit);
+                if (title.block.y + message.block.y + 2.0f <= text_card.y || fit <= 0.35f) break;
+                fit *= 0.9f;
             }
+            if (sponsor_has_content) separate_sponsor_text(title, message, text_card.y, 2.0f);
+            else {
+                const float top=std::max(0.0f,(text_card.y-title.block.y-message.block.y-2.0f)*0.5f);
+                title.pos.y=top; message.pos.y=top+title.block.y+2.0f;
+            }
+            // Bound even unusually long, unbroken campaign content to the card.
+            ImGui::GetWindowDrawList()->PushClipRect(text_origin,
+                ImVec2(text_origin.x+text_card.x,text_origin.y+text_card.y), true);
+            draw_sponsor_text(title, text_origin, sponsor_has_content
+                ? sponsor_color(s_sponsor.title_color, ImVec4(1.0f,1.0f,1.0f,1.0f),s_sponsor.title_opacity)
+                : ImVec4(0.80f,0.90f,1.0f,1.0f));
+            draw_sponsor_text(message, text_origin, sponsor_has_content
+                ? sponsor_color(s_sponsor.message_color, ImVec4(0.85f,0.91f,1.0f,1.0f),s_sponsor.message_opacity)
+                : ImVec4(0.45f,0.65f,0.95f,1.0f));
+            ImGui::GetWindowDrawList()->PopClipRect();
             ImGui::EndChild();
             ImGui::PopStyleVar(2);
             ImGui::PopStyleColor(2);
@@ -6560,13 +7403,898 @@ static void render_home_summary() {
 
 }
 
+// The protocol and mode card on Home.
+//
+// Both rows are the same control the RmlUi page draws: a caption, and a button
+// that opens a list. The list is the app's own -- `transport_labels()` for the
+// route, the two FcaeMode values for the tunnel -- so what Home calls a session
+// is what Settings and the engine call it.
+/// The update state, and the button that acts on it.
+///
+/// It is drawn in the Home page's metric strip, under the Info button, because
+/// that is where the rest of the session's state is: the version is in the
+/// header and the numbers are on the strip. It used to be pinned to the right
+/// of the connect row, a page away from everything it describes.
+///
+/// `update_w` and `update_h` are the cell it was given; the label is measured
+/// against them, since the strip is narrower than a pinned window edge.
+/// The pill's last state, so a frame with nothing new to report keeps the words
+/// it already had instead of falling back to a blank capsule.
+static int s_update_kind = 0;
+
+/// What the update pill is saying. Polled once per frame by the caller, so that
+/// the header can measure the pill before it places it next to the About button.
+struct UpdatePillState
+{
+    enum Kind { Idle, Busy, New, Failed, Ok } kind = Idle;
+    char label[40] = "UP TO DATE";
+    ImVec4 ink = ImVec4(0.86f, 0.90f, 0.97f, 1.0f);
+    ImVec4 fill = ImVec4(0.16f, 0.20f, 0.28f, 1.0f);
+    ImVec4 edge = ImVec4(1.0f, 1.0f, 1.0f, 0.16f);
+};
+
+static UpdatePillState poll_update_pill()
+{
+    UpdatePillState pill;
+    FcaeUpdateInfo info = {};
+    info.struct_size = sizeof(info);
+    info.abi_version = FCAE_ABI_VERSION;
+    const bool done = (fcae_poll_update(&info) == FCAE_OK);
+    s_update_in_progress = info.check_in_progress;
+
+    if (info.check_in_progress) {
+        const auto now = std::chrono::steady_clock::now();
+        const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - s_check_start_time).count();
+        if (elapsed > 15) {
+            pill.kind = UpdatePillState::Failed;
+            snprintf(pill.label, sizeof(pill.label), "CHECK FAILED");
+            s_update_error_kind = FCAE_UPDATE_ERROR_NETWORK;
+        } else {
+            pill.kind = UpdatePillState::Busy;
+            snprintf(pill.label, sizeof(pill.label), "CHECKING %llds", (long long)elapsed);
+        }
+    } else if (done && info.update_available) {
+        pill.kind = UpdatePillState::New;
+        snprintf(pill.label, sizeof(pill.label), "UPDATE AVAILABLE");
+        snprintf(s_update_latest, sizeof(s_update_latest), "%s", info.latest_version);
+        snprintf(s_update_notes, sizeof(s_update_notes), "%s", info.release_notes);
+        snprintf(s_update_date, sizeof(s_update_date), "%s", info.release_date);
+        snprintf(s_update_dl_url, sizeof(s_update_dl_url), "%s", info.download_url);
+    } else if (done && s_update_checked) {
+        const bool ok = (s_update_error_kind == FCAE_UPDATE_ERROR_NONE);
+        pill.kind = ok ? UpdatePillState::Ok : UpdatePillState::Failed;
+        snprintf(pill.label, sizeof(pill.label), "%s", ok ? "UP TO DATE" : "CHECK FAILED");
+    } else if (s_update_kind != (int)UpdatePillState::Idle) {
+        // Nothing new to say: keep saying the last thing. The first frame of a
+        // session reported "no check yet" and painted the pill as an unlabelled
+        // grey capsule, which read as a broken control rather than as an idle
+        // one; up to date is the state a fresh build is in.
+        pill.kind = (UpdatePillState::Kind)s_update_kind;
+        snprintf(pill.label, sizeof(pill.label), "%s",
+                 pill.kind == UpdatePillState::Ok ? "UP TO DATE"
+                 : pill.kind == UpdatePillState::New ? "UPDATE AVAILABLE"
+                 : pill.kind == UpdatePillState::Failed ? "CHECK FAILED" : "UP TO DATE");
+    }
+    // The pill is read in exactly two states, up to date and a build to fetch.
+    // Everything else that can happen -- a check in flight, a check that failed,
+    // no check yet -- is not news about the build, and painting it left the
+    // header's one coloured thing grey most of the time. Whatever this frame
+    // said is also what the next frame starts from, so a poll with nothing new
+    // cannot blank a pill that already had words.
+    if (pill.kind == UpdatePillState::Idle)
+        pill.kind = UpdatePillState::Ok;
+    s_update_kind = (int)pill.kind;
+
+    switch (pill.kind) {
+    case UpdatePillState::Busy:
+        pill.ink = ImVec4(0.72f, 0.78f, 0.90f, 1.0f);
+        break;
+    case UpdatePillState::New:
+        pill.ink = ImVec4(1.0f, 0.86f, 0.60f, 1.0f);
+        pill.fill = ImVec4(0.35f, 0.24f, 0.06f, 1.0f);
+        pill.edge = ImVec4(0.94f, 0.65f, 0.24f, 0.55f);
+        break;
+    case UpdatePillState::Failed:
+        pill.ink = ImVec4(1.0f, 0.78f, 0.78f, 1.0f);
+        pill.fill = ImVec4(0.36f, 0.09f, 0.09f, 1.0f);
+        pill.edge = ImVec4(0.89f, 0.29f, 0.29f, 0.55f);
+        break;
+    case UpdatePillState::Ok:
+        // The same green the RmlUi pill fills with, so the two corners are the
+        // same corner: one tone for up to date, one amber for a new build, one
+        // red for a failed check, one grey for a check in flight.
+        pill.ink = ImVec4(0.42f, 0.85f, 0.60f, 1.0f);
+        pill.fill = ImVec4(0.055f, 0.36f, 0.22f, 1.0f);
+        pill.edge = ImVec4(0.24f, 0.78f, 0.45f, 0.55f);
+        break;
+    default:
+        break;
+    }
+    return pill;
+}
+
+static float update_pill_height()
+{
+    return ImGui::GetTextLineHeight() + 9.0f;
+}
+
+static float update_pill_width(const UpdatePillState& pill)
+{
+    constexpr float kDot = 6.0f;
+    constexpr float kPadX = 11.0f;
+    return kPadX * 2.0f + kDot + 6.0f + ImGui::CalcTextSize(pill.label).x;
+}
+
+/// The update state as a pill beside the About button: a dot, a short word, and
+/// the colour of the state. It replaced a full-width button at the bottom of the
+/// right column, which read as a second action next to INFO and was the widest
+/// label in the header. The state is a fact about the build, so it sits with the
+/// other facts about the build, in the corner, and its words stay short enough
+/// to be read at a glance.
+static void draw_update_pill(const UpdatePillState& pill)
+{
+    constexpr float kDot = 6.0f;
+    constexpr float kPadX = 11.0f;
+    const float pill_h = update_pill_height();
+    const float pill_w = update_pill_width(pill);
+    const ImVec2 text = ImGui::CalcTextSize(pill.label);
+    const ImVec2 pos = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton("##update_pill", ImVec2(pill_w, pill_h));
+    const bool hovered = ImGui::IsItemHovered();
+    if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    UiText::ItemTooltip(pill.kind == UpdatePillState::New ? "A newer build is available -- press to open it"
+                       : pill.kind == UpdatePillState::Failed ? "The last check failed -- press to see why"
+                       : pill.kind == UpdatePillState::Busy ? "Checking for updates"
+                       : "Up to date -- press to check again");
+
+    ImDrawList* const draw = ImGui::GetWindowDrawList();
+    const float r = pill_h * 0.5f;
+    ImVec4 fill = pill.fill;
+    if (hovered) {
+        fill = ImVec4(fill.x + 0.05f, fill.y + 0.05f, fill.z + 0.05f,
+                      std::min(fill.w + 0.04f, 1.0f));
+    }
+    draw->AddRectFilled(pos, ImVec2(pos.x + pill_w, pos.y + pill_h),
+                        ImGui::GetColorU32(fill), r);
+    draw->AddRect(pos, ImVec2(pos.x + pill_w, pos.y + pill_h),
+                  ImGui::GetColorU32(pill.edge), r, 0, 1.0f);
+    draw->AddCircleFilled(ImVec2(pos.x + kPadX + kDot * 0.5f, pos.y + pill_h * 0.5f),
+                          kDot * 0.5f, ImGui::GetColorU32(pill.ink), 16);
+    draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(std::floor(pos.x + kPadX + kDot + 6.0f),
+                         std::floor(pos.y + (pill_h - text.y) * 0.5f)),
+                  ImGui::GetColorU32(pill.ink), pill.label);
+
+    if (ImGui::IsItemClicked()) {
+        if (pill.kind == UpdatePillState::New) s_update_popup_open = true;
+        else if (pill.kind == UpdatePillState::Failed) s_update_error_popup_open = true;
+        else if (pill.kind != UpdatePillState::Busy) {
+            fcae_check_update_async(FCAE_VERSION, g_app.check_prereleases);
+            s_update_checked = false;
+            s_update_available = false;
+            s_check_start_time = std::chrono::steady_clock::now();
+        }
+        ui_request_redraw();
+    }
+}
+
+static void draw_update_button(float update_w, float update_h)
+{
+    const float update_w_arg = update_w;
+    const float update_btn_h_arg = update_h;
+    {
+            const ImGuiStyle& style = ImGui::GetStyle();
+            float btn_width = 0.0f;
+            for (const char* label : {"Check for Updates", "Update Available!", "Check Timed Out",
+                                      "Checking... 999s", "ATTENTION!", "Check Failed", "Up to Date"})
+                btn_width = std::max(btn_width, ImGui::CalcTextSize(label).x);
+            const float update_btn_h = update_btn_h_arg;
+            ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.5f, 0.5f));
+            FcaeUpdateInfo info = {};
+            info.struct_size = sizeof(info);
+            info.abi_version = FCAE_ABI_VERSION;
+            bool done = (fcae_poll_update(&info) == FCAE_OK);
+            s_update_in_progress = info.check_in_progress;
+            snprintf(s_update_date, sizeof(s_update_date), "%s", info.release_date);
+
+            if (info.check_in_progress) {
+                auto now = std::chrono::steady_clock::now();
+                auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - s_check_start_time).count();
+                if (elapsed > 15) {
+                    const bool new_result = !s_update_checked;
+                    s_update_checked = true;
+                    if (new_result) s_update_error_popup_open = true;
+                    s_update_available = false;
+                    s_update_error_kind = FCAE_UPDATE_ERROR_NETWORK;
+                    snprintf(s_update_status, sizeof(s_update_status), "Check timed out (network unreachable?)");
+                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.62f, 0.14f, 0.14f, 1.0f));
+                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.76f, 0.19f, 0.19f, 1.0f));
+                    if (fcae::Button("Check Timed Out", ImVec2(update_w_arg, update_btn_h)))
+                        s_update_error_popup_open = true;
+                    ImGui::PopStyleColor(2);
+                } else {
+                    char checking_label[32];
+                    // Padded to two digits so the button does not change width
+                    // when the counter rolls from 9 to 10.
+                    snprintf(checking_label, sizeof(checking_label), "Checking... %2llds", (long long)elapsed);
+                    ImGui::BeginDisabled();
+                    fcae::Button(checking_label, ImVec2(update_w_arg, update_btn_h));
+                    ImGui::EndDisabled();
+                }
+            } else if (done && info.update_available) {
+                const bool new_result = !s_update_checked;
+                s_update_available = true;
+                s_update_checked = true;
+                if (new_result) s_update_popup_open = true;
+                snprintf(s_update_latest, sizeof(s_update_latest), "%s", info.latest_version);
+                snprintf(s_update_notes, sizeof(s_update_notes), "%s", info.release_notes);
+                snprintf(s_update_dl_url, sizeof(s_update_dl_url), "%s", info.download_url);
+                snprintf(s_update_status, sizeof(s_update_status), "%s", info.status_message);
+                s_update_error_kind = FCAE_UPDATE_ERROR_NONE;
+
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(1.0f, 0.55f, 0.0f, 1.0f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(1.0f, 0.65f, 0.1f, 1.0f));
+                if (fcae::Button("Update Available!", ImVec2(update_w_arg, update_btn_h))) {
+                    s_update_popup_open = true;
+                }
+                ImGui::PopStyleColor(2);
+            } else if (done && !info.update_available) {
+                const bool new_result = !s_update_checked;
+                s_update_available = false;
+                s_update_checked = true;
+                s_update_error_kind = info.error_kind;
+                snprintf(s_update_status, sizeof(s_update_status), "%s", info.status_message);
+                snprintf(s_update_raw_body, sizeof(s_update_raw_body), "%s", info.raw_body);
+                if (s_update_error_kind == FCAE_UPDATE_ERROR_DECODE) {
+                    if (new_result) s_update_decode_popup_open = true;
+                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.78f, 0.16f, 0.16f, 1.0f));
+                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.90f, 0.22f, 0.22f, 1.0f));
+                    if (fcae::Button("ATTENTION!", ImVec2(update_w_arg, update_btn_h)))
+                        s_update_decode_popup_open = true;
+                    ImGui::PopStyleColor(2);
+                } else {
+                    const bool failed = s_update_error_kind != FCAE_UPDATE_ERROR_NONE;
+                    if (new_result && failed) s_update_error_popup_open = true;
+                    ImGui::PushStyleColor(ImGuiCol_Button,
+                        failed ? ImVec4(0.62f, 0.14f, 0.14f, 1.0f)
+                               : ImVec4(0.12f, 0.48f, 0.20f, 1.0f));
+                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+                        failed ? ImVec4(0.76f, 0.19f, 0.19f, 1.0f)
+                               : ImVec4(0.16f, 0.60f, 0.26f, 1.0f));
+                    if (fcae::Button(failed ? "Check Failed" : "Up to Date", ImVec2(update_w_arg, update_btn_h))) {
+                        if (failed) {
+                            s_update_error_popup_open = true;
+                        } else {
+                            fcae_check_update_async(FCAE_VERSION, g_app.check_prereleases);
+                            s_update_checked = false;
+                            s_update_available = false;
+                            s_check_start_time = std::chrono::steady_clock::now();
+                        }
+                    }
+                    ImGui::PopStyleColor(2);
+                }
+            } else {
+                if (fcae::Button("Check for Updates", ImVec2(update_w_arg, update_btn_h))) {
+                    fcae_check_update_async(FCAE_VERSION, g_app.check_prereleases);
+                    s_update_checked = false;
+                    s_update_available = false;
+                    s_check_start_time = std::chrono::steady_clock::now();
+                }
+            }
+            ImGui::PopStyleVar();
+        }
+}
+
+/// A combo box drawn on the app's dark control surface: the same tone as the
+/// fields beside it, so a row of controls reads as one row instead of as a field
+/// and a lighter grey box. Pushed here rather than set in the theme, because the
+/// theme's frame colour is what every other kind of input shares.
+static void PushDarkCombo()
+{
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, ImGui::ColorConvertU32ToFloat4(fcae_paint::col_surface_lo()));
+    ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImGui::ColorConvertU32ToFloat4(fcae_paint::col_surface()));
+    ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImGui::ColorConvertU32ToFloat4(fcae_paint::col_surface_hi()));
+}
+
+static void PopDarkCombo()
+{
+    ImGui::PopStyleColor(3);
+}
+
+static void render_home_transport_card()
+{
+    // FCAE transport controls share one row.
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float width = ImGui::GetContentRegionAvail().x;
+    const float pad = home_panel_padding();
+    const bool compact = width < 340.0f;
+    if (compact) {
+        ImGui::PushFont(nullptr, ImGui::GetFontSize() * 0.78f);
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(5.0f, style.FramePadding.y));
+    }
+    const float gap = compact ? 6.0f : 10.0f;
+    const float info_w = ImGui::CalcTextSize("Info").x + style.FramePadding.x * 2.0f + (compact ? 8.0f : 20.0f);
+    const float field_w = std::max(1.0f, std::floor((width - pad * 2.0f - info_w - gap * 2.0f) * 0.5f));
+    const float combo_h = compact ? std::max(40.0f, ImGui::GetFrameHeight() + 6.0f) : ImGui::GetFrameHeight() + 6.0f;
+    const float card_h = pad * 2.0f + combo_h;
+
+    const ImVec2 card_min = ImGui::GetCursorScreenPos();
+    home_panel_background(card_min, ImVec2(card_min.x + width, card_min.y + card_h));
+
+    const bool tun = (g_app.mode == 1);
+    const char* modes[] = { "PROXY", "TUN" };
+
+    const ImVec2 left_min(card_min.x + pad, card_min.y + pad);
+    const ImVec2 right_min(card_min.x + pad + field_w + info_w + gap * 2.0f, card_min.y + pad);
+
+    // Opaque control bodies remain legible over any image; the containing
+    // panel still follows UI background opacity.
+    fcae_paint::SetSurfaceOpacity(100);
+    // Protocol opens the route editor; it is an action, not a selection field.
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 9.0f);
+    ImGui::SetCursorScreenPos(ImVec2(left_min.x, left_min.y));
+    if (fcae::Button("Protocol", ImVec2(field_w, combo_h))) {
+        open_protocol_editor();
+        ui_request_redraw();
+    }
+    if (ImGui::IsItemHovered()) UiText::Tooltip("Choose the route and the exits it chains through");
+    ImGui::SetCursorScreenPos(ImVec2(right_min.x, right_min.y));
+    ImGui::SetNextItemWidth(field_w);
+    PushDarkCombo();
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(style.FramePadding.x,
+        std::max(0.0f, (combo_h - ImGui::GetFontSize()) * 0.5f)));
+    int mode = tun ? 1 : 0;
+    if (ImGui::BeginCombo("##mode", modes[mode])) {
+        for (int i = 0; i < 2; i++) {
+            if (ImGui::Selectable(modes[i], i == mode) && i != mode) {
+                g_app.mode = i;
+                ui_save_config();
+                ui_request_redraw();
+            }
+            if (i == mode) ImGui::SetItemDefaultFocus();
+        }
+        ImGui::EndCombo();
+    }
+    if (ImGui::IsItemHovered()) UiText::Tooltip("Connection mode");
+    ImGui::PopStyleVar();
+    PopDarkCombo();
+    ImGui::PopStyleVar();
+
+    ImGui::SetCursorScreenPos(ImVec2(left_min.x + field_w + gap, left_min.y));
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 9.0f);
+
+    if (fcae::Button("Info", ImVec2(info_w, combo_h))) {
+        s_connection_info_popup_open = true;
+        ui_request_redraw();
+    }
+    ImGui::PopStyleVar();
+    if (ImGui::IsItemHovered()) UiText::Tooltip("Connection listeners");
+    fcae_paint::SetSurfaceOpacity(g_app.ui_background_opacity);
+    if (compact) { ImGui::PopStyleVar(); ImGui::PopFont(); }
+
+    ImGui::SetCursorScreenPos(ImVec2(card_min.x, card_min.y + card_h + 12.0f));
+}
+
+// A session's age in the largest two units that mean anything: "42s",
+// "30m 47s", "1h 04m", "3d 06h". A tunnel is left up for days, so a counter
+// that stops at minutes turns into arithmetic. Shared with the RmlUi page, so
+// both layers print the same string for the same second.
+void telemetry_format_duration(unsigned long long seconds, char* out, size_t cap)
+{
+    if (!out || cap == 0)
+        return;
+    if (seconds >= 365ull * 86400ull)
+        snprintf(out, cap, "%lluy %03llud", seconds / (365ull * 86400ull), (seconds / 86400ull) % 365ull);
+    else if (seconds >= 86400ull)
+        snprintf(out, cap, "%llud %02lluh", seconds / 86400ull, (seconds / 3600ull) % 24ull);
+    else if (seconds >= 3600ull)
+        snprintf(out, cap, "%lluh %02llum", seconds / 3600ull, (seconds / 60ull) % 60ull);
+    else if (seconds >= 60ull)
+        snprintf(out, cap, "%llum %02llus", seconds / 60ull, seconds % 60ull);
+    else
+        snprintf(out, cap, "%llus", seconds);
+}
+
+// Set when this process first showed a connected session, so a counter that
+// the engine cannot supply still moves.
+static double s_session_marked_at = -1.0;
+
+unsigned long long telemetry_uptime_seconds(unsigned long long reported)
+{
+    // The engine reports the session's own age. A stub, or an engine that has
+    // not started counting yet, can report zero while the state already says
+    // connected; falling back to how long this process has shown the session
+    // keeps the counter honest instead of pinned at zero.
+    if (reported > 0)
+        return reported;
+    if (s_session_marked_at <= 0.0)
+        return 0ull;
+    const double held = ui_now_seconds() - s_session_marked_at;
+    return held > 0.0 ? (unsigned long long)held : 0ull;
+}
+
+// The Dear ImGui page and the RmlUi page are two drawings of the same
+// application, so what Connect means -- and the whole teardown and bring-up
+// behind it -- is decided here, once. `now` is the frame clock for the window
+// during which telemetry is polled quickly.
+void ui_toggle_connection(double now)
+{
+    auto& automatic = auto_route_state();
+    if (automatic.active.load()) {
+        automatic.cancel.store(true);
+#if !defined(ANDROID) && !defined(FCAE_IOS)
+        // Interrupt an actual desktop session in flight. The worker performs
+        // the full stop/drain before it reports cancellation.
+        fcae_stop_begin();
+#endif
+        g_app.add_log(FCAE_LOG_INFO, "[auto] Cancelling after the current attempt finishes");
+        ui_request_redraw();
+        return;
+    }
+    const auto state = g_app.ffi_state.load();
+    const bool connected = state == FCAE_STATE_CONNECTED || state == FCAE_STATE_RECONNECTING;
+    const bool busy = g_app.start_busy.load() || state == FCAE_STATE_PROVISIONING ||
+                      state == FCAE_STATE_SCANNING || state == FCAE_STATE_CONNECTING;
+    const bool errored = g_app.ffi_state.load() == FCAE_STATE_ERROR;
+    const bool tun_paused = false;
+    (void)tun_paused;
+    if (!connected && !busy && !errored && g_app.auto_route) {
+#if !defined(ANDROID) && !defined(FCAE_IOS)
+#ifdef _WIN32
+        const bool auto_privileged = fcae_windows_process_admin(GetCurrentProcess());
+#else
+        const bool auto_privileged = fcae_is_privileged();
+#endif
+        if (g_app.mode == 1 && !auto_privileged && !PlatformAppRouting::uses_macos_ne()) {
+            ui_post_connection_error("Auto in TUN mode requires administrator privileges. Restart the application as administrator and retry.");
+            return;
+        }
+#endif
+        std::vector<int> candidates;
+        // Saved and subscription entries retain their displayed order.
+        for (int i = kCoreTransportBase; i < kCoreTransportBase + (int)g_app.core_configs.size(); ++i) candidates.push_back(i);
+        for (int i = 0; i < kCoreTransportBase; ++i) candidates.push_back(i);
+        if (!start_protocol_jobs(candidates, true))
+            ui_post_connection_error("Auto could not begin testing routes. Stop the current test and try again.");
+        else g_app.add_log(FCAE_LOG_INFO, "[auto] Trying routes sequentially");
+        return;
+    }
+
+        s_telemetry_soon_until = now + 3.0;
+#if defined(ANDROID)
+        if (connected || busy || errored || tun_paused) {
+            android_ui_command("disconnect");
+        } else {
+            save_config(true);
+            android_ui_save_session(true);
+        }
+#else
+        if (connected || busy || errored || tun_paused) {
+            g_app.start_busy.store(false);
+            // Cut the data plane on this click before thread scheduling can
+            // delay it. Full route/DNS/backend cleanup remains asynchronous.
+            if (fcae_stop_begin() != FCAE_OK) {
+                g_app.add_log(FCAE_LOG_WARN, fcae_last_error());
+            }
+            std::thread([] {
+                if (fcae_stop() != FCAE_OK) {
+                    g_app.add_log(FCAE_LOG_WARN, fcae_last_error());
+                }
+                g_app.ffi_state.store(FCAE_STATE_DISCONNECTED);
+                ui_request_redraw();
+            }).detach();
+        } else if (!g_app.start_busy.load()) {
+            fcae_ui_diagnostic(1, (uint32_t(g_app.mode) << 16) | uint32_t(g_app.tun_engine));
+            const auto has_hop = [](int transport) {
+                return std::find(g_app.chain_transports.begin(), g_app.chain_transports.end(), transport) != g_app.chain_transports.end();
+            };
+            const bool uses_tor = (g_app.backend == 0 && g_app.protocol == 4) || has_hop(4);
+            const bool uses_psi = g_app.backend == 1 || has_hop(5);
+            const bool uses_firefox = g_app.backend == 2 || has_hop(10);
+            // Every hop above the exit has to hand the one below it a SOCKS5
+            // endpoint, and the exit has to answer on a listener the session
+            // actually opened. The runtime refuses the session for the same
+            // reasons -- this says which switch before anything is torn down.
+            // If parsing failed, let runtime validation report the profile
+            // error instead of misdiagnosing it as a disabled listener.
+            const AppState::CoreConfigEntry* final_entry = g_app.final_core_config();
+            const bool core_final = g_app.final_listener_is_core() && final_entry && final_entry->kinds;
+            const int final_core = g_app.final_listener_core();
+            const std::string core_socks_name =
+                std::string(final_core == 5 ? "Mihomo" : final_core == 4 ? "sing-box" : "Xray") + " SOCKS5";
+            const std::string core_listener_name = core_socks_name + " or HTTP";
+            const bool psi_carrier = !g_app.chain_transports.empty() &&
+                (g_app.backend == 1 || std::find(g_app.chain_transports.begin(), g_app.chain_transports.end() - 1, 5) != g_app.chain_transports.end() - 1);
+            const bool firefox_carrier = !g_app.chain_transports.empty() &&
+                (g_app.backend == 2 || std::find(g_app.chain_transports.begin(), g_app.chain_transports.end() - 1, 10) != g_app.chain_transports.end() - 1);
+            bool uses_aether = g_app.backend == 0 && g_app.protocol != 4;
+            for (int t : g_app.chain_transports)
+                if (t != 4 && t != 5 && t != 10 && t != 11 && !transport_is_core(t)) uses_aether = true;
+            const char* disabled = uses_tor && !g_app.tor_socks_enabled ? "Tor SOCKS5" :
+                psi_carrier && !g_app.psiphon_socks_enabled ? "Psiphon SOCKS5" :
+                firefox_carrier && !g_app.firefox_socks_enabled ? "Firefox SOCKS5" :
+                uses_psi && !g_app.psiphon_socks_enabled && !g_app.psiphon_http_enabled ? "Psiphon SOCKS5 or HTTP" :
+                uses_psi && g_app.mode == 1 && (g_app.chain_transports.empty() ? g_app.backend == 1 : g_app.chain_transports.back() == 5) && !g_app.psiphon_socks_enabled ? "Psiphon SOCKS5" :
+                uses_firefox && !g_app.firefox_socks_enabled && g_app.mode == 1 && g_app.final_listener_is_firefox() ? "Firefox SOCKS5" :
+                core_final && g_app.mode == 1 && !g_app.listener_socks_enabled() ? core_socks_name.c_str() :
+                core_final && !g_app.listener_socks_enabled() && !g_app.listener_http_enabled() ? core_listener_name.c_str() :
+                uses_aether && !g_app.socks_enabled ? "Aether SOCKS5" : nullptr;
+            if (disabled) {
+                char msg[256];
+                snprintf(msg, sizeof(msg), "Cannot start: enable %s for this session.", disabled);
+                g_app.add_log(FCAE_LOG_ERROR, msg);
+                set_save_status_error("%s", msg);
+                ui_post_connection_error(msg);
+                return;
+            }
+            // TUN mode requires admin privileges on Windows
+            #ifdef _WIN32
+            const bool vpn_privileged=fcae_windows_process_admin(GetCurrentProcess());
+#else
+            const bool vpn_privileged=fcae_is_privileged();
+#endif
+            if (g_app.mode == 1 && !vpn_privileged && !PlatformAppRouting::uses_macos_ne()) {
+#ifdef _WIN32
+                // Save config then relaunch self as administrator.
+                // The elevated instance will start fresh — user clicks CONNECT manually.
+                //
+                // ShellExecuteExW with "runas" does not answer until the user
+                // has dealt with the UAC prompt, so it runs on a worker: the
+                // window thread stays in its frame loop and neither the
+                // handoff window nor the consent dialog freezes the app.
+                save_config();
+                wchar_t exe_path[MAX_PATH] = {};
+                GetModuleFileNameW(NULL, exe_path, MAX_PATH);
+                fcae_ui_diagnostic(2, 0);
+                // The decision to exit is published here and acted on by
+                // the window thread: PostQuitMessage only affects the thread
+                // that calls it, so a worker cannot end this process.
+                const HWND consent_owner = reinterpret_cast<HWND>(s_ui_window.load());
+                s_elevation_pending.store(true, std::memory_order_release);
+                RECT bounds = {};
+                GetWindowRect(consent_owner, &bounds);
+                WINDOWPLACEMENT placement = {};
+                placement.length = sizeof(placement);
+                int show = SW_SHOWNORMAL;
+                if (GetWindowPlacement(consent_owner, &placement) && placement.showCmd == SW_SHOWMAXIMIZED) {
+                    show = SW_SHOWMAXIMIZED;
+                    bounds = placement.rcNormalPosition;
+                    MONITORINFO monitor = {};
+                    monitor.cbSize = sizeof(monitor);
+                    if (GetMonitorInfoW(MonitorFromWindow(consent_owner, MONITOR_DEFAULTTONEAREST), &monitor))
+                        OffsetRect(&bounds, monitor.rcWork.left - monitor.rcMonitor.left,
+                                   monitor.rcWork.top - monitor.rcMonitor.top);
+                }
+                std::thread([exe_path = std::wstring(exe_path), consent_owner, bounds, show] {
+                    wchar_t event_name[96];
+                    std::swprintf(event_name, 96, L"Local\\FCAE.UI.Ready.%lu",
+                                  static_cast<unsigned long>(GetCurrentProcessId()));
+                    HANDLE ready = CreateEventW(nullptr, TRUE, FALSE, event_name);
+                    if (!ready) {
+                        g_app.add_log(FCAE_LOG_ERROR, "[ui] Cannot create elevation handoff event");
+                        s_elevation_pending.store(false, std::memory_order_release);
+                        ui_request_redraw();
+                        return;
+                    }
+                    SHELLEXECUTEINFOW sei = {};
+                    sei.cbSize = sizeof(sei);
+                    sei.hwnd = consent_owner;
+                    sei.lpVerb = L"runas";
+                    sei.lpFile = exe_path.c_str();
+                    const auto slash = exe_path.find_last_of(L"\\/");
+                    const std::wstring work_dir = slash == std::wstring::npos
+                        ? std::wstring() : exe_path.substr(0, slash);
+                    sei.lpDirectory = work_dir.empty() ? nullptr : work_dir.c_str();
+                    wchar_t handoff_args[192];
+                    std::swprintf(handoff_args, 192, L"--fcae-wait-parent %lu --fcae-window %ld %ld %ld %ld %d",
+                                  static_cast<unsigned long>(GetCurrentProcessId()), bounds.left, bounds.top,
+                                  bounds.right - bounds.left, bounds.bottom - bounds.top, show);
+                    sei.lpParameters = handoff_args;
+                    sei.nShow = SW_NORMAL;
+                    // SEE_MASK_NOASYNC keeps the shell from failing a caller
+                    // that is not pumping messages, which this thread is not.
+                    sei.fMask = SEE_MASK_NOASYNC | SEE_MASK_NOCLOSEPROCESS;
+                    if (ShellExecuteExW(&sei)) {
+                        DWORD child_pid = sei.hProcess ? GetProcessId(sei.hProcess) : 0;
+                        fcae_ui_diagnostic(3, child_pid);
+                        HANDLE waits[] = {ready, sei.hProcess};
+                        DWORD wait = WaitForMultipleObjects(sei.hProcess ? 2 : 1, waits, FALSE, 30000);
+                        // Some compatibility launchers exit before the real
+                        // GUI is ready. The child checks its own token before
+                        // it may signal this event; a process launch is not
+                        // itself proof that elevation succeeded.
+                        if (sei.hProcess && wait==WAIT_OBJECT_0+1)
+                            wait=WaitForSingleObject(ready,5000);
+                        bool confirmed=wait==WAIT_OBJECT_0;
+                        DWORD exit_code = STILL_ACTIVE;
+                        if (sei.hProcess && GetExitCodeProcess(sei.hProcess, &exit_code)
+                                && exit_code != STILL_ACTIVE) {
+                            confirmed = false;
+                            fcae_ui_diagnostic(10, exit_code);
+                        }
+                        if (!confirmed) fcae_ui_diagnostic(11, wait);
+                        if (confirmed) {
+                            s_elevation_child.store(sei.hProcess, std::memory_order_release);
+                            fcae_ui_diagnostic(9, child_pid);
+                            s_elevation_handoff_at.store(GetTickCount() | 1u, std::memory_order_relaxed);
+                        } else {
+                            if (sei.hProcess) CloseHandle(sei.hProcess);
+                            g_app.add_log(FCAE_LOG_ERROR, "[ui] Administrator handoff was not confirmed; keeping this window open. The elevated copy did not finish initialization. Check deps/logs.txt (or %LOCALAPPDATA%/FCAE_VPN/logs/logs.txt) and Windows UAC / compatibility policy.");
+                            s_elevation_pending.store(false, std::memory_order_release);
+                        }
+                        ui_request_redraw();
+                    } else {
+                        // Say what happened rather than leaving TUN silently
+                        // "not working": the usual cause is a declined UAC
+                        // prompt, where GetLastError() is ERROR_CANCELLED.
+                        DWORD err = GetLastError();
+                        fcae_ui_diagnostic(4, err);
+                        const char* why =
+                            err == ERROR_CANCELLED ? "UAC consent was cancelled"
+                            : err == ERROR_ACCESS_DENIED ? "access was denied"
+                            : err == ERROR_FILE_NOT_FOUND ? "the executable path is missing"
+                            : "ShellExecuteExW failed";
+                        char msg[192];
+                        snprintf(msg, sizeof(msg),
+                            "[ui] TUN mode requires Administrator privileges (%s, Win32 error %lu). "
+                            "Click CONNECT again, accept the UAC prompt, or restart FCAE VPN "
+                            "elevated once and the elevated copy will handle every future start.",
+                            why, static_cast<unsigned long>(err));
+                        g_app.add_log(FCAE_LOG_ERROR, msg);
+                        set_save_status_error(
+                            "TUN needs Admin (error %lu) -- click CONNECT to retry UAC",
+                            static_cast<unsigned long>(err));
+                        s_elevation_pending.store(false, std::memory_order_release);
+                        ui_request_redraw();
+                    }
+                    CloseHandle(ready);
+                }).detach();
+                ui_handoff_tick();
+                return;
+#else
+                g_app.add_log(FCAE_LOG_ERROR,
+                    "[ui] TUN mode requires root privileges on this platform. "
+                    "Restart the app with sudo (or as Administrator via pkexec/polkit) and try again.");
+                set_save_status_error(
+                    "TUN needs root -- restart with sudo");
+                ui_post_connection_error("TUN mode requires root privileges. Restart with sudo or an administrator launcher and try again.");
+                return;
+#endif
+            }
+            g_app.start_busy.store(true);
+            // Snapshot config + own string storage for the worker thread.
+            struct Owned {
+                std::string noize, peer, path, sni, team, token, email, routes_inline;
+                std::string ech_dns, ech_domain, gool_inner, tls_ciphers, api_address, api_host, api_sni, exit_loc;
+                std::string tls_groups, tls13_ciphers, tls_key_shares, tls_sigalgs, tls_cert_compression;
+                std::string tls_alps, tls_trust_anchors, tls_server_padding;
+                std::string psi_json, psi_embedded, psi_dir, upstream;
+                std::string root, firefox_account, firefox_location, firefox_server;
+                // The saved-configs document and the chain hops that
+                // reference it are rebuilt on every to_config(), so the
+                // worker gets its own copy: the UI thread can open the
+                // config editor while a start is in flight.
+                std::string core_library, core_ref;
+                std::string app_routing;
+                std::vector<std::string> chain_refs;
+                std::vector<FcaeChainHop> chain_hops;
+                FcaeConfig c{};
+            };
+            // Use unique_ptr with a custom deleter that handles the
+            // case where fcae_start throws or the thread is killed.
+            auto o = std::unique_ptr<Owned, void(*)(Owned*)>(
+                new Owned(),
+                [](Owned* p) {
+                    g_app.start_busy.store(false);
+                    delete p;
+                }
+            );
+            o->noize = g_app.noize_profile;
+            o->peer  = g_app.force_peer;
+            o->path  = resolve_data_path(g_app.config_path);
+            o->sni   = g_app.sni;
+            o->team  = g_app.team_name;
+            o->token = g_app.access_token;
+            o->email = g_app.access_email;
+            o->psi_dir = resolve_data_path(g_app.psiphon_data_dir);
+            o->upstream = g_app.upstream_proxy;
+            o->root = data_dir();
+            o->firefox_account = g_app.firefox_account_id;
+            o->firefox_location = g_app.firefox_location;
+            o->firefox_server = g_app.firefox_server;
+            o->ech_dns = g_app.ech_dns;
+            o->ech_domain = g_app.ech_domain;
+            o->gool_inner = g_app.gool_inner;
+            o->tls_ciphers = g_app.tls_ciphers;
+            o->api_address = g_app.api_address;
+            o->api_host = g_app.api_host;
+            o->api_sni = g_app.api_sni;
+            o->exit_loc = g_app.exit_loc;
+            o->tls_groups = g_app.tls_groups;
+            o->tls13_ciphers = g_app.tls13_ciphers;
+            o->tls_key_shares = g_app.tls_key_shares;
+            o->tls_sigalgs = g_app.tls_sigalgs;
+            o->tls_cert_compression = g_app.tls_cert_compression;
+            o->tls_alps = g_app.tls_alps;
+            o->tls_trust_anchors = g_app.tls_trust_anchors;
+            o->tls_server_padding = g_app.tls_server_padding;
+            o->c = g_app.to_config();
+            o->routes_inline = o->c.routing.rules_inline ? o->c.routing.rules_inline : "";
+#if !defined(FCAE_IOS)
+            o->app_routing = PlatformAppRouting::connection_policy();
+#endif
+            // to_config() built the JSON (with the server-entry fields
+            // merged in) into a g_app buffer; snapshot it, and read the
+            // embedded server entry list, so fcae_start only ever sees
+            // pointers owned by this worker.
+            o->psi_json = g_app.psiphon_config_json_built;
+            {
+                // Auto-load psiphon_servers.txt
+                // from the data folder when it exists and has
+                // content: the drop-in bundled-entries slot. Put entries
+                // you are ENTITLED to distribute there (your own servers
+                // or Psiphon-Labs provisioning) — never entries extracted
+                // from other clients; redistributing the Psiphon
+                // network's server addresses unprovisioned is what gets
+                // repositories taken down.
+                std::string bundled = join_path(data_dir(), "psiphon_servers.txt");
+                if (FILE* f = open_cfg(bundled, "rb")) {
+                    char chunk[16384];
+                    size_t n;
+                    while ((n = fread(chunk, 1, sizeof(chunk), f)) > 0)
+                        o->psi_embedded.append(chunk, n);
+                    fclose(f);
+                    if (!o->psi_embedded.empty()) {
+                        g_app.add_log(3, ("[ui] psiphon embedded server list: " +
+                                          std::to_string(o->psi_embedded.size()) +
+                                          " bytes from " + bundled).c_str());
+                    }
+                }
+                if (o->psi_embedded.empty()) {
+                    g_app.add_log(3,
+                        "[ui] psiphon has no embedded server entries; the core will "
+                        "fall back to its built-in legacy public remote server list");
+                }
+            }
+            o->c.obfuscation.noize_profile = o->noize.c_str();
+            o->c.force_peer                = o->peer.empty() ? nullptr : o->peer.c_str();
+            o->c.config_path               = o->path.c_str();
+            o->c.data_dir                  = o->root.c_str();
+            o->c.firefox.account_id         = o->firefox_account.empty() ? nullptr : o->firefox_account.c_str();
+            o->c.firefox.location           = o->firefox_location.empty() ? nullptr : o->firefox_location.c_str();
+            o->c.firefox.server             = o->firefox_server.empty() ? nullptr : o->firefox_server.c_str();
+            o->c.dns.sni                   = o->sni.empty() ? nullptr : o->sni.c_str();
+            o->c.zero_trust.team_name      = o->team.empty() ? nullptr : o->team.c_str();
+            o->c.zero_trust.access_token   = o->token.empty() ? nullptr : o->token.c_str();
+            o->c.zero_trust.access_email   = o->email.empty() ? nullptr : o->email.c_str();
+            o->c.routing.rules_inline      = o->routes_inline.empty() ? nullptr : o->routes_inline.c_str();
+            o->c.aether.ech_dns            = o->ech_dns.empty() ? nullptr : o->ech_dns.c_str();
+            o->c.aether.ech_domain         = o->ech_domain.empty() ? nullptr : o->ech_domain.c_str();
+            o->c.aether.gool_inner         = o->gool_inner.empty() ? nullptr : o->gool_inner.c_str();
+            o->c.aether.tls_ciphers        = o->tls_ciphers.empty() ? nullptr : o->tls_ciphers.c_str();
+            o->c.aether.api_address        = o->api_address.empty() ? nullptr : o->api_address.c_str();
+            o->c.aether.api_host           = o->api_host.empty() ? nullptr : o->api_host.c_str();
+            o->c.aether.api_sni            = o->api_sni.empty() ? nullptr : o->api_sni.c_str();
+            o->c.aether.exit_loc           = o->exit_loc.empty() ? nullptr : o->exit_loc.c_str();
+            o->c.dns.tls_groups            = o->tls_groups.empty() ? nullptr : o->tls_groups.c_str();
+            o->c.aether.tls13_ciphers      = o->tls13_ciphers.empty() ? nullptr : o->tls13_ciphers.c_str();
+            o->c.aether.tls_key_shares     = o->tls_key_shares.empty() ? nullptr : o->tls_key_shares.c_str();
+            o->c.aether.tls_sigalgs        = o->tls_sigalgs.empty() ? nullptr : o->tls_sigalgs.c_str();
+            o->c.aether.tls_cert_compression = o->tls_cert_compression.empty() ? nullptr : o->tls_cert_compression.c_str();
+            o->c.aether.tls_alps           = o->tls_alps.empty() ? nullptr : o->tls_alps.c_str();
+            o->c.aether.tls_trust_anchors  = o->tls_trust_anchors.empty() ? nullptr : o->tls_trust_anchors.c_str();
+            o->c.aether.tls_server_padding = o->tls_server_padding.empty() ? nullptr : o->tls_server_padding.c_str();
+            o->c.psiphon.config_json          = o->psi_json.c_str();
+            o->c.psiphon.data_root_dir        = o->psi_dir.empty() ? nullptr : o->psi_dir.c_str();
+            o->c.upstream_proxy               = o->upstream.empty() ? nullptr : o->upstream.c_str();
+            o->c.psiphon.embedded_server_list =
+                o->psi_embedded.empty() ? nullptr : o->psi_embedded.c_str();
+            o->core_library = g_app.core_library_built;
+            o->core_ref = g_app.core_ref_built;
+            o->chain_refs = g_app.chain_core_refs_built;
+            o->chain_hops = g_app.chain_hops_built;
+            o->c.core.library = o->core_library.empty() ? nullptr : o->core_library.c_str();
+            o->c.core.config_ref = o->core_ref.empty() ? nullptr : o->core_ref.c_str();
+            {
+                // Re-point each saved-config hop at the snapshot's own copy
+                // of its reference, in the order they were built.
+                size_t ref = 0;
+                for (FcaeChainHop& hop : o->chain_hops) {
+                    hop.config_ref = hop.config_ref && ref < o->chain_refs.size()
+                        ? o->chain_refs[ref++].c_str() : nullptr;
+                }
+            }
+            o->c.chain.hops = o->chain_hops.empty() ? nullptr : o->chain_hops.data();
+            auto* raw = o.release(); // transfer ownership to the thread
+            std::thread([raw] {
+                // Wrap in a unique_ptr again so the custom deleter
+                // fires on scope exit (even if fcae_start throws).
+                std::unique_ptr<Owned, void(*)(Owned*)> guard(
+                    raw, [](Owned* p) {
+                        g_app.start_busy.store(false);
+                        delete p;
+                    }
+                );
+                // Every failure mode now has a specific, user-facing
+                // reason instead of a bare false.
+#if defined(FCAE_IOS)
+                const auto start_status = fcae_start(&guard->c);
+#else
+                const auto start_status = fcae_start_with_app_routing(&guard->c, guard->app_routing.c_str());
+#endif
+                if (start_status != FCAE_OK) {
+                    const char* error = fcae_last_error();
+                    const std::string detail = error && error[0] ? error : "The connection could not be started.";
+                    g_app.add_log(FCAE_LOG_ERROR, detail.c_str());
+                    ui_post_connection_error(detail.c_str());
+                }
+            }).detach();
+        }
+#endif
+}
+
+// Runs on the UI thread. Failed attempts are drained before the worker hands
+// a winner back. A changed configuration or cancellation rejects the winner.
+static void ui_auto_route_tick() {
+    auto& state = auto_route_state();
+    if (!state.active.load()) return;
+    const int result = state.result.load();
+    if (result == -2) return;
+    const bool cancelled = state.cancel.load() || result == -3;
+    state.active.store(false);
+    g_app.start_busy.store(false);
+    if (cancelled) {
+#if !defined(ANDROID) && !defined(FCAE_IOS)
+        // Establish the engine stop barrier before another Connect can run;
+        // a detached late stop could otherwise kill the next session.
+        fcae_stop();
+#endif
+        g_app.add_log(FCAE_LOG_INFO, "[auto] Cancelled");
+    } else if (result < 0) {
+        ui_post_connection_error("Auto could not find a route that passed the connection check.");
+    } else if (!g_app.auto_route || state.signature != config_signature(false)) {
+#if !defined(ANDROID) && !defined(FCAE_IOS)
+        fcae_stop_begin();
+        fcae_stop();
+#endif
+        ui_post_connection_error("Settings changed while Auto was testing. Connect again to test the new route.");
+    } else {
+        apply_transport(result);
+#if defined(ANDROID) || defined(FCAE_IOS)
+        // Mobile VPN services own the TUN lifecycle; the checked proxy cannot
+        // be transferred into that process, so it has to start the winner.
+        g_app.add_log(FCAE_LOG_INFO, "[auto] Route passed; starting the selected session");
+        ui_toggle_connection(ui_now_seconds());
+#else
+        // Desktop FFI kept the exact tested route running; no redial.
+        g_app.add_log(FCAE_LOG_INFO, "[auto] Retained the first route that passed");
+#endif
+        g_app.auto_route = true;
+        save_config(true);
+    }
+    ui_request_redraw();
+}
+
+static void settings_section_title(const char* title) {
+    const ImVec2 pos = ImGui::GetCursorScreenPos();
+    const ImVec2 text = ImGui::CalcTextSize(title);
+    const float pad_x = 9.0f, pad_y = 4.0f;
+    ImGui::GetWindowDrawList()->AddRectFilled(pos,
+        ImVec2(pos.x + text.x + pad_x * 2.0f, pos.y + text.y + pad_y * 2.0f),
+        IM_COL32(42, 93, 147, 110), 6.0f);
+    ImGui::SetCursorScreenPos(ImVec2(pos.x + pad_x, pos.y + pad_y));
+    ImGui::TextColored(ImVec4(0.70f, 0.86f, 1.0f, 1.0f), "%s", title);
+    ImGui::SetCursorScreenPos(ImVec2(pos.x, pos.y + text.y + pad_y * 2.0f));
+    ImGui::Dummy(ImVec2(0, 0));
+}
+
 void render_ui() {
+    if (ui_runtime_ready()) ui_sync_core_test_results();
     const ImGuiIO& io = ImGui::GetIO();
     const bool narrow = io.DisplaySize.x < 720.0f * ImGui::GetFontSize() / 22.0f;
 
     ImGui::SetNextWindowPos(ImVec2(0, 0), ImGuiCond_Always);
     ImGui::SetNextWindowSize(io.DisplaySize, ImGuiCond_Always);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(narrow ? 12.0f : 20.0f, narrow ? 10.0f : 16.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(narrow ? 12.0f : 20.0f, io.DisplaySize.y < 500.0f ? 10.0f : (narrow ? 18.0f : 20.0f)));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
     ImGui::Begin("##FCAE", nullptr,
         ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
@@ -6590,30 +8318,66 @@ void render_ui() {
     // instead of pretending we're already connected (or usable).
     const bool startup = (s_runtime_init.load(std::memory_order_acquire) != RuntimeInitState::Ready);
 
+    // Mark the moment a session first shows as connected, whether the engine
+    // reports an age or not.
+    if (connected && s_session_marked_at <= 0.0)
+        s_session_marked_at = now;
+    else if (!connected && !busy)
+        s_session_marked_at = -1.0;
+
     {
         ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 8.0f);
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(14, 10));
 
-        const float title_right_x = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
-        ImVec4 sc = startup ? ImVec4(0.55f, 0.58f, 0.65f, 1.0f) : state_color(cur);
-        ImGui::PushStyleColor(ImGuiCol_Text, sc);
-        ImGui::Text("FCAE VPN");
-        ImGui::PopStyleColor();
-
-        ImGui::SameLine(0, 10);
-        ImGui::TextColored(build_is_prerelease() ? ImVec4(1.0f, 0.72f, 0.20f, 1.0f)
-                                                : ImVec4(0.62f, 0.66f, 0.74f, 1.0f),
-                           "%s  |  %s", fcae_display_version(),
-                           build_is_prerelease() ? "pre-release" : "release");
-
+        ImVec4 sc(0.76f, 0.82f, 0.91f, 1.0f); // Brand is not a connection-status indicator.
+        UpdatePillState pill = poll_update_pill();
+        snprintf(pill.label, sizeof(pill.label), "%s", pill.kind == UpdatePillState::New ? "UPDATE!" :
+            pill.kind == UpdatePillState::Failed ? "FAILED" : pill.kind == UpdatePillState::Busy ? "CHECKING" :
+            pill.kind == UpdatePillState::Ok ? "LATEST" : "CHECK");
+        const ImVec2 header_origin = ImGui::GetCursorScreenPos();
+        const float header_width = ImGui::GetContentRegionAvail().x;
+        char build_text[128];
+        snprintf(build_text, sizeof(build_text), "%s  |  %s", fcae_display_version(),
+                 build_is_prerelease() ? "pre-release" : "release");
+        // Scale the text and icon together before placing any header items. This
+        // reserves the update and About controls even on a narrow viewport.
+        const float natural = ImGui::CalcTextSize("FCAE VPN").x + ImGui::CalcTextSize(build_text).x
+            + update_pill_width(pill) + icon_button_size() + std::max(25.0f, icon_button_size()) + 30.0f;
+        float header_scale = std::min(1.0f, std::max(0.35f, header_width / std::max(1.0f, natural)));
+        for (int attempt = 0; attempt < 12; ++attempt) {
+            ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * header_scale);
+            const float measured = ImGui::CalcTextSize("FCAE VPN").x + ImGui::CalcTextSize(build_text).x +
+                update_pill_width(pill) + icon_button_size() + std::max(25.0f, icon_button_size()) + 47.0f;
+            ImGui::PopFont();
+            if (measured <= header_width || header_scale <= 0.35f) break;
+            header_scale = std::max(0.35f, header_scale * 0.90f);
+        }
+        ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * header_scale);
         const float icon_size = icon_button_size();
-        same_line_right_aligned(title_right_x, icon_size, 8.0f);
-        // Centred on the text line either way: the offset goes negative when
-        // the icon is the taller of the two, which is the case at this type size.
-        ImGui::SetCursorPosY(ImGui::GetCursorPosY()
-            + std::floor((ImGui::GetTextLineHeight() - icon_size) * 0.5f));
+        const float about_size = std::max(25.0f, icon_size);
+        const float pill_w = update_pill_width(pill);
+        const float pill_h = update_pill_height();
+        const float row_h = std::max(about_size, pill_h);
+        const ImTextureID logo = ui_logo_texture();
+        if (logo)
+            ImGui::GetWindowDrawList()->AddImage(logo,
+                ImVec2(header_origin.x, header_origin.y + (row_h - icon_size) * 0.5f),
+                ImVec2(header_origin.x + icon_size, header_origin.y + (row_h + icon_size) * 0.5f));
+        const float text_y = header_origin.y + (row_h - ImGui::GetTextLineHeight()) * 0.5f;
+        const float brand_x = header_origin.x + icon_size + 5.0f;
+        const float version_x = brand_x + ImGui::CalcTextSize("FCAE VPN").x + 6.0f;
+        ImDrawList* header_draw = ImGui::GetWindowDrawList();
+        header_draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(brand_x, text_y), ImGui::GetColorU32(sc), "FCAE VPN");
+        header_draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(version_x, text_y), ImGui::GetColorU32(build_is_prerelease()
+            ? ImVec4(1.0f, 0.72f, 0.20f, 1.0f) : ImVec4(0.62f, 0.66f, 0.74f, 1.0f)), build_text);
+        const float about_x = header_origin.x + header_width - about_size;
+        ImGui::SetCursorScreenPos(ImVec2(about_x - 6.0f - pill_w, header_origin.y + (row_h - pill_h) * 0.5f));
+        draw_update_pill(pill);
+        ImGui::SetCursorScreenPos(ImVec2(about_x, header_origin.y + (row_h - about_size) * 0.5f));
         if (round_icon_button("##about_btn", UiIcon::Info, false, "About FCAE VPN"))
             s_about_popup_open = true;
+        ImGui::PopFont();
+        ImGui::SetCursorScreenPos(ImVec2(header_origin.x, header_origin.y + row_h + (io.DisplaySize.y < 500.0f ? 4.0f : 10.0f)));
 
         {
             if (s_update_popup_open) {
@@ -6622,7 +8386,7 @@ void render_ui() {
             }
             ImGui::SetNextWindowPos(viewport_center(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
             constrain_modal();
-            if (ImGui::BeginPopupModal("##update_popup", nullptr,
+            if (fcae_fullscreen_modal("##update_popup", nullptr,
                     ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_HorizontalScrollbar)) {
                 ImGui::Text("Update Available");
                 ImGui::Spacing();
@@ -6659,7 +8423,7 @@ void render_ui() {
                         ImGui::TextWrapped("Download: %s", s_update_dl_url);
                     }
                     ImGui::Spacing();
-                    if (ImGui::Button("Open")) {
+                    if (fcae::Button("Open")) {
                         if (!looks_safe)
                             g_app.add_log(FCAE_LOG_WARN,
                                 "[ui] refusing to open an update URL with unsafe characters");
@@ -6668,7 +8432,7 @@ void render_ui() {
                     }
                 }
                 ImGui::SameLine();
-                if (ImGui::Button("Close"))
+                if (fcae::Button("Close"))
                     ImGui::CloseCurrentPopup();
                 ImGui::EndPopup();
             }
@@ -6683,7 +8447,7 @@ void render_ui() {
             // measure at this one.
             ImGui::SetNextWindowSize(ImVec2(560, 0), ImGuiCond_Appearing);
             constrain_modal();
-            if (ImGui::BeginPopupModal("##update_decode_popup", nullptr,
+            if (fcae_fullscreen_modal("##update_decode_popup", nullptr,
                     ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_HorizontalScrollbar)) {
                 ImGui::TextColored(ImVec4(0.95f, 0.3f, 0.3f, 1.0f), "JSON DECODING FAILED");
                 ImGui::Spacing();
@@ -6701,10 +8465,10 @@ void render_ui() {
                     ImGui::TextDisabled("(empty body)");
                 }
                 ImGui::Spacing();
-                if (ImGui::Button("Copy"))
+                if (fcae::Button("Copy"))
                     ImGui::SetClipboardText(s_update_raw_body);
                 ImGui::SameLine();
-                if (ImGui::Button("Close"))
+                if (fcae::Button("Close"))
                     ImGui::CloseCurrentPopup();
                 ImGui::EndPopup();
             }
@@ -6717,14 +8481,14 @@ void render_ui() {
             // Prose dialog: see above.
             ImGui::SetNextWindowSize(ImVec2(440, 0), ImGuiCond_Appearing);
             constrain_modal();
-            if (ImGui::BeginPopupModal("##update_error_popup", nullptr,
+            if (fcae_fullscreen_modal("##update_error_popup", nullptr,
                     ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_HorizontalScrollbar)) {
                 ImGui::TextColored(ImVec4(0.95f, 0.3f, 0.3f, 1.0f), "Update Check Failed");
                 ImGui::Spacing();
                 UiText::TextWrapped("%s", s_update_status[0]
                     ? s_update_status : "The update check could not be completed.");
                 ImGui::Spacing();
-                if (ImGui::Button("Retry")) {
+                if (fcae::Button("Retry")) {
                     ImGui::CloseCurrentPopup();
                     fcae_check_update_async(FCAE_VERSION, g_app.check_prereleases);
                     s_update_checked = false;
@@ -6732,13 +8496,64 @@ void render_ui() {
                     s_check_start_time = std::chrono::steady_clock::now();
                 }
                 ImGui::SameLine();
-                if (ImGui::Button("Close"))
+                if (fcae::Button("Close"))
                     ImGui::CloseCurrentPopup();
                 ImGui::EndPopup();
             }
 
         }
 
+
+        // Connection errors remain visible until acknowledged, on every page.
+        if (ui_connection_error_pending() && !ImGui::IsPopupOpen("##connection_error"))
+            ImGui::OpenPopup("##connection_error");
+        ImGui::SetNextWindowPos(viewport_center(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+        ImGui::SetNextWindowSize(ImVec2(modal_size(460.0f, 10000.0f).x, 0), ImGuiCond_Appearing);
+        constrain_modal();
+        ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(0.075f, 0.065f, 0.09f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.63f, 0.29f, 0.33f, 1.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 12.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 1.0f);
+        if (fcae_fullscreen_modal("##connection_error", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+            // The other frontend may have acknowledged it while ImGui was idle.
+            if (!ui_connection_error_pending()) ImGui::CloseCurrentPopup();
+            ImGui::TextColored(ImVec4(1.0f, 0.42f, 0.42f, 1.0f), "Connection error");
+            ImGui::Spacing();
+            ImGui::TextWrapped("The connection encountered a problem.");
+            ImGui::Spacing();
+            const float available_width = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+            const float text_height = ImGui::CalcTextSize(ui_connection_error_message(), nullptr, false, available_width).y;
+            const float detail_limit = std::max(ImGui::GetTextLineHeight(), std::min(160.0f, io.DisplaySize.y * 0.25f));
+            const float detail_height = std::clamp(text_height + 2.0f, ImGui::GetTextLineHeight(), detail_limit);
+            ImGui::BeginChild("##connection_error_detail", ImVec2(0, detail_height), ImGuiChildFlags_None);
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.72f, 0.72f, 1.0f));
+            UiText::TextWrapped("%s", ui_connection_error_message());
+            ImGui::PopStyleColor();
+            ImGui::EndChild();
+            ImGui::TextDisabled("See Logs for more information.");
+            ImGui::Spacing();
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.45f, 0.20f, 0.24f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.57f, 0.26f, 0.31f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.68f, 0.32f, 0.36f, 1.0f));
+            if (fcae::Button("Close", ImVec2(std::min(100.0f, ImGui::GetContentRegionAvail().x), 0))) {
+                ui_dismiss_connection_error();
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::PopStyleColor(3);
+            ImGui::EndPopup();
+        }
+        ImGui::PopStyleVar(2);
+        ImGui::PopStyleColor(2);
+
+        // Where the control row begins, so the update button below can be placed
+        // against it whether or not the session controls were drawn.
+        const float row_start_x = ImGui::GetCursorPosX();
+        const float row_start_y = ImGui::GetCursorPosY();
+
+        // The session controls belong to the Home page. They used to be drawn
+        // before the page branch, which put the connect disc and the tunnel
+        // button above the Settings and Logs pages as well.
+        if (s_main_page == 1) {
 
         const bool tun_paused = s_tun_paused;
         // Height of the control row that holds CONNECT/DISCONNECT, the TUN
@@ -6748,511 +8563,168 @@ void render_ui() {
         // than let the label run past its edge.
         const float kActionRowHeight = (ImGui::GetFrameHeight() > 32.0f)
                                      ? ImGui::GetFrameHeight() : 32.0f;
+        // The connect diamond. Its size follows the text scale so the labels
+        // inside it stay proportional, and it is measured from the row height
+        // rather than from a literal so a raised scale grows it too.
+        //
+        // A rhombus needs less room for the same amount of reading than a disc
+        // does: it has no empty corners, and the two labels sit on the shape
+        // rather than inside a circle that has to be wide enough for both. 5.2
+        // rows instead of 5.5 is the same legibility in less area -- and it
+        // leaves room for "Disconnect" to be drawn at full size on the upper
+        // face instead of being shrunk to its slope.
+        // (The disc's size went with the disc. The Android row is as tall as two
+        // rows of type and as wide as the page.)
 
-        // Where the row begins, so the status column can be placed at an
-        // absolute offset from it instead of after whatever widget ran last.
-        const float row_start_x = ImGui::GetCursorPosX();
-        const float row_start_y = ImGui::GetCursorPosY();
-        ImVec4 btn = (connected || busy) ? ImVec4(0.70f, 0.18f, 0.18f, 1.0f) : ImVec4(0.12f, 0.55f, 0.18f, 1.0f);
-        ImVec4 btn_h(btn.x + 0.08f, btn.y + 0.08f, btn.z + 0.08f, 1.0f);
-        ImGui::PushStyleColor(ImGuiCol_Button, btn);
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, btn_h);
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(btn.x - 0.05f, btn.y - 0.05f, btn.z - 0.05f, 1.0f));
-
-        // Wide enough for whichever label this row shows. This MUST be a hard
-        // minimum, not a value 130 is then compared against: DISCONNECT is 141 px
-        // of text at the 26 px base font, 161 with padding, and clamping it to
-        // 130 ran the label straight out of the button's edges -- which is the
-        // "text is not centred in its background" report.
-        const float action_btn_pad = ImGui::GetStyle().FramePadding.x * 2.0f;
-        const float action_btn_min = std::max(ImGui::CalcTextSize("CONNECT").x,
-                                              ImGui::CalcTextSize("DISCONNECT").x) + action_btn_pad;
-        const float stop_btn_w = std::max(ImGui::CalcTextSize("START").x,
-                                          ImGui::CalcTextSize("STOP").x) + action_btn_pad;
 #if defined(FCAE_IOS)
         const bool show_tun_control = false;
 #else
         const bool show_tun_control = session_is_tun() && (connected || tun_paused);
 #endif
-        const float pair_reserve = show_tun_control ? stop_btn_w + 6.0f : 0.0f;
-        float btn_w = narrow ? (std::max)(action_btn_min, ImGui::GetContentRegionAvail().x - pair_reserve)
-                             : action_btn_min;
         bool show_disconnect = connected || busy || tun_paused;
         bool connect_disabled = startup || ur_account_busy();
 #ifdef _WIN32
         connect_disabled |= s_elevation_pending.load(std::memory_order_acquire);
 #endif
-        if (connect_disabled) ImGui::BeginDisabled();
-        const bool clicked_connect = ImGui::Button(show_disconnect ? "DISCONNECT" : "CONNECT", ImVec2(btn_w, kActionRowHeight));
-#ifdef _WIN32
-        const int tray_action = s_tray_toggle_requested.exchange(0, std::memory_order_acq_rel);
-        // The state may change while the shell menu is open. Never turn an
-        // advertised Disconnect into a Connect (or vice versa) on the next frame.
-        const bool tray_state_matches = tray_action == 1 ? !show_disconnect && !errored
-            : tray_action == 2 ? show_disconnect && !errored
-            : tray_action == 3 ? errored : false;
-        // An OS tray-menu selection is an explicit command, independent of any
-        // modal that happened to be open in the hidden main window.
-        const bool tray_toggle = tray_state_matches && !connect_disabled;
-#else
-        const bool tray_toggle = false;
-#endif
-        if (clicked_connect || tray_toggle) {
-            s_telemetry_soon_until = now + 3.0;
-#if defined(ANDROID)
-            if (connected || busy || errored || tun_paused) {
-                android_ui_command("disconnect");
-            } else {
-                save_config(true);
-                android_ui_save_session(true);
-            }
-#else
-            if (connected || busy || errored || tun_paused) {
-                g_app.start_busy.store(false);
-                // Cut the data plane on this click before thread scheduling can
-                // delay it. Full route/DNS/backend cleanup remains asynchronous.
-                if (fcae_stop_begin() != FCAE_OK) {
-                    g_app.add_log(FCAE_LOG_WARN, fcae_last_error());
+        bool clicked_connect = false;
+        // The action row: the session's verb, the tunnel's verb, and the state
+        // they are in. Both layers draw the same three things in the same order.
+        {
+            // The lower half says what the tunnel is doing right now -- the
+            // transport, the peer and the session age -- because that is the
+            // line the RmlUi disc carries under its own lower verb.
+            // The Android widget: one wide primary action and a narrower one
+            // beside it, both flat filled rounded rectangles, and the state
+            // written underneath them. It replaced a disc cut in half, which put
+            // two verbs and two states inside one circle and made the reader
+            // work out which half was which before pressing it. A button says
+            // its own verb and nothing else.
+            const float column_w = ImGui::GetContentRegionAvail().x;
+            // Match RmlUi's 62px action controls; grow for larger text.
+            const float widget_h = std::floor(std::max(62.0f, ImGui::GetFrameHeight() + 16.0f));
+            const float widget_gap = 14.0f;
+            const float tunnel_w = show_tun_control
+                ? std::floor(std::min(column_w * 0.26f, 190.0f)) : 0.0f;
+            const float primary_w = std::floor(column_w - (show_tun_control ? tunnel_w + widget_gap : 0.0f));
+            ImGui::SetCursorPosX(row_start_x);
+
+            const ImVec4 primary_colour = (show_disconnect || errored)
+                ? ImVec4(185.0f/255, 28.0f/255, 28.0f/255, 1.0f)  // Android widget: #b91c1c
+                : ImVec4(21.0f/255, 128.0f/255, 61.0f/255, 1.0f); // Android widget: #15803d
+            const ImVec4 tunnel_colour = tun_paused
+                ? ImVec4(29.0f/255, 78.0f/255, 216.0f/255, 1.0f) // Android widget: #1d4ed8
+                : ImVec4(180.0f/255, 83.0f/255, 9.0f/255, 1.0f); // Android widget: #b45309
+            const char* primary_label = show_disconnect ? "DISCONNECT" : errored ? "RESET" : "CONNECT";
+            const char* tunnel_label = tun_paused ? "START" : "STOP";
+
+            // One flat, opaque body instead of the general-purpose widget's
+            // bevel, double outlines and dark tint. Keep normal ImGui hit testing,
+            // keyboard navigation and disabled behaviour; only the paint differs.
+            auto fill_button = [](const char* id, const char* label, const ImVec2& size,
+                                  const ImVec4& colour, bool enabled) {
+                if (!enabled) ImGui::BeginDisabled();
+                const bool pressed = ImGui::InvisibleButton(id, size, ImGuiButtonFlags_EnableNav);
+                const bool hovered = enabled && ImGui::IsItemHovered();
+                const bool held = enabled && ImGui::IsItemActive();
+                const bool focused = enabled && ImGui::IsItemFocused() && GImGui->NavCursorVisible;
+                const ImVec2 lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
+                if (!enabled) ImGui::EndDisabled();
+                if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                // Preserve the widget's exact opaque RGB even while hovered,
+                // pressed or disabled. Use a border rather than tint for feedback.
+                ImDrawList* draw = ImGui::GetWindowDrawList();
+                const auto byte = [](float v) { return static_cast<int>(v * 255.0f + 0.5f); };
+                draw->AddRectFilled(lo, hi, IM_COL32(byte(colour.x), byte(colour.y), byte(colour.z), 255), 12.0f);
+                if (focused || hovered || held)
+                    draw->AddRect(lo, hi, IM_COL32(255, 255, 255, held ? 255 : 190), 12.0f, 0, focused ? 2.0f : 1.0f);
+                const float base_font = ImGui::GetStyle().FontSizeBase * 1.02f;
+                ImGui::PushFont(nullptr, base_font);
+                ImVec2 text = ImGui::CalcTextSize(label);
+                const float available = std::max(1.0f, size.x - 12.0f);
+                const bool smaller = text.x > available;
+                if (smaller) {
+                    ImGui::PushFont(nullptr, base_font * std::max(0.65f, available / text.x));
+                    text = ImGui::CalcTextSize(label);
                 }
+                const ImVec4 clip(lo.x, lo.y, hi.x, hi.y);
+                draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
+                    ImVec2(std::floor((lo.x + hi.x - text.x) * 0.5f),
+                           std::floor((lo.y + hi.y - text.y) * 0.5f)),
+                    ImGui::GetColorU32(ImVec4(1, 1, 1, enabled ? 1.0f : 0.65f)), label, nullptr, 0.0f, &clip);
+                if (smaller) ImGui::PopFont();
+                ImGui::PopFont();
+                return pressed;
+            };
+
+            clicked_connect = fill_button("##connect_action", primary_label,
+                                          ImVec2(primary_w, widget_h), primary_colour,
+                                          !connect_disabled);
+            // Do not leave an unfinished SameLine when no tunnel control is
+            // shown: that phantom width creates a horizontal scrollbar in
+            // Proxy and disconnected layouts on narrow screens.
+            if (show_tun_control) ImGui::SameLine(0.0f, widget_gap);
+            const bool clicked_tunnel = show_tun_control
+                && fill_button("##tunnel_action", tunnel_label,
+                               ImVec2(tunnel_w, widget_h), tunnel_colour, !startup);
+
+
+#ifdef _WIN32
+            const int tray_action = s_tray_toggle_requested.exchange(0, std::memory_order_acq_rel);
+            // The state may change while the shell menu is open. Never turn an
+            // advertised Disconnect into a Connect (or vice versa) on the next frame.
+            const bool tray_state_matches = tray_action == 1 ? !show_disconnect && !errored
+                : tray_action == 2 ? show_disconnect && !errored
+                : tray_action == 3 ? errored : false;
+            // An OS tray-menu selection is an explicit command, independent of any
+            // modal that happened to be open in the hidden main window.
+            const bool tray_toggle = tray_state_matches && !connect_disabled;
+#else
+            const bool tray_toggle = false;
+#endif
+            if (clicked_connect || tray_toggle) ui_toggle_connection(now);
+
+#ifdef _WIN32
+            const int tray_tun_request = s_tray_tun_requested.exchange(0, std::memory_order_acq_rel);
+            const bool tray_tun_allowed = show_tun_control && !startup
+                && !s_elevation_pending.load(std::memory_order_acquire);
+#else
+            const int tray_tun_request = 0;
+            const bool tray_tun_allowed = false;
+#endif
+            // The tunnel half of the disc, and the tray's tunnel entries: one
+            // action, one place, whether it came from a press or from the menu.
+            if (show_tun_control && !tun_paused
+                && (clicked_tunnel || (tray_tun_allowed && tray_tun_request == 1))) {
+#if defined(ANDROID)
+                android_ui_command("pause");
+#else
                 std::thread([] {
-                    if (fcae_stop() != FCAE_OK) {
+                    if (fcae_pause_tun() != FCAE_OK) {
                         g_app.add_log(FCAE_LOG_WARN, fcae_last_error());
                     }
-                    g_app.ffi_state.store(FCAE_STATE_DISCONNECTED);
                     ui_request_redraw();
                 }).detach();
-            } else if (!g_app.start_busy.load()) {
-                fcae_ui_diagnostic(1, (uint32_t(g_app.mode) << 16) | uint32_t(g_app.tun_engine));
-                const auto has_hop = [](int transport) {
-                    return std::find(g_app.chain_transports.begin(), g_app.chain_transports.end(), transport) != g_app.chain_transports.end();
-                };
-                const bool uses_tor = (g_app.backend == 0 && g_app.protocol == 4) || has_hop(4);
-                const bool uses_psi = g_app.backend == 1 || has_hop(5);
-                const bool uses_firefox = g_app.backend == 2 || has_hop(10);
-                // Every hop above the exit has to hand the one below it a SOCKS5
-                // endpoint, and the exit has to answer on a listener the session
-                // actually opened. The runtime refuses the session for the same
-                // reasons -- this says which switch before anything is torn down.
-                // If parsing failed, let runtime validation report the profile
-                // error instead of misdiagnosing it as a disabled listener.
-                const AppState::CoreConfigEntry* final_entry = g_app.final_core_config();
-                const bool core_final = g_app.final_listener_is_core() && final_entry && final_entry->kinds;
-                const int final_core = g_app.final_listener_core();
-                const std::string core_socks_name =
-                    std::string(final_core == 5 ? "Mihomo" : final_core == 4 ? "sing-box" : "Xray") + " SOCKS5";
-                const std::string core_listener_name = core_socks_name + " or HTTP";
-                const bool psi_carrier = !g_app.chain_transports.empty() &&
-                    (g_app.backend == 1 || std::find(g_app.chain_transports.begin(), g_app.chain_transports.end() - 1, 5) != g_app.chain_transports.end() - 1);
-                const bool firefox_carrier = !g_app.chain_transports.empty() &&
-                    (g_app.backend == 2 || std::find(g_app.chain_transports.begin(), g_app.chain_transports.end() - 1, 10) != g_app.chain_transports.end() - 1);
-                bool uses_aether = g_app.backend == 0 && g_app.protocol != 4;
-                for (int t : g_app.chain_transports)
-                    if (t != 4 && t != 5 && t != 10 && t != 11 && !transport_is_core(t)) uses_aether = true;
-                const char* disabled = uses_tor && !g_app.tor_socks_enabled ? "Tor SOCKS5" :
-                    psi_carrier && !g_app.psiphon_socks_enabled ? "Psiphon SOCKS5" :
-                    firefox_carrier && !g_app.firefox_socks_enabled ? "Firefox SOCKS5" :
-                    uses_psi && !g_app.psiphon_socks_enabled && !g_app.psiphon_http_enabled ? "Psiphon SOCKS5 or HTTP" :
-                    uses_psi && g_app.mode == 1 && (g_app.chain_transports.empty() ? g_app.backend == 1 : g_app.chain_transports.back() == 5) && !g_app.psiphon_socks_enabled ? "Psiphon SOCKS5" :
-                    uses_firefox && !g_app.firefox_socks_enabled && g_app.mode == 1 && g_app.final_listener_is_firefox() ? "Firefox SOCKS5" :
-                    core_final && g_app.mode == 1 && !g_app.listener_socks_enabled() ? core_socks_name.c_str() :
-                    core_final && !g_app.listener_socks_enabled() && !g_app.listener_http_enabled() ? core_listener_name.c_str() :
-                    uses_aether && !g_app.socks_enabled ? "Aether SOCKS5" : nullptr;
-                if (disabled) {
-                    char msg[256];
-                    snprintf(msg, sizeof(msg), "Cannot start: enable %s for this session.", disabled);
-                    g_app.add_log(FCAE_LOG_ERROR, msg);
-                    set_save_status_error("%s", msg);
-                    ImGui::PopStyleColor(3);
-                    ImGui::PopStyleVar(2);
-                    ImGui::PopStyleVar(2);
-                    ImGui::End();
-                    return;
-                }
-                // TUN mode requires admin privileges on Windows
-                #ifdef _WIN32
-                const bool vpn_privileged=fcae_windows_process_admin(GetCurrentProcess());
+#endif
+            }
+            if (show_tun_control && tun_paused
+                && (clicked_tunnel || (tray_tun_allowed && tray_tun_request == 2))) {
+#if defined(ANDROID)
+                android_ui_command("resume");
 #else
-                const bool vpn_privileged=fcae_is_privileged();
-#endif
-                if (g_app.mode == 1 && !vpn_privileged && !PlatformAppRouting::uses_macos_ne()) {
-#ifdef _WIN32
-                    // Save config then relaunch self as administrator.
-                    // The elevated instance will start fresh — user clicks CONNECT manually.
-                    //
-                    // ShellExecuteExW with "runas" does not answer until the user
-                    // has dealt with the UAC prompt, so it runs on a worker: the
-                    // window thread stays in its frame loop and neither the
-                    // handoff window nor the consent dialog freezes the app.
-                    save_config();
-                    wchar_t exe_path[MAX_PATH] = {};
-                    GetModuleFileNameW(NULL, exe_path, MAX_PATH);
-                    fcae_ui_diagnostic(2, 0);
-                    // The decision to exit is published here and acted on by
-                    // the window thread: PostQuitMessage only affects the thread
-                    // that calls it, so a worker cannot end this process.
-                    const HWND consent_owner = reinterpret_cast<HWND>(s_ui_window.load());
-                    s_elevation_pending.store(true, std::memory_order_release);
-                    RECT bounds = {};
-                    GetWindowRect(consent_owner, &bounds);
-                    WINDOWPLACEMENT placement = {};
-                    placement.length = sizeof(placement);
-                    int show = SW_SHOWNORMAL;
-                    if (GetWindowPlacement(consent_owner, &placement) && placement.showCmd == SW_SHOWMAXIMIZED) {
-                        show = SW_SHOWMAXIMIZED;
-                        bounds = placement.rcNormalPosition;
-                        MONITORINFO monitor = {};
-                        monitor.cbSize = sizeof(monitor);
-                        if (GetMonitorInfoW(MonitorFromWindow(consent_owner, MONITOR_DEFAULTTONEAREST), &monitor))
-                            OffsetRect(&bounds, monitor.rcWork.left - monitor.rcMonitor.left,
-                                       monitor.rcWork.top - monitor.rcMonitor.top);
+                std::thread([] {
+                    if (fcae_resume_tun() != FCAE_OK) {
+                        g_app.add_log(FCAE_LOG_WARN, fcae_last_error());
                     }
-                    std::thread([exe_path = std::wstring(exe_path), consent_owner, bounds, show] {
-                        wchar_t event_name[96];
-                        std::swprintf(event_name, 96, L"Local\\FCAE.UI.Ready.%lu",
-                                      static_cast<unsigned long>(GetCurrentProcessId()));
-                        HANDLE ready = CreateEventW(nullptr, TRUE, FALSE, event_name);
-                        if (!ready) {
-                            g_app.add_log(FCAE_LOG_ERROR, "[ui] Cannot create elevation handoff event");
-                            s_elevation_pending.store(false, std::memory_order_release);
-                            ui_request_redraw();
-                            return;
-                        }
-                        SHELLEXECUTEINFOW sei = {};
-                        sei.cbSize = sizeof(sei);
-                        sei.hwnd = consent_owner;
-                        sei.lpVerb = L"runas";
-                        sei.lpFile = exe_path.c_str();
-                        const auto slash = exe_path.find_last_of(L"\\/");
-                        const std::wstring work_dir = slash == std::wstring::npos
-                            ? std::wstring() : exe_path.substr(0, slash);
-                        sei.lpDirectory = work_dir.empty() ? nullptr : work_dir.c_str();
-                        wchar_t handoff_args[192];
-                        std::swprintf(handoff_args, 192, L"--fcae-wait-parent %lu --fcae-window %ld %ld %ld %ld %d",
-                                      static_cast<unsigned long>(GetCurrentProcessId()), bounds.left, bounds.top,
-                                      bounds.right - bounds.left, bounds.bottom - bounds.top, show);
-                        sei.lpParameters = handoff_args;
-                        sei.nShow = SW_NORMAL;
-                        // SEE_MASK_NOASYNC keeps the shell from failing a caller
-                        // that is not pumping messages, which this thread is not.
-                        sei.fMask = SEE_MASK_NOASYNC | SEE_MASK_NOCLOSEPROCESS;
-                        if (ShellExecuteExW(&sei)) {
-                            DWORD child_pid = sei.hProcess ? GetProcessId(sei.hProcess) : 0;
-                            fcae_ui_diagnostic(3, child_pid);
-                            HANDLE waits[] = {ready, sei.hProcess};
-                            DWORD wait = WaitForMultipleObjects(sei.hProcess ? 2 : 1, waits, FALSE, 30000);
-                            // Some compatibility launchers exit before the real
-                            // GUI is ready. The child checks its own token before
-                            // it may signal this event; a process launch is not
-                            // itself proof that elevation succeeded.
-                            if (sei.hProcess && wait==WAIT_OBJECT_0+1)
-                                wait=WaitForSingleObject(ready,5000);
-                            bool confirmed=wait==WAIT_OBJECT_0;
-                            DWORD exit_code = STILL_ACTIVE;
-                            if (sei.hProcess && GetExitCodeProcess(sei.hProcess, &exit_code)
-                                    && exit_code != STILL_ACTIVE) {
-                                confirmed = false;
-                                fcae_ui_diagnostic(10, exit_code);
-                            }
-                            if (!confirmed) fcae_ui_diagnostic(11, wait);
-                            if (confirmed) {
-                                s_elevation_child.store(sei.hProcess, std::memory_order_release);
-                                fcae_ui_diagnostic(9, child_pid);
-                                s_elevation_handoff_at.store(GetTickCount() | 1u, std::memory_order_relaxed);
-                            } else {
-                                if (sei.hProcess) CloseHandle(sei.hProcess);
-                                g_app.add_log(FCAE_LOG_ERROR, "[ui] Administrator handoff was not confirmed; keeping this window open. The elevated copy did not finish initialization. Check deps/logs.txt (or %LOCALAPPDATA%/FCAE_VPN/logs/logs.txt) and Windows UAC / compatibility policy.");
-                                s_elevation_pending.store(false, std::memory_order_release);
-                            }
-                            ui_request_redraw();
-                        } else {
-                            // Say what happened rather than leaving TUN silently
-                            // "not working": the usual cause is a declined UAC
-                            // prompt, where GetLastError() is ERROR_CANCELLED.
-                            DWORD err = GetLastError();
-                            fcae_ui_diagnostic(4, err);
-                            const char* why =
-                                err == ERROR_CANCELLED ? "UAC consent was cancelled"
-                                : err == ERROR_ACCESS_DENIED ? "access was denied"
-                                : err == ERROR_FILE_NOT_FOUND ? "the executable path is missing"
-                                : "ShellExecuteExW failed";
-                            char msg[192];
-                            snprintf(msg, sizeof(msg),
-                                "[ui] TUN mode requires Administrator privileges (%s, Win32 error %lu). "
-                                "Click CONNECT again, accept the UAC prompt, or restart FCAE VPN "
-                                "elevated once and the elevated copy will handle every future start.",
-                                why, static_cast<unsigned long>(err));
-                            g_app.add_log(FCAE_LOG_ERROR, msg);
-                            set_save_status_error(
-                                "TUN needs Admin (error %lu) -- click CONNECT to retry UAC",
-                                static_cast<unsigned long>(err));
-                            s_elevation_pending.store(false, std::memory_order_release);
-                            ui_request_redraw();
-                        }
-                        CloseHandle(ready);
-                    }).detach();
-                    ImGui::PopStyleColor(3);  // button colors
-                    ImGui::PopStyleVar(2);    // status bar FrameRounding/FramePadding
-                    ImGui::PopStyleVar(2);    // window WindowPadding/WindowRounding
-                    ImGui::End();
-                    ui_handoff_tick();
-                    return;
-#else
-                    g_app.add_log(FCAE_LOG_ERROR,
-                        "[ui] TUN mode requires root privileges on this platform. "
-                        "Restart the app with sudo (or as Administrator via pkexec/polkit) and try again.");
-                    set_save_status_error(
-                        "TUN needs root -- restart with sudo");
-                    ImGui::PopStyleColor(3);  // button colors
-                    ImGui::PopStyleVar(2);    // status bar FrameRounding/FramePadding
-                    ImGui::PopStyleVar(2);    // window WindowPadding/WindowRounding
-                    ImGui::End();
-                    return;
-#endif
-                }
-                g_app.start_busy.store(true);
-                // Snapshot config + own string storage for the worker thread.
-                struct Owned {
-                    std::string noize, peer, path, sni, team, token, email, routes_inline;
-                    std::string ech_dns, ech_domain, gool_inner, tls_ciphers, api_address, api_host, api_sni, exit_loc;
-                    std::string tls_groups, tls13_ciphers, tls_key_shares, tls_sigalgs, tls_cert_compression;
-                    std::string tls_alps, tls_trust_anchors, tls_server_padding;
-                    std::string psi_json, psi_embedded, psi_dir, upstream;
-                    std::string root, firefox_account, firefox_location, firefox_server;
-                    // The saved-configs document and the chain hops that
-                    // reference it are rebuilt on every to_config(), so the
-                    // worker gets its own copy: the UI thread can open the
-                    // config editor while a start is in flight.
-                    std::string core_library, core_ref;
-                    std::string app_routing;
-                    std::vector<std::string> chain_refs;
-                    std::vector<FcaeChainHop> chain_hops;
-                    FcaeConfig c{};
-                };
-                // Use unique_ptr with a custom deleter that handles the
-                // case where fcae_start throws or the thread is killed.
-                auto o = std::unique_ptr<Owned, void(*)(Owned*)>(
-                    new Owned(),
-                    [](Owned* p) {
-                        g_app.start_busy.store(false);
-                        delete p;
-                    }
-                );
-                o->noize = g_app.noize_profile;
-                o->peer  = g_app.force_peer;
-                o->path  = resolve_data_path(g_app.config_path);
-                o->sni   = g_app.sni;
-                o->team  = g_app.team_name;
-                o->token = g_app.access_token;
-                o->email = g_app.access_email;
-                o->psi_dir = resolve_data_path(g_app.psiphon_data_dir);
-                o->upstream = g_app.upstream_proxy;
-                o->root = data_dir();
-                o->firefox_account = g_app.firefox_account_id;
-                o->firefox_location = g_app.firefox_location;
-                o->firefox_server = g_app.firefox_server;
-                o->ech_dns = g_app.ech_dns;
-                o->ech_domain = g_app.ech_domain;
-                o->gool_inner = g_app.gool_inner;
-                o->tls_ciphers = g_app.tls_ciphers;
-                o->api_address = g_app.api_address;
-                o->api_host = g_app.api_host;
-                o->api_sni = g_app.api_sni;
-                o->exit_loc = g_app.exit_loc;
-                o->tls_groups = g_app.tls_groups;
-                o->tls13_ciphers = g_app.tls13_ciphers;
-                o->tls_key_shares = g_app.tls_key_shares;
-                o->tls_sigalgs = g_app.tls_sigalgs;
-                o->tls_cert_compression = g_app.tls_cert_compression;
-                o->tls_alps = g_app.tls_alps;
-                o->tls_trust_anchors = g_app.tls_trust_anchors;
-                o->tls_server_padding = g_app.tls_server_padding;
-                o->c = g_app.to_config();
-                o->routes_inline = o->c.routing.rules_inline ? o->c.routing.rules_inline : "";
-#if !defined(FCAE_IOS)
-                o->app_routing = PlatformAppRouting::connection_policy();
-#endif
-                // to_config() built the JSON (with the server-entry fields
-                // merged in) into a g_app buffer; snapshot it, and read the
-                // embedded server entry list, so fcae_start only ever sees
-                // pointers owned by this worker.
-                o->psi_json = g_app.psiphon_config_json_built;
-                {
-                    // Auto-load psiphon_servers.txt
-                    // from the data folder when it exists and has
-                    // content: the drop-in bundled-entries slot. Put entries
-                    // you are ENTITLED to distribute there (your own servers
-                    // or Psiphon-Labs provisioning) — never entries extracted
-                    // from other clients; redistributing the Psiphon
-                    // network's server addresses unprovisioned is what gets
-                    // repositories taken down.
-                    std::string bundled = join_path(data_dir(), "psiphon_servers.txt");
-                    if (FILE* f = open_cfg(bundled, "rb")) {
-                        char chunk[16384];
-                        size_t n;
-                        while ((n = fread(chunk, 1, sizeof(chunk), f)) > 0)
-                            o->psi_embedded.append(chunk, n);
-                        fclose(f);
-                        if (!o->psi_embedded.empty()) {
-                            g_app.add_log(3, ("[ui] psiphon embedded server list: " +
-                                              std::to_string(o->psi_embedded.size()) +
-                                              " bytes from " + bundled).c_str());
-                        }
-                    }
-                    if (o->psi_embedded.empty()) {
-                        g_app.add_log(3,
-                            "[ui] psiphon has no embedded server entries; the core will "
-                            "fall back to its built-in legacy public remote server list");
-                    }
-                }
-                o->c.obfuscation.noize_profile = o->noize.c_str();
-                o->c.force_peer                = o->peer.empty() ? nullptr : o->peer.c_str();
-                o->c.config_path               = o->path.c_str();
-                o->c.data_dir                  = o->root.c_str();
-                o->c.firefox.account_id         = o->firefox_account.empty() ? nullptr : o->firefox_account.c_str();
-                o->c.firefox.location           = o->firefox_location.empty() ? nullptr : o->firefox_location.c_str();
-                o->c.firefox.server             = o->firefox_server.empty() ? nullptr : o->firefox_server.c_str();
-                o->c.dns.sni                   = o->sni.empty() ? nullptr : o->sni.c_str();
-                o->c.zero_trust.team_name      = o->team.empty() ? nullptr : o->team.c_str();
-                o->c.zero_trust.access_token   = o->token.empty() ? nullptr : o->token.c_str();
-                o->c.zero_trust.access_email   = o->email.empty() ? nullptr : o->email.c_str();
-                o->c.routing.rules_inline      = o->routes_inline.empty() ? nullptr : o->routes_inline.c_str();
-                o->c.aether.ech_dns            = o->ech_dns.empty() ? nullptr : o->ech_dns.c_str();
-                o->c.aether.ech_domain         = o->ech_domain.empty() ? nullptr : o->ech_domain.c_str();
-                o->c.aether.gool_inner         = o->gool_inner.empty() ? nullptr : o->gool_inner.c_str();
-                o->c.aether.tls_ciphers        = o->tls_ciphers.empty() ? nullptr : o->tls_ciphers.c_str();
-                o->c.aether.api_address        = o->api_address.empty() ? nullptr : o->api_address.c_str();
-                o->c.aether.api_host           = o->api_host.empty() ? nullptr : o->api_host.c_str();
-                o->c.aether.api_sni            = o->api_sni.empty() ? nullptr : o->api_sni.c_str();
-                o->c.aether.exit_loc           = o->exit_loc.empty() ? nullptr : o->exit_loc.c_str();
-                o->c.dns.tls_groups            = o->tls_groups.empty() ? nullptr : o->tls_groups.c_str();
-                o->c.aether.tls13_ciphers      = o->tls13_ciphers.empty() ? nullptr : o->tls13_ciphers.c_str();
-                o->c.aether.tls_key_shares     = o->tls_key_shares.empty() ? nullptr : o->tls_key_shares.c_str();
-                o->c.aether.tls_sigalgs        = o->tls_sigalgs.empty() ? nullptr : o->tls_sigalgs.c_str();
-                o->c.aether.tls_cert_compression = o->tls_cert_compression.empty() ? nullptr : o->tls_cert_compression.c_str();
-                o->c.aether.tls_alps           = o->tls_alps.empty() ? nullptr : o->tls_alps.c_str();
-                o->c.aether.tls_trust_anchors  = o->tls_trust_anchors.empty() ? nullptr : o->tls_trust_anchors.c_str();
-                o->c.aether.tls_server_padding = o->tls_server_padding.empty() ? nullptr : o->tls_server_padding.c_str();
-                o->c.psiphon.config_json          = o->psi_json.c_str();
-                o->c.psiphon.data_root_dir        = o->psi_dir.empty() ? nullptr : o->psi_dir.c_str();
-                o->c.upstream_proxy               = o->upstream.empty() ? nullptr : o->upstream.c_str();
-                o->c.psiphon.embedded_server_list =
-                    o->psi_embedded.empty() ? nullptr : o->psi_embedded.c_str();
-                o->core_library = g_app.core_library_built;
-                o->core_ref = g_app.core_ref_built;
-                o->chain_refs = g_app.chain_core_refs_built;
-                o->chain_hops = g_app.chain_hops_built;
-                o->c.core.library = o->core_library.empty() ? nullptr : o->core_library.c_str();
-                o->c.core.config_ref = o->core_ref.empty() ? nullptr : o->core_ref.c_str();
-                {
-                    // Re-point each saved-config hop at the snapshot's own copy
-                    // of its reference, in the order they were built.
-                    size_t ref = 0;
-                    for (FcaeChainHop& hop : o->chain_hops) {
-                        hop.config_ref = hop.config_ref && ref < o->chain_refs.size()
-                            ? o->chain_refs[ref++].c_str() : nullptr;
-                    }
-                }
-                o->c.chain.hops = o->chain_hops.empty() ? nullptr : o->chain_hops.data();
-                auto* raw = o.release(); // transfer ownership to the thread
-                std::thread([raw] {
-                    // Wrap in a unique_ptr again so the custom deleter
-                    // fires on scope exit (even if fcae_start throws).
-                    std::unique_ptr<Owned, void(*)(Owned*)> guard(
-                        raw, [](Owned* p) {
-                            g_app.start_busy.store(false);
-                            delete p;
-                        }
-                    );
-                    // Every failure mode now has a specific, user-facing
-                    // reason instead of a bare false.
-#if defined(FCAE_IOS)
-                    const auto start_status = fcae_start(&guard->c);
-#else
-                    const auto start_status = fcae_start_with_app_routing(&guard->c, guard->app_routing.c_str());
-#endif
-                    if (start_status != FCAE_OK) {
-                        g_app.add_log(FCAE_LOG_ERROR, fcae_last_error());
-                        ui_request_redraw();
-                    }
+                    ui_request_redraw();
                 }).detach();
-            }
 #endif
-        }
-        if (connect_disabled) ImGui::EndDisabled();
-        if (startup) UiText::ItemTooltip("Finishing initialization...");
-        ImGui::PopStyleColor(3);
-
-#ifdef _WIN32
-        const int tray_tun_request = s_tray_tun_requested.exchange(0, std::memory_order_acq_rel);
-        const bool tray_tun_allowed = show_tun_control && !startup
-            && !s_elevation_pending.load(std::memory_order_acquire);
-#else
-        const int tray_tun_request = 0;
-        const bool tray_tun_allowed = false;
-#endif
-        if (show_tun_control) {
-            ImGui::SameLine(0, 6);
-            ImGui::SetCursorPosY(row_start_y);
-            if (tun_paused) {
-                ImVec4 start_col(0.18f, 0.35f, 0.85f, 1.0f);
-                ImVec4 start_h(0.26f, 0.45f, 0.95f, 1.0f);
-                ImGui::PushStyleColor(ImGuiCol_Button, start_col);
-                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, start_h);
-                ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(start_col.x - 0.05f, start_col.y - 0.05f, start_col.z - 0.05f, 1.0f));
-                if (ImGui::Button("START", ImVec2(stop_btn_w, kActionRowHeight))
-                    || (tray_tun_allowed && tray_tun_request == 2)) {
-#if defined(ANDROID)
-                    android_ui_command("resume");
-#else
-                    std::thread([] {
-                        if (fcae_resume_tun() != FCAE_OK) {
-                            g_app.add_log(FCAE_LOG_WARN, fcae_last_error());
-                        }
-                        ui_request_redraw();
-                    }).detach();
-#endif
-                }
-                ImGui::PopStyleColor(3);
-            } else {
-                ImVec4 stop_col(0.85f, 0.55f, 0.15f, 1.0f);
-                ImVec4 stop_h(0.95f, 0.65f, 0.25f, 1.0f);
-                ImGui::PushStyleColor(ImGuiCol_Button, stop_col);
-                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, stop_h);
-                ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(stop_col.x - 0.05f, stop_col.y - 0.05f, stop_col.z - 0.05f, 1.0f));
-                if (ImGui::Button("STOP", ImVec2(stop_btn_w, kActionRowHeight))
-                    || (tray_tun_allowed && tray_tun_request == 1)) {
-#if defined(ANDROID)
-                    android_ui_command("pause");
-#else
-                    std::thread([] {
-                        if (fcae_pause_tun() != FCAE_OK) {
-                            g_app.add_log(FCAE_LOG_WARN, fcae_last_error());
-                        }
-                        ui_request_redraw();
-                    }).detach();
-#endif
-                }
-                ImGui::PopStyleColor(3);
             }
         }
 
-        const float status_x = btn_w + pair_reserve + 12.0f;
-        if (!narrow) ImGui::SameLine();
-        const float status_y = narrow ? ImGui::GetCursorPosY() : row_start_y;
-        if (!narrow) ImGui::SetCursorPosX(row_start_x + status_x);
-        ImGui::SetCursorPosY(status_y + (kActionRowHeight - ImGui::GetFrameHeight()) * 0.5f);
-        ImGui::BeginGroup();
-        ImGui::AlignTextToFramePadding();
-        ImGui::PushStyleColor(ImGuiCol_Text, sc);
-        if (startup) {
-            ImGui::TextUnformatted("INITIALIZING...");
-        } else if (errored && telem.last_error[0] && s_error_detail_visible) {
-            UiText::TextColoredWrapped(sc, "ERROR: %s", telem.last_error);
-        } else {
-            ImGui::Text("%s", state_label(cur));
-        }
-        ImGui::PopStyleColor();
-        ImGui::EndGroup();
+        // The state word lives in the telemetry strip. Detailed connection
+        // errors are shown by the shared dialog above.
+        const float status_y = ImGui::GetCursorPosY();
+
 
         if (busy) {
             ImGui::SameLine(0, 8);
@@ -7270,128 +8742,11 @@ void render_ui() {
             s_save_status_painted_revision = s_save_status_revision;
         }
 
-        // "Check for Updates" rides in the CONNECT row, pinned as far right
-        // as the window allows; on narrow windows it drops to its own line,
-        // still flush right. Gated until the runtime is live.
-        if (startup) ImGui::BeginDisabled();
-        {
-            const ImGuiStyle& style = ImGui::GetStyle();
-            float btn_width = 0.0f;
-            for (const char* label : {"Check for Updates", "Update Available!", "Check Timed Out",
-                                      "Checking... 999s", "ATTENTION!", "Check Failed", "Up to Date"})
-                btn_width = std::max(btn_width, ImGui::CalcTextSize(label).x);
-            const float label_width = btn_width;
-            const float padding = style.FramePadding.x * 2.0f;
-            btn_width += padding;
-            const float content_right = ImGui::GetWindowContentRegionMax().x;
-            const float content_left = ImGui::GetWindowContentRegionMin().x;
-            btn_width = std::min(btn_width, std::max(1.0f, content_right - content_left));
-            const bool compact_label = label_width + padding > btn_width;
-            if (compact_label)
-                ImGui::PushFont(nullptr, style.FontSizeBase * std::max(1.0f, btn_width - padding - 1.0f) / label_width);
-            const float last_item_right = ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x;
-            if (!narrow && content_right - last_item_right >= btn_width + 10.0f) {
-                ImGui::SameLine(0, 10);
-                ImGui::SetCursorPosY(row_start_y);
-            }
-            ImGui::SetCursorPosX(content_right - btn_width);
-            const float update_btn_h = std::max(32.0f, ImGui::GetFrameHeight());
-            ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.5f, 0.5f));
-            FcaeUpdateInfo info = {};
-            info.struct_size = sizeof(info);
-            info.abi_version = FCAE_ABI_VERSION;
-            bool done = (fcae_poll_update(&info) == FCAE_OK);
-            s_update_in_progress = info.check_in_progress;
-            snprintf(s_update_date, sizeof(s_update_date), "%s", info.release_date);
+        } // s_main_page == 1: the session controls
 
-            if (info.check_in_progress) {
-                auto now = std::chrono::steady_clock::now();
-                auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - s_check_start_time).count();
-                if (elapsed > 15) {
-                    const bool new_result = !s_update_checked;
-                    s_update_checked = true;
-                    if (new_result) s_update_error_popup_open = true;
-                    s_update_available = false;
-                    s_update_error_kind = FCAE_UPDATE_ERROR_NETWORK;
-                    snprintf(s_update_status, sizeof(s_update_status), "Check timed out (network unreachable?)");
-                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.62f, 0.14f, 0.14f, 1.0f));
-                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.76f, 0.19f, 0.19f, 1.0f));
-                    if (ImGui::Button("Check Timed Out", ImVec2(btn_width, update_btn_h)))
-                        s_update_error_popup_open = true;
-                    ImGui::PopStyleColor(2);
-                } else {
-                    char checking_label[32];
-                    // Padded to two digits so the button does not change width
-                    // when the counter rolls from 9 to 10.
-                    snprintf(checking_label, sizeof(checking_label), "Checking... %2llds", (long long)elapsed);
-                    ImGui::BeginDisabled();
-                    ImGui::Button(checking_label, ImVec2(btn_width, update_btn_h));
-                    ImGui::EndDisabled();
-                }
-            } else if (done && info.update_available) {
-                const bool new_result = !s_update_checked;
-                s_update_available = true;
-                s_update_checked = true;
-                if (new_result) s_update_popup_open = true;
-                snprintf(s_update_latest, sizeof(s_update_latest), "%s", info.latest_version);
-                snprintf(s_update_notes, sizeof(s_update_notes), "%s", info.release_notes);
-                snprintf(s_update_dl_url, sizeof(s_update_dl_url), "%s", info.download_url);
-                snprintf(s_update_status, sizeof(s_update_status), "%s", info.status_message);
-                s_update_error_kind = FCAE_UPDATE_ERROR_NONE;
+        // (The update button moved onto the Home page's metric strip; see
+        // draw_update_button below.)
 
-                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(1.0f, 0.55f, 0.0f, 1.0f));
-                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(1.0f, 0.65f, 0.1f, 1.0f));
-                if (ImGui::Button("Update Available!", ImVec2(btn_width, update_btn_h))) {
-                    s_update_popup_open = true;
-                }
-                ImGui::PopStyleColor(2);
-            } else if (done && !info.update_available) {
-                const bool new_result = !s_update_checked;
-                s_update_available = false;
-                s_update_checked = true;
-                s_update_error_kind = info.error_kind;
-                snprintf(s_update_status, sizeof(s_update_status), "%s", info.status_message);
-                snprintf(s_update_raw_body, sizeof(s_update_raw_body), "%s", info.raw_body);
-                if (s_update_error_kind == FCAE_UPDATE_ERROR_DECODE) {
-                    if (new_result) s_update_decode_popup_open = true;
-                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.78f, 0.16f, 0.16f, 1.0f));
-                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.90f, 0.22f, 0.22f, 1.0f));
-                    if (ImGui::Button("ATTENTION!", ImVec2(btn_width, update_btn_h)))
-                        s_update_decode_popup_open = true;
-                    ImGui::PopStyleColor(2);
-                } else {
-                    const bool failed = s_update_error_kind != FCAE_UPDATE_ERROR_NONE;
-                    if (new_result && failed) s_update_error_popup_open = true;
-                    ImGui::PushStyleColor(ImGuiCol_Button,
-                        failed ? ImVec4(0.62f, 0.14f, 0.14f, 1.0f)
-                               : ImVec4(0.12f, 0.48f, 0.20f, 1.0f));
-                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
-                        failed ? ImVec4(0.76f, 0.19f, 0.19f, 1.0f)
-                               : ImVec4(0.16f, 0.60f, 0.26f, 1.0f));
-                    if (ImGui::Button(failed ? "Check Failed" : "Up to Date", ImVec2(btn_width, update_btn_h))) {
-                        if (failed) {
-                            s_update_error_popup_open = true;
-                        } else {
-                            fcae_check_update_async(FCAE_VERSION, g_app.check_prereleases);
-                            s_update_checked = false;
-                            s_update_available = false;
-                            s_check_start_time = std::chrono::steady_clock::now();
-                        }
-                    }
-                    ImGui::PopStyleColor(2);
-                }
-            } else {
-                if (ImGui::Button("Check for Updates", ImVec2(btn_width, update_btn_h))) {
-                    fcae_check_update_async(FCAE_VERSION, g_app.check_prereleases);
-                    s_update_checked = false;
-                    s_update_available = false;
-                    s_check_start_time = std::chrono::steady_clock::now();
-                }
-            }
-            ImGui::PopStyleVar();
-            if (compact_label) ImGui::PopFont();
-        }
-        if (startup) ImGui::EndDisabled();
 
         {
             static bool gram_copied = false;
@@ -7406,7 +8761,7 @@ void render_ui() {
             constrain_modal();
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(24.0f, 16.0f));
             ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 12.0f);
-            if (ImGui::BeginPopupModal("##about_popup", nullptr,
+            if (fcae_fullscreen_modal("##about_popup", nullptr,
                     ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoScrollbar)) {
                 const float footer_height = ImGui::GetFrameHeightWithSpacing();
                 ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(14.0f, 7.0f));
@@ -7434,7 +8789,7 @@ void render_ui() {
                             std::min(color.z + 0.08f, 1.0f), 1.0f));
                         ImGui::PushStyleColor(ImGuiCol_ButtonActive,
                             ImVec4(color.x * 0.8f, color.y * 0.8f, color.z * 0.8f, 1.0f));
-                        const bool pressed = ImGui::Button(label, size);
+                        const bool pressed = fcae::Button(label, size);
                         ImGui::PopStyleColor(3);
                         return pressed;
                     };
@@ -7481,7 +8836,7 @@ void render_ui() {
                 ImGui::EndChild();
                 ImGui::PopStyleColor();
                 ImGui::PopStyleVar();
-                if (ImGui::Button("Close")) ImGui::CloseCurrentPopup();
+                if (fcae::Button("Close")) ImGui::CloseCurrentPopup();
                 ImGui::EndPopup();
             }
             ImGui::PopStyleVar(2);
@@ -7513,7 +8868,7 @@ void render_ui() {
             ImGuiCond_Always);
     }
     constrain_modal();
-    if (ImGui::BeginPopupModal("##connection_info_popup", nullptr,
+    if (fcae_fullscreen_modal("##connection_info_popup", nullptr,
             ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_HorizontalScrollbar)) {
         // What the live cores are listening on, asked of the cores themselves.
         // The settings hold one port for a session that may run several
@@ -7695,18 +9050,17 @@ void render_ui() {
         ImGui::PopStyleColor();
         ImGui::PopStyleVar();
         ImGui::Spacing();
-        if (ImGui::Button("Close"))
+        if (fcae::Button("Close"))
             ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
 
     ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
 
-    // Main navigation is a full-width bottom bar: Settings on the left,
-    // Home in the center (the initial page), and Logs on the right.
+    // Compact icon-and-label navigation: Settings, Home, Logs.
     int& main_page = s_main_page;
     const ImGuiStyle& page_style = ImGui::GetStyle();
-    const float nav_height = std::max(42.0f, ImGui::GetFrameHeight() + 8.0f);
+    const float nav_height = std::max(58.0f, ImGui::GetTextLineHeight() + 38.0f);
     const float nav_y = ImGui::GetWindowContentRegionMax().y - nav_height;
     const float page_height = std::max(1.0f, nav_y - ImGui::GetCursorPosY()
                                        - page_style.ItemSpacing.y);
@@ -7717,7 +9071,7 @@ void render_ui() {
             ImGui::BeginChild("##home_scroll", ImVec2(0, 0), ImGuiChildFlags_None);
             ImGui::Spacing();
             {
-                char dl_rate[32], dl_total[32], ul_rate[32], ul_total[32], rtt_buf[24];
+    char dl_rate[32], dl_total[32], ul_rate[32], ul_total[32], rtt_buf[24];
                 fmt_rate(dl_rate, sizeof(dl_rate), telem.rx_bytes_sec);
                 fmt_bytes(dl_total, sizeof(dl_total), telem.total_rx);
                 fmt_rate(ul_rate, sizeof(ul_rate), telem.tx_bytes_sec);
@@ -7726,91 +9080,141 @@ void render_ui() {
                 // no caption: "ms" already says what the number is. A session
                 // is connected before its tunnel has answered, so a round trip
                 // that was tried and got nothing back (the core reports
-                // UINT32_MAX for it) reads "-1ms", in red, until one lands.
+                // UINT32_MAX for it) reads "-1 ms", in red, until one lands.
                 const bool rtt_failed = (telem.state == FCAE_STATE_CONNECTED && telem.rtt_ms == UINT32_MAX);
                 const bool rtt_live = (telem.state == FCAE_STATE_CONNECTED && telem.rtt_ms > 0 && !rtt_failed);
                 if (rtt_failed)
-                    snprintf(rtt_buf, sizeof(rtt_buf), "-1ms");
+                    snprintf(rtt_buf, sizeof(rtt_buf), "-1 ms");
                 else if (rtt_live)
-                    snprintf(rtt_buf, sizeof(rtt_buf), "%ums", telem.rtt_ms);
+                    snprintf(rtt_buf, sizeof(rtt_buf), "%u ms", telem.rtt_ms);
                 else
                     snprintf(rtt_buf, sizeof(rtt_buf), "--");
 
+                char state_caption[96];
+                const char* status = startup ? "STARTING" : errored ? "ERROR" :
+                    busy ? "CONNECTING" : s_tun_paused ? "PAUSED" : connected ? "CONNECTED" : "DISCONNECTED";
+                if (connected || s_tun_paused)
+                    snprintf(state_caption, sizeof(state_caption), "%s - %s", status, session_is_tun() ? "TUN" : "PROXY");
+                else snprintf(state_caption, sizeof(state_caption), "%s", status);
+                char ping_value[40];
+                snprintf(ping_value, sizeof(ping_value), "Ping %s", rtt_buf);
                 char dl_total_line[48], ul_total_line[48];
                 snprintf(dl_total_line, sizeof(dl_total_line), "Total %s", dl_total);
                 snprintf(ul_total_line, sizeof(ul_total_line), "Total %s", ul_total);
+                const char* const dl_total_text = dl_total_line;
+                const char* const ul_total_text = ul_total_line;
+
+                char uptime_text[80];
+                if (telem.state == FCAE_STATE_CONNECTED) {
+                    char duration[48];
+                    telemetry_format_duration(telem.uptime_secs, duration, sizeof(duration));
+                    snprintf(uptime_text, sizeof(uptime_text), "Uptime %s", duration);
+                } else {
+                    snprintf(uptime_text, sizeof(uptime_text), "Uptime --");
+                }
 
                 const ImGuiStyle& style = ImGui::GetStyle();
                 const float avail_w = std::max(1.0f, ImGui::GetContentRegionAvail().x);
-                const float col_w = avail_w / 3.0f;
                 const float base_x = ImGui::GetCursorPosX();
                 const float card_y = ImGui::GetCursorPosY();
                 const float line_h = ImGui::GetTextLineHeight();
                 const float row_gap = style.ItemSpacing.y;
-                const float info_btn_w = ImGui::CalcTextSize("INFO").x
-                    + style.FramePadding.x * 2.0f + 8.0f;
-                const float info_btn_h = ImGui::GetFrameHeight();
 
-                // The numbers sit on a panel of their own: captions, rates,
-                // and a last row as tall as the button in the middle of it.
-                const float card_pad = home_panel_padding();
-                const float card_h = line_h * 2.0f + row_gap * 2.0f + info_btn_h + card_pad * 2.0f;
+                // Three metrics share the strip; uptime belongs to the connection.
+                const float card_pad = 7.0f;
+                const float value_h = line_h;
+                const float small_h = line_h * 0.74f;
+                const float cell_gap_y = 2.0f;
+                const float cell_w = avail_w / 3.0f;
+                // On phones every pixel in a third matters. Keep an inset at
+                // the right edge so the upload total cannot touch the border.
+                const float text_inset = cell_w < 160.0f ? 14.0f : 20.0f;
+                const float accent_inset = cell_w < 160.0f ? 6.0f : 10.0f;
+                // The strip is numbers and nothing else now: the Info button that
+                // used to hang under the ping lives on the card below, with the
+                // two fields that decide what the numbers are.
+                const float strip_h = card_pad * 2.0f + small_h + cell_gap_y + value_h
+                                    + cell_gap_y + small_h;
+                const float card_h = strip_h;
                 const ImVec2 card_min = ImGui::GetCursorScreenPos();
                 home_panel_background(card_min, ImVec2(card_min.x + avail_w, card_min.y + card_h));
                 const float base_y = card_y + card_pad;
 
-                // Centred in its third of the panel. What is wider than that
-                // stays on the panel and takes the room from the middle.
-                auto col_text_x = [&](int col, const char* text) -> float {
-                    const float w = ImGui::CalcTextSize(text).x;
-                    const float cx = base_x + col_w * (float)col + (col_w - w) * 0.5f;
-                    const float inner_min = base_x + card_pad;
-                    return std::floor(std::clamp(cx, inner_min,
-                        std::max(inner_min, base_x + avail_w - card_pad - w)));
+                auto to_screen = [&](float lx, float ly) {
+                    return ImVec2(card_min.x + (lx - base_x), card_min.y + (ly - card_y));
                 };
 
-                ImGui::SetCursorPos(ImVec2(col_text_x(0, "DOWNLOAD"), base_y));
-                ImGui::TextColored(ImVec4(0.30f, 0.80f, 1.00f, 1.0f), "DOWNLOAD");
+                struct StatCell
+                {
+                    const char* caption;
+                    const char* value;
+                    const char* foot;
+                    ImU32 accent;
+                };
+                const StatCell cells[3] = {
+                    { "DOWNLOAD", dl_rate, dl_total_text, IM_COL32(77, 176, 255, 255) },
+                    { state_caption, ping_value, uptime_text,
+                      rtt_failed ? IM_COL32(242, 86, 75, 255)
+                                 : (rtt_live ? IM_COL32(70, 224, 150, 255) : IM_COL32(139, 152, 174, 255)) },
+                    { "UPLOAD", ul_rate, ul_total_text, IM_COL32(245, 176, 90, 255) },
+                };
 
-                ImGui::SetCursorPos(ImVec2(col_text_x(2, "UPLOAD"), base_y));
-                ImGui::TextColored(ImVec4(1.00f, 0.55f, 0.20f, 1.0f), "UPLOAD");
-
-                const float y2 = base_y + line_h + row_gap;
-                ImGui::SetCursorPos(ImVec2(col_text_x(0, dl_rate), y2));
-                ImGui::TextUnformatted(dl_rate);
-
-                ImGui::SetCursorPos(ImVec2(col_text_x(1, rtt_buf), y2));
-                ImGui::TextColored(rtt_failed ? ImVec4(0.95f, 0.38f, 0.38f, 1.0f)
-                                   : rtt_live ? ImVec4(0.45f, 0.92f, 0.55f, 1.0f)
-                                              : ImVec4(0.62f, 0.66f, 0.74f, 1.0f),
-                                   "%s", rtt_buf);
-
-                ImGui::SetCursorPos(ImVec2(col_text_x(2, ul_rate), y2));
-                ImGui::TextUnformatted(ul_rate);
-
-                const float y3 = y2 + line_h + row_gap;
-                const float total_text_y = y3 + std::floor((info_btn_h - line_h) * 0.5f);
-                // The totals share the last row with the button. A panel too
-                // narrow for the longest of them beside it shows the numbers
-                // alone: by its width, so the row does not change as they grow.
-                const float total_room = (avail_w - info_btn_w) * 0.5f - card_pad - style.ItemSpacing.x;
-                const bool total_word = ImGui::CalcTextSize("Total 1023.99 MB").x <= total_room;
-                const char* const dl_total_text = total_word ? dl_total_line : dl_total;
-                const char* const ul_total_text = total_word ? ul_total_line : ul_total;
-
-                ImGui::SetCursorPos(ImVec2(col_text_x(0, dl_total_text), total_text_y));
-                ImGui::TextDisabled("%s", dl_total_text);
-
-                const float info_x = std::floor(base_x + (avail_w - info_btn_w) * 0.5f);
-                ImGui::SetCursorPos(ImVec2(std::max(base_x, info_x), y3));
-                if (ImGui::Button("INFO", ImVec2(info_btn_w, info_btn_h))) {
-                    s_connection_info_popup_open = true;
-                    ui_request_redraw();
+                // The strip: one surface, three cells, a hairline between them.
+                ImDrawList* const strip_draw = ImGui::GetWindowDrawList();
+                const float strip_top = card_y + card_pad * 0.7f;
+                const float strip_bottom = card_y + card_h - card_pad * 0.7f;
+                for (int c = 0; c < 3; c++)
+                {
+                    if (c > 0)
+                        strip_draw->AddLine(to_screen(base_x + cell_w * (float)c, strip_top),
+                                            to_screen(base_x + cell_w * (float)c, strip_bottom),
+                                            IM_COL32(255, 255, 255, 22), 1.0f);
+                    const float bar_mid = (strip_top + strip_bottom) * 0.5f;
+                    const ImVec2 bar_top = to_screen(base_x + cell_w * (float)c + accent_inset, bar_mid - 14.0f);
+                    strip_draw->AddRectFilled(bar_top, ImVec2(bar_top.x + 2.0f, bar_top.y + 28.0f),
+                                              (cells[c].accent & 0x00FFFFFFu) | (IM_COL32_A_MASK * 3 / 4));
                 }
-                if (ImGui::IsItemHovered()) UiText::Tooltip("Show connection details");
 
-                ImGui::SetCursorPos(ImVec2(col_text_x(2, ul_total_text), total_text_y));
-                ImGui::TextDisabled("%s", ul_total_text);
+                const float text_top = base_y;
+                const float foot_y = card_y + card_h - card_pad - small_h;
+                for (int c = 0; c < 3; c++)
+                {
+                    const StatCell& cell = cells[c];
+                    const float text_x = base_x + cell_w * (float)c + text_inset;
+
+                    // Size and clip each line to its own cell: long rates or
+                    // state names never bleed into a neighbour on small screens.
+                    const float content_w = std::max(1.0f, cell_w - text_inset - 7.0f);
+                    const ImVec2 clip_min = to_screen(base_x + cell_w * c, card_y);
+                    const ImVec2 clip_max = to_screen(base_x + cell_w * (c + 1), card_y + card_h);
+                    ImGui::PushClipRect(clip_min, clip_max, true);
+                    auto line = [&](const char* text, float y, float wanted, ImVec4 color) {
+                        float size = ImGui::GetStyle().FontSizeBase * wanted;
+                        // Re-measure the actual rounded font size; a single
+                        // ratio plus a 55% floor let long values hit the edge.
+                        for (int attempt = 0; attempt < 4; ++attempt) {
+                            ImGui::PushFont(nullptr, size);
+                            const float width = ImGui::CalcTextSize(text).x;
+                            ImGui::PopFont();
+                            if (width <= content_w || size <= 6.0f) break;
+                            size = std::max(6.0f, size * (content_w / width) * 0.96f);
+                        }
+                        ImGui::PushFont(nullptr, size);
+                        const ImVec2 pos = to_screen(text_x, y);
+                        const ImVec4 text_clip(pos.x, clip_min.y, clip_max.x - 4.0f, clip_max.y);
+                        strip_draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(), pos,
+                                            ImGui::GetColorU32(color), text, nullptr, 0.0f, &text_clip);
+                        ImGui::PopFont();
+                    };
+                    const ImVec4 ink = ImColor(cell.accent).Value;
+                    const ImVec4 caption = c == 1 ? (errored ? ImVec4(0.95f, 0.38f, 0.38f, 1) :
+                        busy || s_tun_paused ? ImVec4(0.95f, 0.72f, 0.24f, 1) :
+                        connected ? ImVec4(0.24f, 0.77f, 0.46f, 1) : ImVec4(0.55f, 0.62f, 0.75f, 1)) : ink;
+                    line(cell.caption, text_top, 0.74f, caption);
+                    line(cell.value, text_top + small_h + cell_gap_y, 1.0f, ink);
+                    if (cell.foot) line(cell.foot, foot_y, 0.74f, ImVec4(ink.x, ink.y, ink.z, 0.72f));
+                    ImGui::PopClipRect();
+                }
 
                 ImGui::SetCursorPos(ImVec2(base_x, card_y + card_h + row_gap));
                 ImGui::Dummy(ImVec2(0.0f, 0.0f));
@@ -7820,39 +9224,27 @@ void render_ui() {
             ImGui::Separator();
             ImGui::Spacing();
 
-            if (ImGui::Button("Protocol", ImVec2(-FLT_MIN, 0)))
-                open_protocol_editor();
+            // The protocol editor and the mode used to sit here as a full-width
+            // bar and a combo under it. They are settings, not telemetry, and
+            // one full-width button under the numbers read as part of the
+            // numbers. Both are on the Settings page; this page is the session.
 
-            ImGui::Spacing();
-            // The mode is the next connection's. A session keeps the mode it
-            // started in, so there is nothing to protect by locking this while
-            // one runs: the choice is simply taken up the next time.
-            const char* mode_items[] = {"Proxy", "TUN"};
-            int mode_selection = g_app.mode == 1 ? 1 : 0;
-            const float mode_avail = ImGui::GetContentRegionAvail().x;
-            const float mode_label_width = ImGui::CalcTextSize("MODE").x;
-            const float mode_gap = ImGui::GetStyle().ItemSpacing.x;
-            const float combo_width = mode_avail - mode_label_width - mode_gap;
-            ImGui::AlignTextToFramePadding();
-            ImGui::TextDisabled("MODE");
-            if (combo_width >= 84.0f) ImGui::SameLine(0, mode_gap);
-            ImGui::SetNextItemWidth(-FLT_MIN);
-            if (ImGui::Combo("##connection_mode", &mode_selection, mode_items, 2))
-                g_app.mode = mode_selection;
-            if (session_live() && (g_app.mode == 1) != session_is_tun()) {
-                // Not the disabled grey of a caption: it is drawn on the
-                // background picture, and it is news.
-                UiText::TextColoredWrapped(ImVec4(0.96f, 0.80f, 0.40f, 1.0f),
-                    "This connection stays in %s mode. %s applies the next time you connect.",
-                    mode_items[session_is_tun() ? 1 : 0], mode_items[g_app.mode == 1 ? 1 : 0]);
-            }
-
+            // The two choices that decide what a session is: the route, and
+            // whether it carries a tunnel. They were on this page once as a
+            // full-width bar and a combo under it, then taken away -- but RmlUi
+            // kept them beside the sponsor slot, and the two layers have to offer
+            // the same controls. This card is that pair, in the same order.
+            render_home_transport_card();
             render_home_summary();
             ImGui::EndChild();
         }
 
         if (main_page == 0) {
-            ImGui::BeginChild("##settings_scroll", ImVec2(0, 0), ImGuiChildFlags_None,
+            ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0,
+                std::clamp(g_app.ui_background_opacity, 0, 100) / 100.0f));
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12, 10));
+            ImGui::BeginChild("##settings_scroll", ImVec2(0, 0),
+                              ImGuiChildFlags_AlwaysUseWindowPadding,
                               ImGuiWindowFlags_AlwaysVerticalScrollbar | ImGuiWindowFlags_HorizontalScrollbar);
             int& settings_category = s_settings_category;
             int& aether_settings_section = s_aether_settings_section;
@@ -7860,21 +9252,21 @@ void render_ui() {
                 "Aether", "Routes", "Tor", "Zero Trust", "Obfuscation", "Scanner",
             };
             static const char* const settings_categories[] = {
-                "App Settings", "TUN", "Aether", "Psiphon", "Services",
+                "App Settings", "TUN", "Aether", "Psiphon", "Cores",
             };
             if (settings_category < 0 || settings_category >= IM_ARRAYSIZE(settings_categories))
                 settings_category = 0;
             ImGui::Spacing();
-            ImGui::TextColored(ImVec4(0.35f, 0.75f, 1.0f, 1.0f), "SETTINGS");
             ImGui::SetNextItemWidth(-FLT_MIN);
-            ImGui::Combo("Category", &settings_category, settings_categories,
+            ImGui::Combo("##settings_category", &settings_category, settings_categories,
                          IM_ARRAYSIZE(settings_categories));
             ImGui::Spacing();
             ImGui::Separator();
             ImGui::Spacing();
 
             if (settings_category == 0) {
-                ImGui::TextColored(ImVec4(0.35f, 0.75f, 1.0f, 1.0f), "APP SETTINGS");
+                const bool compact_app_settings = ImGui::GetContentRegionAvail().x < 360.0f;
+                settings_section_title("App settings");
     #if defined(ANDROID)
                 android_ui_render_controls();
     #endif
@@ -7901,9 +9293,12 @@ void render_ui() {
                     bg_list_w = std::min(bg_list_w, std::max(160.0f, ImGui::GetIO().DisplaySize.x * 0.9f));
                     int bg_delete = -1;
                     ImGui::SetNextWindowSizeConstraints(ImVec2(bg_list_w, 0.0f), ImVec2(FLT_MAX, FLT_MAX));
-                    ImGui::SetNextItemWidth(std::clamp(ImGui::CalcTextSize(UiText::rtl(bg_preview)).x
-                        + ImGui::GetFrameHeight() + bg_style.FramePadding.x * 2.0f, 160.0f, 360.0f));
-                    if (ImGui::BeginCombo("Background", UiText::rtl(bg_preview))) {
+                    if (compact_app_settings) ImGui::TextUnformatted("Background");
+                    float bg_width = std::clamp(ImGui::CalcTextSize(UiText::rtl(bg_preview)).x
+                        + ImGui::GetFrameHeight() + bg_style.FramePadding.x * 2.0f, 160.0f, 360.0f);
+                    if (compact_app_settings) bg_width = ImGui::GetContentRegionAvail().x;
+                    ImGui::SetNextItemWidth(bg_width);
+                    if (ImGui::BeginCombo(compact_app_settings ? "##Background" : "Background", UiText::rtl(bg_preview))) {
                         if (ImGui::Selectable("Mountain", !bg_custom && !bg_none)) bg_choose("mountain", {});
                         if (ImGui::Selectable("None", bg_none)) bg_choose("none", {});
                         for (size_t i = 0; i < g_app.background_images.size(); ++i) {
@@ -7918,7 +9313,7 @@ void render_ui() {
                             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.62f, 0.16f, 0.16f, 1.0f));
                             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.82f, 0.22f, 0.22f, 1.0f));
                             ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.92f, 0.28f, 0.28f, 1.0f));
-                            if (ImGui::SmallButton("X")) bg_delete = (int)i;
+                            if (fcae::SmallButton("X")) bg_delete = (int)i;
                             ImGui::PopStyleColor(3);
                             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Delete this picture");
                             ImGui::PopID();
@@ -7947,37 +9342,57 @@ void render_ui() {
                     if (!s_background_note.empty())
                         UiText::TextColoredWrapped(ImVec4(1.0f, 0.45f, 0.40f, 1.0f), "%s", s_background_note.c_str());
                 }
-                ImGui::Checkbox("Auto update check", &g_app.auto_update_check);
-                if (ImGui::Checkbox("Also check for pre-releases", &g_app.check_prereleases)) {
+                if (compact_app_settings) ImGui::TextUnformatted("Image darkness");
+                ImGui::SetNextItemWidth(std::min(320.0f, ImGui::GetContentRegionAvail().x));
+                if (ImGui::SliderInt(compact_app_settings ? "##Image darkness" : "Image darkness", &g_app.background_dim, 0, 100, "%d%%"))
+                    save_config();
+                if (compact_app_settings) ImGui::TextUnformatted("UI background opacity");
+                ImGui::SetNextItemWidth(std::min(320.0f, ImGui::GetContentRegionAvail().x));
+                if (ImGui::SliderInt(compact_app_settings ? "##UI background opacity" : "UI background opacity", &g_app.ui_background_opacity, 0, 100, "%d%%"))
+                    save_config();
+                ImGui::Spacing();
+                // The host applies the selected layer at a frame boundary.
+                ImGui::TextUnformatted("Interface");
+                if (!compact_app_settings) ImGui::SameLine(0, 12);
+                {
+                    const char* layers[2] = { "Dear ImGui", "RmlUi" };
+                    int layer = g_app.ui_layer == 1 ? 1 : 0;
+                    ImGui::BeginDisabled(!fcae_ui_layer::CanSwitch());
+                    ImGui::SetNextItemWidth(compact_app_settings ? ImGui::GetContentRegionAvail().x : ImGui::CalcTextSize("Dear ImGui").x + 56.0f);
+                    const bool changed = ImGui::Combo("##ui_layer", &layer, layers, 2);
+                    ImGui::EndDisabled();
+                    if (changed) { g_app.ui_layer = layer; save_config(); ui_request_redraw(); }
+                }
+                fcae::Switch("Auto update check", &g_app.auto_update_check);
+                if (fcae::Switch("Also check for pre-releases", &g_app.check_prereleases)) {
                     // Channel change takes effect immediately, like the Android
                     // switch: without a re-check the panel keeps serving the
                     // previous channel's cached result, and while an update is
                     // available the "Check for Updates" button is replaced by the
                     // result button — there would be no way to re-check without
                     // a restart.
-                    if (!s_update_in_progress) {
-                        fcae_check_update_async(FCAE_VERSION, g_app.check_prereleases);
-                        s_update_checked = false;
-                        s_update_available = false;
-                        s_check_start_time = std::chrono::steady_clock::now();
-                    }
+                    ui_update_channel_changed();
                 }
                 ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
-                ImGui::TextColored(ImVec4(0.35f, 0.75f, 1.0f, 1.0f), "SHARED SETTINGS");
-                ImGui::Checkbox("LAN Sharing", &g_app.lan_sharing);
+                settings_section_title("Shared settings");
+                fcae::Switch("LAN Sharing", &g_app.lan_sharing);
                 bool logging_enabled = g_app.logging_enabled.load(std::memory_order_relaxed);
-                if (ImGui::Checkbox("Enable logging##shared", &logging_enabled))
+                if (fcae::Switch("Enable logging##shared", &logging_enabled))
                     g_app.logging_enabled.store(logging_enabled, std::memory_order_relaxed);
                 ImGui::Spacing();
-                ImGui::Text("Outbound IP version (Aether / Firefox)");
+                ImGui::TextWrapped("Outbound IP version (Aether / Firefox)");
                 ImGui::RadioButton("IPv4", &g_app.ip_version, 4);
-                ImGui::SameLine();
+                if (!compact_app_settings) ImGui::SameLine();
                 ImGui::RadioButton("IPv6", &g_app.ip_version, 6);
-                ImGui::SameLine();
+                if (!compact_app_settings) ImGui::SameLine();
                 ImGui::RadioButton("Dual-Stack", &g_app.ip_version, 10);
                 ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
                 ImGui::Text("Upstream Proxy");
                 ImGui::PushItemWidth(-FLT_MIN);
+                // The hint is a placeholder, not a value: it is drawn only while
+                // the field is empty. What was here passed the hint as the
+                // *contents* of an always-visible label, so the field looked
+                // filled with a URL the app had never been given.
                 UiText::InputTextWithHint("##upstream_proxy", "socks5://host:port or http://host:port",
                                          g_app.upstream_proxy, sizeof(g_app.upstream_proxy));
                 ImGui::PopItemWidth();
@@ -7992,7 +9407,13 @@ void render_ui() {
                     if (strcmp(checked, g_app.upstream_proxy) != 0) {
                         char canonical[kProxyUrlCap];
                         proxy_err[0] = 0;
-                        if (!fcae_normalize_upstream_proxy(g_app.upstream_proxy, canonical, sizeof(canonical)))
+                        // An empty field is not an invalid proxy: it means no
+                        // proxy is configured. Handing "" to the normaliser made
+                        // it answer with a diagnostic that was never meant to be
+                        // read -- a line of undecodable bytes sat under the field
+                        // on every fresh settings page.
+                        if (g_app.upstream_proxy[0]
+                            && !fcae_normalize_upstream_proxy(g_app.upstream_proxy, canonical, sizeof(canonical)))
                             snprintf(proxy_err, sizeof(proxy_err), "%s", canonical);
                         memcpy(checked, g_app.upstream_proxy, sizeof(checked));
                     }
@@ -8036,7 +9457,7 @@ void render_ui() {
                     ImGui::PushItemWidth(160);
                     UiText::InputText("TUN MTU (bytes)", g_app.tun_mtu, sizeof(g_app.tun_mtu));
                     ImGui::PopItemWidth();
-                    ImGui::Checkbox("Exclude private IPs", &g_app.tun_exclude_private);
+                    fcae::Switch("Exclude private IPs", &g_app.tun_exclude_private);
     #if defined(ANDROID)
                     android_ui_render_routing();
     #else
@@ -8058,12 +9479,12 @@ void render_ui() {
                     UiText::InputTextWithHint("##tun_dns4", "IPv4 DNS — e.g. 1.1.1.1,1.0.0.1", g_app.tun_dns4, sizeof(g_app.tun_dns4));
                     UiText::InputTextWithHint("##tun_dns6", "IPv6 DNS — e.g. 2606:4700:4700::1111", g_app.tun_dns6, sizeof(g_app.tun_dns6));
     #if !defined(ANDROID)
-                    if (ImGui::Checkbox("DNS firewall", &g_app.dns_firewall)) {
+                    if (fcae::Switch("DNS firewall", &g_app.dns_firewall)) {
                         save_config();
                     }
     #endif
     #if defined(_WIN32)
-                    ImGui::Checkbox("Leak guard", &g_app.tun_leak_guard);
+                    fcae::Switch("Leak guard", &g_app.tun_leak_guard);
     #endif
                     ImGui::PopItemWidth();
                     if (g_app.tun_engine == 0) {
@@ -8073,7 +9494,7 @@ void render_ui() {
                         UiText::InputText("TCP send buffer (bytes)", g_app.tun_tcp_sndbuf, sizeof(g_app.tun_tcp_sndbuf));
                         UiText::InputText("TCP receive buffer (bytes)", g_app.tun_tcp_rcvbuf, sizeof(g_app.tun_tcp_rcvbuf));
                         ImGui::PopItemWidth();
-                        ImGui::Checkbox("TCP auto-tuning", &g_app.tun_tcp_auto_tuning);
+                        fcae::Switch("TCP auto-tuning", &g_app.tun_tcp_auto_tuning);
                         if (!fcae_parse_tcp_buffer_size(g_app.tun_tcp_sndbuf) || !fcae_parse_tcp_buffer_size(g_app.tun_tcp_rcvbuf))
                             UiText::TextColoredWrapped(ImVec4(1, 0.4f, 0.3f, 1), "Buffers: 4096..4194304 bytes.");
                     }
@@ -8081,7 +9502,7 @@ void render_ui() {
                 ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
             }
             if (settings_category == 2) {
-                ImGui::TextColored(ImVec4(0.35f, 0.75f, 1.0f, 1.0f), "AETHER SETTINGS");
+                settings_section_title("Aether settings");
                 ImGui::SetNextItemWidth(-FLT_MIN);
                 ImGui::Combo("Section", &aether_settings_section, aether_settings_sections,
                              IM_ARRAYSIZE(aether_settings_sections));
@@ -8091,7 +9512,7 @@ void render_ui() {
                     listener_row("Aether SOCKS5", &g_app.socks_enabled, &g_app.socks_port, 1, 65535);
                     listener_row("Aether HTTP", &g_app.http_enabled, &g_app.http_port, 1, 65535);
                     ImGui::Text("Transport Options");
-                    ImGui::Checkbox("ECH", &g_app.ech_enabled);
+                    fcae::Switch("ECH", &g_app.ech_enabled);
                     if (g_app.ech_enabled) {
                         ImGui::PushItemWidth(260);
                         UiText::InputTextWithHint("ECH resolver", "udp://1.1.1.1 | tcp:// | https:// DoH",
@@ -8100,7 +9521,7 @@ void render_ui() {
                                                  g_app.ech_domain, sizeof(g_app.ech_domain));
                         ImGui::PopItemWidth();
                     }
-                    ImGui::Checkbox("Quick Reconnect", &g_app.quick_reconnect);
+                    fcae::Switch("Quick Reconnect", &g_app.quick_reconnect);
                     if (g_app.protocol == 6) {
                         ImGui::PushItemWidth(260);
                         UiText::InputTextWithHint("Inner WireGuard endpoint", "auto (ip:port)",
@@ -8124,75 +9545,12 @@ void render_ui() {
                 }
             }
             if (settings_category == 3) {
-                ImGui::TextColored(ImVec4(0.65f, 0.55f, 1.0f, 1.0f), "PSIPHON SETTINGS");
+                settings_section_title("Psiphon settings");
                 ImGui::Separator();
 
                 // Region selection with human-readable country names and dynamic discovery
                 {
-                    static char region_buf[2048];
-                    static std::vector<std::string> codes;
-                    static double last_poll = 0.0;
-                    static bool seeded = false;
-                    if (!seeded) {
-                        seeded = true;
-                        codes.push_back(""); // Auto
-                        const char* q = g_app.psiphon_region_list;
-                        while (*q) {
-                            const char* comma = strchr(q, ',');
-                            size_t len = comma ? (size_t)(comma - q) : strlen(q);
-                            if (len > 0) {
-                                std::string code(q, len);
-                                for (auto& ch : code) ch = (char)toupper((unsigned char)ch);
-                                bool found = false;
-                                for (const auto& existing : codes) {
-                                    if (existing == code) { found = true; break; }
-                                }
-                                if (!found) codes.push_back(code);
-                            }
-                            if (!comma) break;
-                            q = comma + 1;
-                        }
-                        std::sort(codes.begin() + 1, codes.end());
-                    }
-                    double now = ImGui::GetTime();
-                    if (now - last_poll > 2.0) {
-                        last_poll = now;
-                        region_buf[0] = '\0';
-                        fcae_psiphon_regions(region_buf, (uint32_t)sizeof(region_buf));
-                        if (region_buf[0]) {
-                            bool changed = false;
-                            const char* p = region_buf;
-                            while (*p) {
-                                const char* comma = strchr(p, ',');
-                                size_t len = comma ? (size_t)(comma - p) : strlen(p);
-                                if (len > 0) {
-                                    std::string code(p, len);
-                                    for (auto& ch : code) ch = (char)toupper((unsigned char)ch);
-                                    bool found = false;
-                                    for (const auto& existing : codes) {
-                                        if (existing == code) { found = true; break; }
-                                    }
-                                    if (!found) {
-                                        codes.push_back(code);
-                                        changed = true;
-                                    }
-                                }
-                                if (!comma) break;
-                                p = comma + 1;
-                            }
-                            if (changed) {
-                                std::sort(codes.begin() + 1, codes.end());
-                                std::string joined;
-                                for (size_t i = 1; i < codes.size(); ++i) {
-                                    if (i > 1) joined += ",";
-                                    joined += codes[i];
-                                }
-                                snprintf(g_app.psiphon_region_list,
-                                         sizeof(g_app.psiphon_region_list), "%s", joined.c_str());
-                                save_config();
-                            }
-                        }
-                    }
+                    const std::vector<std::string> codes = ui_psiphon_regions();
 
                     std::string wanted = g_app.psiphon_region;
                     for (auto& ch : wanted) ch = (char)toupper((unsigned char)ch);
@@ -8204,7 +9562,7 @@ void render_ui() {
                     std::vector<std::string> label_strs;
                     label_strs.reserve(codes.size());
                     for (const auto& c : codes) {
-                        label_strs.push_back(psiphon_region_label(c));
+                        label_strs.push_back(UiText::rtl(RegionUi::psiphon_label(c)));
                     }
                     std::vector<const char*> labels;
                     labels.reserve(label_strs.size());
@@ -8257,7 +9615,7 @@ void render_ui() {
                 ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
             }
             if (settings_category == 2 && aether_settings_section == 2) {
-                ImGui::TextColored(ImVec4(0.95f, 0.65f, 0.25f, 1.0f), "TOR SETTINGS (AETHER)");
+                settings_section_title("Aether Tor");
                 ImGui::Separator();
                 // Tor is a hop, not a routing mode: an exit of the ordered chain is
                 // what puts traffic on the Tor network, and the chain decides what
@@ -8284,13 +9642,13 @@ void render_ui() {
                                           sizeof(g_app.tor_bridge_lines), ImVec2(0, 60));
             }
             if (settings_category == 4) {
-                ImGui::TextUnformatted("Protocol services");
+                ImGui::TextUnformatted("Protocol cores");
                 ImGui::Spacing();
-                if (ImGui::Button("Firefox IP Protection settings", ImVec2(-FLT_MIN, 0)))
+                if (fcae::Button("Firefox IP Protection settings", ImVec2(-FLT_MIN, 0)))
                     open_firefox_settings();
-                if (ImGui::Button("URnetwork settings", ImVec2(-FLT_MIN, 0)))
+                if (fcae::Button("URnetwork settings", ImVec2(-FLT_MIN, 0)))
                     open_urnetwork_settings();
-                if (ImGui::Button("Xray / sing-box / Mihomo profiles", ImVec2(-FLT_MIN, 0)))
+                if (fcae::Button("Xray / sing-box / Mihomo profiles", ImVec2(-FLT_MIN, 0)))
                     open_core_configs();
             }
             if (settings_category == 2 && aether_settings_section == 3) {
@@ -8332,7 +9690,7 @@ void render_ui() {
                     snprintf(g_app.noize_profile, sizeof(g_app.noize_profile), "%s", profiles[idx]);
                 ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
                 ImGui::Text("TLS Fragmentation");
-                ImGui::Checkbox("Enable", &g_app.fragment_enabled);
+                fcae::Switch("Enable", &g_app.fragment_enabled);
                 if (g_app.fragment_enabled) {
                     ImGui::PushItemWidth(180);
                     ImGui::SliderInt("Chunk Min (B)", &g_app.frag_min_size, 8, 64);
@@ -8352,18 +9710,18 @@ void render_ui() {
                     android_ui_horizontal_drag_item();
     #endif
                     ImGui::PopItemWidth();
-                    ImGui::Checkbox("Split inside SNI", &g_app.fragment_sni);
+                    fcae::Switch("Split inside SNI", &g_app.fragment_sni);
                 }
                 ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
                 ImGui::Text("TLS Fingerprint");
-                ImGui::Checkbox("Verify Aether TLS certificates", &g_app.tls_verify);
-                ImGui::Checkbox("Disable GREASE", &g_app.disable_grease);
-                ImGui::Checkbox("Enable GREASE signature algorithms", &g_app.enable_grease_sigalgs);
-                ImGui::Checkbox("Enable ECH GREASE", &g_app.enable_ech_grease);
-                ImGui::Checkbox("Disable OCSP stapling", &g_app.disable_ocsp_stapling);
-                ImGui::Checkbox("Disable SCT", &g_app.disable_sct);
-                ImGui::Checkbox("Disable session tickets", &g_app.disable_session_ticket);
-                ImGui::Checkbox("Disable extension permutation", &g_app.disable_extension_permutation);
+                fcae::Switch("Verify Aether TLS certificates", &g_app.tls_verify);
+                fcae::Switch("Disable GREASE", &g_app.disable_grease);
+                fcae::Switch("Enable GREASE signature algorithms", &g_app.enable_grease_sigalgs);
+                fcae::Switch("Enable ECH GREASE", &g_app.enable_ech_grease);
+                fcae::Switch("Disable OCSP stapling", &g_app.disable_ocsp_stapling);
+                fcae::Switch("Disable SCT", &g_app.disable_sct);
+                fcae::Switch("Disable session tickets", &g_app.disable_session_ticket);
+                fcae::Switch("Disable extension permutation", &g_app.disable_extension_permutation);
                 ImGui::PushItemWidth(-1);
                 UiText::InputTextWithHint("##tls_ciphers", "TLS 1.2 ciphers (default: Chrome's)",
                                          g_app.tls_ciphers, sizeof(g_app.tls_ciphers));
@@ -8399,6 +9757,8 @@ void render_ui() {
                                          g_app.exit_loc, sizeof(g_app.exit_loc));
             }
             ImGui::EndChild();
+            ImGui::PopStyleVar();
+            ImGui::PopStyleColor();
         }
 
         s_log_scroll_pending = false;
@@ -8406,29 +9766,22 @@ void render_ui() {
             bool& follow_tail = s_log_follow_tail;
             static bool manual_scroll_last_frame = false;
             static uint64_t rendered_revision = 0;
-            if (ImGui::Checkbox("Auto-scroll", &g_app.auto_scroll))
+            // The page has one toolbar row above the lines: the follow switch
+            // and what it copied. Clear and Copy all are in the footer with the
+            // jump, the way the RmlUi footer has them -- they act on the buffer
+            // that footer describes, and a command beside the thing it acts on
+            // beats one two hundred pixels away from it.
+            if (fcae::Switch("Auto scroll", &g_app.auto_scroll))
                 follow_tail = g_app.auto_scroll;
-            ImGui::SameLine(0, 12);
-            if (ImGui::Button("Clear")) {
-                g_app.clear_logs();
-                follow_tail = true;
-            }
-            ImGui::SameLine(0, 8);
-            if (ImGui::Button("Copy All")) {
-                std::string all = g_app.logs_as_text();
-                ImGui::SetClipboardText(all.c_str());
-                snprintf(g_app.copy_status, sizeof(g_app.copy_status), "Copied!");
-            }
             if (g_app.copy_status[0]) {
-                ImGui::SameLine(0, 8);
+                ImGui::SameLine(0, 12);
                 UiText::TextColoredWrapped(ImVec4(0.3f, 0.9f, 0.4f, 1.0f), "%s", g_app.copy_status);
             }
             ImGui::Spacing();
 
             // Reserve a real footer below the log rows so the Latest control
             // never covers the newest lines, including on short desktop windows.
-            const float log_footer_h = ImGui::GetFrameHeightWithSpacing()
-                + 2.0f * ImGui::GetStyle().WindowPadding.y + 4.0f;
+            const float log_footer_h = ImGui::GetFrameHeightWithSpacing() + 4.0f;
             const float log_height = std::max(1.0f, ImGui::GetContentRegionAvail().y
                 - log_footer_h - ImGui::GetStyle().ItemSpacing.y);
             // The log is text straight on the picture otherwise. It sits on
@@ -8447,7 +9800,54 @@ void render_ui() {
             // calls add_log() concurrently.
             auto& revision = s_logs_revision;
             auto& logs_snapshot = s_logs_snapshot;
-            g_app.sync_logs(revision, logs_snapshot);
+            // A press owns a stable snapshot until release. A ring-buffer
+            // eviction during that gesture must never retarget the row being
+            // copied to a different log line.
+            if (!s_log_selection.pressed) {
+                const uint64_t old_revision = revision;
+                g_app.sync_logs(revision, logs_snapshot);
+                // Index-based selection is no longer trustworthy after any
+                // buffer mutation; clear it rather than highlight/copy a new row.
+                if (old_revision != ~0ULL && revision != old_revision)
+                    s_log_selection.clear();
+            }
+            // The footer states what the panel holds and whether it is live, so
+            // it has to be measured from the same snapshot the rows come from.
+            const size_t log_total = logs_snapshot.size();
+
+            // Clicking the panel where a row is not (below the last line, or
+            // to the right of a short one, outside the text) drops the
+            // selection, as a text control does. Inside the rows the press
+            // belongs to the gesture.
+            if (ImGui::IsWindowHovered() && ImGui::IsMouseClicked(0) && !ImGui::IsAnyItemHovered())
+                s_log_selection.clear();
+
+            // Ctrl+C copies the selection; Ctrl+A takes the whole buffer, which
+            // is what selects everything in any other text control.
+            {
+                const ImGuiIO& kio = ImGui::GetIO();
+                const bool ctrl = kio.KeyCtrl || kio.KeySuper;
+                if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) && ctrl && !s_log_selection.empty()) {
+                    if (ImGui::IsKeyPressed(ImGuiKey_C, false)) {
+                        const std::string picked = log_selection_text(
+                            s_log_selection, logs_snapshot, ImGui::GetFont(), ImGui::GetFontSize());
+                        if (!picked.empty()) {
+                            ImGui::SetClipboardText(picked.c_str());
+                            snprintf(g_app.copy_status, sizeof(g_app.copy_status), "Selection copied");
+                            ui_request_redraw();
+                        }
+                    }
+                }
+                if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) && ctrl
+                    && ImGui::IsKeyPressed(ImGuiKey_A, false) && !logs_snapshot.empty()) {
+                    s_log_selection.anchor_row = 0;
+                    s_log_selection.anchor_x = 0.0f;
+                    s_log_selection.focus_row = (int)logs_snapshot.size() - 1;
+                    s_log_selection.focus_x = FLT_MAX;
+                    s_log_selection.dragging = false;
+                    s_log_selection.pressed = false;
+                }
+            }
 
             const bool manual_scroll =
 #if defined(ANDROID)
@@ -8487,12 +9887,101 @@ void render_ui() {
                         case 3:  c = ImVec4(0.40f, 0.75f, 1.00f, 1.0f); break;
                         default: c = ImVec4(0.75f, 0.75f, 0.78f, 1.0f); break;
                     }
+                    // The row is a Selectable rather than plain text, which is
+                    // what makes it selectable at all: on a desktop a drag
+                    // sweeps it, on a phone a press-and-hold does, and the
+                    // keyboard reaches it. It paints no background of its own
+                    // (the highlight below is the visible part), so the panel
+                    // keeps its colour.
                     ImGui::PushStyleColor(ImGuiCol_Text, c);
                     ImGui::PushID(i);
-                    ImGui::TextUnformatted(msg.empty() ? " " : UiText::rtl(msg));
-                    if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0)) {
-                        ImGui::SetClipboardText(msg.c_str());
-                        snprintf(g_app.copy_status, sizeof(g_app.copy_status), "Line copied");
+                    const std::string shown = msg.empty() ? std::string(" ") : UiText::rtl(msg);
+                    ImFont* const row_font = ImGui::GetFont();
+                    const float row_size = ImGui::GetFontSize();
+                    const float row_h = ImGui::GetTextLineHeight();
+                    const ImVec2 row_min = ImGui::GetCursorScreenPos();
+                    // The selectable has to span the panel's width, not just
+                    // the text's: a drag that starts to the right of a short
+                    // line and moves up still has to extend the selection.
+                    const float row_span = ImMax(ImGui::GetContentRegionAvail().x, 1.0f);
+                    ImGui::PushStyleColor(ImGuiCol_Header, IM_COL32(0, 0, 0, 0));
+                    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, IM_COL32(255, 255, 255, 10));
+                    ImGui::PushStyleColor(ImGuiCol_HeaderActive, IM_COL32(255, 255, 255, 16));
+                    ImGui::Selectable("##row", false, ImGuiSelectableFlags_AllowOverlap,
+                                      ImVec2(row_span, row_h));
+                    ImGui::PopStyleColor(3);
+                    const bool row_hovered = ImGui::IsItemHovered();
+                    const bool row_active = ImGui::IsItemActive();
+                    const ImGuiIO& lio = ImGui::GetIO();
+
+                    // The character under the pointer, measured inside the row.
+                    const float caret_x = lio.MousePos.x - row_min.x;
+                    const int caret = log_caret_for_x(shown, row_font, row_size, caret_x);
+
+                    // The selection, painted behind the glyphs of this row. One
+                    // rectangle per row: the ends are stored as x positions in
+                    // their own row, so a row between the two ends is selected
+                    // from its left edge to its right one, and the two rows the
+                    // gesture ended on keep the exact character it stopped at.
+                    if (!s_log_selection.empty())
+                    {
+                        int r0 = 0, r1 = 0;
+                        float x0 = 0.0f, x1 = 0.0f;
+                        s_log_selection.ordered(r0, x0, r1, x1);
+                        if (i >= r0 && i <= r1)
+                        {
+                            const ImVec2 text_w = row_font->CalcTextSizeA(
+                                row_size, FLT_MAX, 0.0f, shown.c_str());
+                            float sel_a = (i == r0) ? x0 : 0.0f;
+                            float sel_b = (i == r1) ? x1 : text_w.x;
+                            sel_a = ImClamp(sel_a, 0.0f, text_w.x);
+                            sel_b = ImClamp(sel_b, 0.0f, text_w.x);
+                            if (sel_b > sel_a)
+                                ImGui::GetWindowDrawList()->AddRectFilled(
+                                    ImVec2(row_min.x + sel_a, row_min.y),
+                                    ImVec2(row_min.x + sel_b, row_min.y + row_h),
+                                    IM_COL32(77, 156, 245, 110), 2.0f);
+                        }
+                    }
+
+                    // The message itself. Drawn rather than emitted as an item,
+                    // because the Selectable above owns the row's hit area and
+                    // two overlapping items would each eat half the drag.
+                    ImGui::GetWindowDrawList()->AddText(row_font, row_size, row_min,
+                                                       ImGui::GetColorU32(c), shown.c_str());
+
+                    // A press on a row is the start of a selection; while the
+                    // button is down, whichever row is under the pointer is its
+                    // moving end. `pressed` keeps the press from being restarted
+                    // by the next row in the same frame.
+                    if (row_hovered && ImGui::IsMouseClicked(0) && !s_log_selection.pressed) {
+                        s_log_selection.begin(i, caret_x);
+                        s_log_selection.pressed = true;
+                        s_log_selection.dragging = false;
+                    }
+                    if (s_log_selection.pressed && (row_hovered || row_active)) {
+                        s_log_selection.extend(i, caret_x);
+                        if (ImFabs(caret_x - s_log_selection.anchor_x) > 1.0f
+                            || i != s_log_selection.anchor_row)
+                            s_log_selection.dragging = true;
+                    }
+                    if (row_hovered && ImGui::IsMouseDoubleClicked(0)) {
+                        // A double click on a word takes the word, as in any
+                        // text control. The word is found from the caret.
+                        const size_t at = log_utf8_floor(shown, caret);
+                        size_t lo = at, hi = at;
+                        const auto word = [](char ch) {
+                            const unsigned char u = (unsigned char)ch;
+                            return !(u == ' ' || u == '\t' || u == ':' || u == ',' || u == '='
+                                     || u == '/' || u == '(' || u == ')' || u == '"'
+                                     || u == '\'' || u == '[' || u == ']');
+                        };
+                        while (lo > 0 && word(shown[lo - 1])) --lo;
+                        while (hi < shown.size() && word(shown[hi])) ++hi;
+                        if (hi > lo) {
+                            ImGui::SetClipboardText(shown.substr(lo, hi - lo).c_str());
+                            snprintf(g_app.copy_status, sizeof(g_app.copy_status), "Word copied");
+                        }
                     }
                     if (ImGui::BeginPopupContextItem("log_ctx")) {
                         if (ImGui::MenuItem("Copy line")) {
@@ -8512,14 +10001,90 @@ void render_ui() {
                         ImGui::SetScrollHereY(1.0f);
                 }
             }
+            // Ending the gesture, decided once for the panel rather than once
+            // per row: the button can come up anywhere, including outside the
+            // window, and the rows that are not on screen this frame still have
+            // to be part of what gets copied.
+            if (s_log_selection.pressed && !ImGui::IsMouseDown(0)) {
+                s_log_selection.pressed = false;
+                const ImGuiIO& pointer_io = ImGui::GetIO();
+                if (!s_log_selection.dragging && pointer_io.MouseDownDurationPrev[0] >= 0.55f &&
+                    pointer_io.MouseDragMaxDistanceSqr[0] < 64.0f && s_log_selection.anchor_row >= 0 &&
+                    s_log_selection.anchor_row < (int)logs_snapshot.size()) {
+                    s_log_selection.focus_row = s_log_selection.anchor_row;
+                    s_log_selection.anchor_x = 0.0f;
+                    s_log_selection.focus_x = FLT_MAX;
+                    s_log_selection.dragging = true;
+                }
+                if (s_log_selection.dragging) {
+                    const std::string picked = log_selection_text(
+                        s_log_selection, logs_snapshot, ImGui::GetFont(), ImGui::GetFontSize());
+                    int r0 = 0, r1 = 0;
+                    float x0 = 0.0f, x1 = 0.0f;
+                    s_log_selection.ordered(r0, x0, r1, x1);
+                    if (!picked.empty()) {
+                        ImGui::SetClipboardText(picked.c_str());
+                        snprintf(g_app.copy_status, sizeof(g_app.copy_status),
+                                 "%d line%s copied", r1 - r0 + 1, r1 == r0 ? "" : "s");
+                        ui_request_redraw();
+                    }
+                }
+                s_log_selection.dragging = false;
+            }
             ImGui::EndChild();
             // Fixed footer, below and outside the scrolled/clipped log rows.
+            // It used to hold one unlabelled button called "Latest", which said
+            // nothing about what the panel was showing and looked like a page
+            // tab that had lost its siblings. This is the RmlUi footer's
+            // arrangement: the count on the left, what the panel is following,
+            // and the jump back to the tail on the right -- a real action, so it
+            // is only a target when the view has actually been scrolled away.
             ImGui::BeginChild("##log_footer", ImVec2(0, log_footer_h), ImGuiChildFlags_None);
-            if (ImGui::Button("Latest##logs")) {
-                g_app.auto_scroll = true;
-                follow_tail = true;
-                manual_scroll_last_frame = false;
-                s_log_scroll_pending = true;
+            {
+                const bool at_tail = follow_tail && g_app.auto_scroll;
+                char summary[96];
+                snprintf(summary, sizeof(summary), "%d line%s",
+                         (int)log_total, log_total == 1 ? "" : "s");
+                // Compact captions and actions stay reachable on phones rather
+                // than silently disappearing when the footer is narrow.
+                const bool compact = ImGui::GetContentRegionAvail().x < 390.0f;
+                if (compact) ImGui::PushFont(nullptr, ImGui::GetFontSize() * 0.78f);
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextColored(ImVec4(0.58f, 0.66f, 0.79f, 1.0f), "%s", summary);
+                if (!compact) {
+                    ImGui::SameLine(0, 8);
+                    ImGui::TextColored(at_tail ? ImVec4(0.36f, 0.78f, 0.55f, 1.0f)
+                                               : ImVec4(0.94f, 0.64f, 0.29f, 1.0f),
+                                       at_tail ? "following" : "paused");
+                }
+                const float pad = ImGui::GetStyle().FramePadding.x;
+                const float gap = compact ? 4.0f : 8.0f;
+                const float tools_w = ImGui::CalcTextSize("Copy").x + ImGui::CalcTextSize("Clear").x +
+                    ImGui::CalcTextSize("Latest").x + pad * 6.0f + gap * 2.0f;
+                const float tools_x = ImGui::GetWindowContentRegionMax().x - tools_w;
+                ImGui::SameLine(std::max(ImGui::GetCursorPosX() + gap, tools_x));
+                if (fcae::Button("Clear##log_clearall")) {
+                    g_app.clear_logs(); follow_tail = true; s_log_scroll_pending = true;
+                }
+                ImGui::SameLine(0, gap);
+                if (fcae::Button("Copy##log_copyall")) {
+                    std::string all = g_app.logs_as_text();
+                    ImGui::SetClipboardText(all.c_str());
+                    snprintf(g_app.copy_status, sizeof(g_app.copy_status), "%s", "Copied!");
+                }
+                ImGui::SetItemTooltip("Copy all log lines");
+                ImGui::SameLine(0, gap);
+                if (fcae::Button("Latest##logs")) {
+                    g_app.auto_scroll = true; follow_tail = true;
+                    manual_scroll_last_frame = false; s_log_scroll_pending = true;
+                }
+#if defined(FCAE_UI_TESTING)
+                s_preview_latest_pos = ImGui::GetItemRectMin();
+                s_preview_latest_pos.x += ImGui::GetItemRectSize().x * 0.5f;
+                s_preview_latest_pos.y += ImGui::GetItemRectSize().y * 0.5f;
+#endif
+                ImGui::SetItemTooltip(at_tail ? "Already at the newest line" : "Jump to the newest line");
+                if (compact) ImGui::PopFont();
             }
             ImGui::EndChild();
         }
@@ -8530,50 +10095,75 @@ void render_ui() {
     // page gets the full remaining width and height without the nav covering it.
     ImGui::SetCursorPosY(nav_y);
     ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMin().x);
-    const ImVec2 nav_origin = ImGui::GetCursorScreenPos();
-    const float nav_width_all = ImGui::GetContentRegionAvail().x;
-    ImGui::GetWindowDrawList()->AddLine(
-        ImVec2(nav_origin.x, nav_origin.y - 6.0f),
-        ImVec2(nav_origin.x + nav_width_all, nav_origin.y - 6.0f),
-        IM_COL32(95, 112, 143, 185), 1.0f);
-    const float nav_gap = page_style.ItemSpacing.x;
-    const float nav_width = std::max(1.0f, (nav_width_all - nav_gap * 2.0f) / 3.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 10.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8.0f, 6.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+    const ImVec2 nav_left = ImGui::GetCursorScreenPos();
+    const float available_width = ImGui::GetContentRegionAvail().x;
+    const float nav_width_all = std::min(340.0f, available_width * 0.96f);
+    const ImVec2 nav_origin(nav_left.x + (available_width - nav_width_all) * 0.5f, nav_left.y);
+    ImDrawList* nav_draw = ImGui::GetWindowDrawList();
+    const float nav_gap = 4.0f;
+    const float nav_width = std::max(1.0f, (nav_width_all - nav_gap * 4.0f) / 3.0f);
+    nav_draw->AddRectFilled(nav_origin, ImVec2(nav_origin.x + nav_width_all, nav_origin.y + nav_height),
+                            IM_COL32(8, 15, 26, 245), nav_height * 0.5f);
+    ImGui::SetCursorScreenPos(ImVec2(nav_origin.x + nav_gap, nav_origin.y + nav_gap));
     auto nav_button = [&](const char* label, int page) {
         const bool selected = main_page == page;
-        const ImVec4 base = selected ? ImVec4(0.10f, 0.38f, 0.60f, 0.98f)
-                                     : ImVec4(0.10f, 0.13f, 0.20f, 0.92f);
-        ImGui::PushStyleColor(ImGuiCol_Button, base);
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
-            selected ? ImVec4(0.15f, 0.49f, 0.74f, 1.0f)
-                     : ImVec4(0.16f, 0.22f, 0.33f, 0.98f));
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.09f, 0.32f, 0.51f, 1.0f));
-        ImGui::PushStyleColor(ImGuiCol_Text,
-            selected ? ImVec4(1.0f, 1.0f, 1.0f, 1.0f)
-                     : ImVec4(0.78f, 0.82f, 0.90f, 1.0f));
+        const ImVec2 size(nav_width, std::max(1.0f, nav_height - nav_gap * 2.0f));
+        const bool pressed = ImGui::InvisibleButton(label, size, ImGuiButtonFlags_EnableNav);
+        const bool hovered = ImGui::IsItemHovered();
+        const bool held = ImGui::IsItemActive();
+        const bool focused = ImGui::IsItemFocused();
+        const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
+        const ImU32 fill = held ? IM_COL32(36, 75, 120, 255) :
+            selected ? (hovered ? IM_COL32(61, 120, 185, 255) : IM_COL32(49, 95, 154, 255)) :
+            hovered ? IM_COL32(36, 59, 88, 255) : IM_COL32(0, 0, 0, 0);
+        nav_draw->AddRectFilled(min, max, fill, (max.y-min.y)*0.5f);
+        if (selected || hovered || focused)
+            nav_draw->AddRect(min, max, focused ? IM_COL32(208, 235, 255, 255) :
+                              selected ? IM_COL32(118, 184, 250, 255) : IM_COL32(77, 130, 184, 255), (max.y-min.y)*0.5f);
+        ImGui::PushFont(nullptr, ImGui::GetFontSize() * 0.78f);
         const float text_width = ImGui::CalcTextSize(label).x;
-        const float inner_width = std::max(1.0f,
-            nav_width - ImGui::GetStyle().FramePadding.x * 2.0f);
+        const float inner_width = std::max(1.0f, nav_width - 12.0f);
         const bool shrink_text = text_width > inner_width && text_width > 0.0f;
-        if (shrink_text) {
-            const float scale = std::max(0.72f, inner_width / text_width);
-            ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * scale);
+        if (shrink_text)
+            ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * std::max(0.72f, inner_width / text_width));
+        const ImVec2 text_size = ImGui::CalcTextSize(label);
+        const float cx = (min.x + max.x) * 0.5f;
+        const float icon_y = min.y + 2.0f;
+        const ImU32 ink = selected || hovered || focused ? IM_COL32_WHITE : IM_COL32(174, 189, 209, 255);
+        const float sw = 1.8f;
+        if (page == 2) { // Logs: a document with three lines.
+            nav_draw->AddRect(ImVec2(cx-8, icon_y+1), ImVec2(cx+8, icon_y+20), ink, 2.0f, 0, sw);
+            for (int y : {6, 10, 14}) nav_draw->AddLine(ImVec2(cx-4, icon_y+y), ImVec2(cx+4, icon_y+y), ink, sw);
+        } else if (page == 1) { // Home: a roof and doorway.
+            nav_draw->AddLine(ImVec2(cx-10, icon_y+10), ImVec2(cx, icon_y+2), ink, sw);
+            nav_draw->AddLine(ImVec2(cx, icon_y+2), ImVec2(cx+10, icon_y+10), ink, sw);
+            nav_draw->AddLine(ImVec2(cx-8, icon_y+9), ImVec2(cx-8, icon_y+20), ink, sw);
+            nav_draw->AddLine(ImVec2(cx+8, icon_y+9), ImVec2(cx+8, icon_y+20), ink, sw);
+            nav_draw->AddLine(ImVec2(cx-8, icon_y+20), ImVec2(cx+8, icon_y+20), ink, sw);
+            nav_draw->AddRect(ImVec2(cx-3, icon_y+14), ImVec2(cx+3, icon_y+20), ink, 0, 0, sw);
+        } else { // Settings: a gear with an open centre.
+            const ImVec2 center(cx, icon_y+11);
+            nav_draw->AddCircle(center, 7.2f, ink, 24, sw);
+            nav_draw->AddCircle(center, 3.0f, ink, 16, sw);
+            for (int i = 0; i < 8; ++i) {
+                const float angle = 6.2831853f * i / 8.0f;
+                const float x = std::cos(angle), y = std::sin(angle);
+                nav_draw->AddLine(ImVec2(cx + x*7, icon_y+11 + y*7), ImVec2(cx+x*10, icon_y+11+y*10), ink, sw);
+            }
         }
-        if (ImGui::Button(label, ImVec2(nav_width, nav_height)) && main_page != page) {
-            main_page = page;
-            ui_request_redraw();
-        }
+        const ImVec2 text_pos(min.x + (size.x - text_size.x) * 0.5f, min.y + 26.0f);
+        const ImVec4 clip(min.x, min.y, max.x, max.y);
+        nav_draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(), text_pos,
+                          selected || hovered || focused ? IM_COL32_WHITE : IM_COL32(174, 189, 209, 255), label, nullptr, 0.0f, &clip);
         if (shrink_text) ImGui::PopFont();
-        ImGui::PopStyleColor(4);
+        ImGui::PopFont();
+        if (pressed && main_page != page) { main_page = page; ui_request_redraw(); }
     };
     nav_button("Settings", 0);
     ImGui::SameLine(0, nav_gap);
     nav_button("Home", 1);
     ImGui::SameLine(0, nav_gap);
     nav_button("Logs", 2);
-    ImGui::PopStyleVar(3);
 
 #if defined(ANDROID)
     android_ui_render_app_picker();
@@ -8619,7 +10209,7 @@ void ui_release_view() {
     s_core_editor_row = -1;
     s_core_name_buf[0] = s_core_status[0] = 0;
     std::vector<int>{}.swap(s_chain_draft);
-    s_chain_editor_popup_open = false;
+    s_protocol_editor_popup_open = false;
     s_firefox_settings_popup_open = s_firefox_settings_visible = false;
     s_firefox_add_popup_open = s_firefox_code_popup_open = false;
     s_firefox_add_should_close = s_firefox_code_should_close = false;

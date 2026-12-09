@@ -1,4 +1,5 @@
 #pragma once
+#include "fcae_ui/fcae_widgets_extra.h"
 #include "account_request_status.h"
 
 static bool s_ur_open = false, s_ur_visible = false, s_ur_add = false, s_ur_code_prompt = false;
@@ -200,7 +201,7 @@ static void render_urnetwork_settings() {
     }
     ImGui::SetNextWindowPos(viewport_center(), ImGuiCond_Always, ImVec2(.5f, .5f));
     ImGui::SetNextWindowSize(modal_size(640, 560), ImGuiCond_Always);
-    if (!ImGui::BeginPopupModal("URnetwork settings", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) {
+    if (!fcae_fullscreen_modal("URnetwork settings", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) {
         s_ur_visible = false;
         s_ur_code_visible = false;
         return;
@@ -231,33 +232,33 @@ static void render_urnetwork_settings() {
                 ? "Usage: Unavailable" : "Usage: Loading…");
         }
         ImGui::BeginDisabled(selected);
-        if (ImGui::SmallButton(selected ? "Selected" : "Use"))
+        if (fcae::SmallButton(selected ? "Selected" : "Use"))
             ur_submit("select", ",\"account_id\":\"" + firefox_json_escape(account.first.c_str()) + "\"");
         ImGui::EndDisabled();
         ImGui::SameLine();
-        if (ImGui::SmallButton("Remove"))
+        if (fcae::SmallButton("Remove"))
             ur_submit("remove", ",\"account_id\":\"" + firefox_json_escape(account.first.c_str()) + "\"");
         ImGui::Separator();
         ImGui::PopID();
     }
     ImGui::EndDisabled();
     ImGui::BeginDisabled(s_ur_job && s_ur_op != "usage" && s_ur_op != "regions" && s_ur_op != "load");
-    if (ImGui::Button("Add new account")) {
+    if (fcae::Button("Add new account")) {
         ur_clear_secrets(); s_ur_email[0] = 0;
         s_ur_verify = false; s_ur_add_close = s_ur_code_close = false; s_ur_add = true; s_ur_editing_account = true;
         s_ur_use_code = false;
         ur_set_status("");
     }
-    if (s_ur_verify) { ImGui::SameLine(); if (ImGui::Button("Continue verification")) s_ur_code_prompt = true; }
+    if (s_ur_verify) { ImGui::SameLine(); if (fcae::Button("Continue verification")) s_ur_code_prompt = true; }
     ImGui::EndDisabled();
     ImGui::SeparatorText("Local listeners");
     listener_row("URnetwork SOCKS5", &g_app.ur_socks_enabled, &g_app.ur_socks_port, 1, 65535);
     listener_row("URnetwork HTTP", &g_app.ur_http_enabled, &g_app.ur_http_port, 1, 65535);
     backend_log_combo("URnetwork log level", 6, g_app.urnetwork_log);
-    if (s_ur_save_failed && ImGui::Button("Retry saving settings")) s_ur_save_failed = false;
+    if (s_ur_save_failed && fcae::Button("Retry saving settings")) s_ur_save_failed = false;
     ImGui::EndChild();
     // Closing the dialog does not cancel requests or discard queued autosaves.
-    if (ImGui::Button("Close")) { s_ur_pending_signin = 0; s_ur_editing_account = false; ur_clear_secrets(); s_ur_visible = false; ImGui::CloseCurrentPopup(); }
+    if (fcae::Button("Close")) { s_ur_pending_signin = 0; s_ur_editing_account = false; ur_clear_secrets(); s_ur_visible = false; ImGui::CloseCurrentPopup(); }
     if (s_ur_add) { ImGui::OpenPopup("Add URnetwork account"); s_ur_add = false; }
     if (begin_account_dialog("Add URnetwork account", 520)) {
         if (s_ur_add_close) { s_ur_add_close = false; s_ur_editing_account = false; ImGui::CloseCurrentPopup(); }
@@ -274,7 +275,7 @@ static void render_urnetwork_settings() {
                 ImGui::PopTextWrapPos();
                 const bool ready = !busy && s_ur_email[0];
                 ImGui::BeginDisabled(!ready);
-                const bool pressed = ImGui::Button(s_ur_password[0] ? "Sign in###ur_submit" : "Email me a code###ur_submit");
+                const bool pressed = fcae::Button(s_ur_password[0] ? "Sign in###ur_submit" : "Email me a code###ur_submit");
                 ImGui::EndDisabled();
                 if ((pressed || enter) && ready) { s_ur_pending_signin = s_ur_password[0] ? 1 : 3; ui_request_redraw(); }
             } else {
@@ -283,7 +284,7 @@ static void render_urnetwork_settings() {
                     ImGuiInputTextFlags_Password | ImGuiInputTextFlags_EnterReturnsTrue);
                 const bool ready = !busy && !ur_auth_code(s_ur_code).empty();
                 ImGui::BeginDisabled(!ready);
-                const bool pressed = ImGui::Button("Sign in with code");
+                const bool pressed = fcae::Button("Sign in with code");
                 ImGui::EndDisabled();
                 if ((pressed || enter) && ready) { s_ur_pending_signin = 2; ui_request_redraw(); }
             }
@@ -311,7 +312,7 @@ static void render_urnetwork_settings() {
                 ImGuiInputTextFlags_EnterReturnsTrue);
             const bool ready = s_ur_job == 0 && !ur_trimmed(s_ur_code).empty();
             ImGui::BeginDisabled(!ready);
-            const bool pressed = ImGui::Button("Verify");
+            const bool pressed = fcae::Button("Verify");
             ImGui::EndDisabled();
             if ((pressed || enter) && ready) {
                 ur_submit("verify", ",\"email\":\"" + firefox_json_escape(s_ur_email) + "\",\"code\":\"" + firefox_json_escape(ur_trimmed(s_ur_code).c_str()) + "\"");

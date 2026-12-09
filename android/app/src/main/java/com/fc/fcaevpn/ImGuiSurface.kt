@@ -3,6 +3,8 @@ package com.fc.fcaevpn
 import android.content.ClipboardManager
 import android.content.Context
 import android.opengl.GLSurfaceView
+import android.util.Log
+import java.io.File
 import android.os.Handler
 import android.os.Looper
 import android.text.Editable
@@ -122,6 +124,24 @@ class ImGuiSurface(context: Context) : GLSurfaceView(context), GLSurfaceView.Ren
             // Do this on the new GL thread, before creating the new UI context.
             ImGuiBridge.nativeRelease()
             freshUiSession = false
+        }
+        // RmlUi uses a file interface for its stylesheets and fonts. Copy the
+        // packaged files on the GL thread before native initialisation; replace
+        // via a temporary file so an interrupted update never leaves half a font.
+        try {
+            val directory = File(context.filesDir, "fcae_ui")
+            check(directory.isDirectory || directory.mkdirs())
+            for (name in listOf("home.rml", "settings.rml", "logs.rml", "fcae_theme.rcss",
+                    "Symbols.ttf")) {
+                val temporary = File(directory, "$name.tmp")
+                context.assets.open("fcae_ui/$name").use { source ->
+                    temporary.outputStream().use { destination -> source.copyTo(destination) }
+                }
+                check(temporary.renameTo(File(directory, name)))
+            }
+        } catch (error: Exception) {
+            // The native layer will report a failed switch and fall back to ImGui.
+            Log.e("FCAE", "Could not stage RmlUi assets", error)
         }
         ImGuiBridge.nativeSurface(context.filesDir.absolutePath, resources.displayMetrics.density,
             ViewConfiguration.get(context).scaledTouchSlop.toFloat())

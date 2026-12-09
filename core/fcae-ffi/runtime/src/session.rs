@@ -263,6 +263,20 @@ impl Supervisor {
         &self.telemetry
     }
 
+    /// Return the final SOCKS endpoint for this session, if it has been
+    /// published. This is a snapshot; the owner must keep the session alive
+    /// while using it. Unspecified bind addresses mean the local listener.
+    pub fn final_socks_endpoint(&self) -> Option<std::net::SocketAddr> {
+        let live = self.live_tun.lock();
+        let mut addr = live.as_ref()?.endpoints.socks?;
+        if addr.ip().is_unspecified() {
+            addr.set_ip(if addr.is_ipv4() { std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST) }
+                        else { std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST) });
+        }
+        if !addr.ip().is_loopback() || addr.port() == 0 { return None; }
+        Some(addr)
+    }
+
     /// True only while the session thread is actually alive.
     ///
     /// A finished-but-unreaped session must not report as running, or the UI
@@ -273,6 +287,34 @@ impl Supervisor {
             .lock()
             .as_ref()
             .is_some_and(|r| !r.thread.is_finished())
+    }
+
+    /// Reserve the same engine barrier used by stop/reclaim while an isolated
+    /// operation owns a core. The running-slot lock makes the reservation
+    /// atomic with a concurrent start or stop. Drop clears it even on panic.
+    pub fn with_idle_engines<T>(&self, operation: impl FnOnce() -> Result<T>) -> Result<T> {
+        let mut slot = self.running.lock();
+        // A session that exited on its own has completed its worker cleanup,
+        // but stays in the slot until reaped. Treating that stale slot as a
+        // live session made all later config tests fail until the next start.
+        // Reap under the same lock as start/stop; never touch a live worker.
+        if slot.as_ref().is_some_and(|running| running.thread.is_finished()) {
+            if let Some(finished) = slot.take() {
+                if finished.thread.join().is_err() {
+                    log::warn!("[session] ended session worker panicked before a config test");
+                }
+            }
+        }
+        if slot.is_some() || self.stopping.swap(true, Ordering::SeqCst) {
+            return Err(CoreError::Internal("Disconnect and wait for cleanup before testing configs".into()));
+        }
+        struct Release<'a>(&'a AtomicBool);
+        impl Drop for Release<'_> {
+            fn drop(&mut self) { self.0.store(false, Ordering::SeqCst); }
+        }
+        let _release = Release(&self.stopping);
+        drop(slot);
+        operation()
     }
 
     /// Start a session. Returns as soon as the worker thread is spawned; the
@@ -1635,6 +1677,43 @@ mod tests {
     use async_trait::async_trait;
     use fcae_abi::FcaeBackend;
 
+    #[test]
+    fn test_probe_reads_only_the_final_local_socks_endpoint() {
+        let supervisor = Supervisor::new(Arc::new(TelemetryCell::new()), SupervisorConfig::default());
+        assert!(supervisor.final_socks_endpoint().is_none());
+        let endpoints = Endpoints {
+            socks: Some("0.0.0.0:12345".parse().unwrap()), http: None,
+            peer_ip: None, udp: false, psiphon_dns: false,
+        };
+        *supervisor.live_tun.lock() = Some(LiveTun { config: SessionConfig::default(), endpoints });
+        assert_eq!(supervisor.final_socks_endpoint().unwrap(), "127.0.0.1:12345".parse().unwrap());
+        supervisor.live_tun.lock().as_mut().unwrap().endpoints.socks = Some("192.0.2.1:1080".parse().unwrap());
+        assert!(supervisor.final_socks_endpoint().is_none());
+    }
+
+    #[test]
+    fn idle_test_reaps_an_already_finished_session() {
+        let supervisor = Supervisor::new(Arc::new(TelemetryCell::new()), SupervisorConfig::default());
+        let worker = std::thread::spawn(|| {});
+        while !worker.is_finished() { std::thread::yield_now(); }
+        *supervisor.running.lock() = Some(Running { cancel: CancelToken::new(), thread: worker });
+        assert!(!supervisor.is_running());
+        assert_eq!(supervisor.with_idle_engines(|| Ok(17)).unwrap(), 17);
+        assert!(supervisor.running.lock().is_none());
+    }
+
+    #[test]
+    fn idle_test_does_not_reap_a_live_session() {
+        let supervisor = Supervisor::new(Arc::new(TelemetryCell::new()), SupervisorConfig::default());
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let worker = std::thread::spawn(move || { let _ = wait.recv(); });
+        *supervisor.running.lock() = Some(Running { cancel: CancelToken::new(), thread: worker });
+        assert!(supervisor.with_idle_engines(|| Ok(())).is_err());
+        release.send(()).unwrap();
+        let finished = supervisor.running.lock().take().unwrap();
+        finished.thread.join().unwrap();
+    }
+
     /// A bridge that reports a platform-supplied fd, like Android's.
     struct PreauthorisedBridge;
 
@@ -2446,6 +2525,9 @@ mod tests {
         let sup = Supervisor::new(Arc::new(TelemetryCell::new()), SupervisorConfig::default());
         sup.begin_stop();
         sup.stop().unwrap();
+        // Idle reclamation is asynchronous and keeps the start barrier until
+        // process-global engines have been checked and cleaned up.
+        assert!(sup.wait_stopped(Duration::from_secs(5)));
         assert!(!sup.stopping.load(Ordering::SeqCst));
     }
 

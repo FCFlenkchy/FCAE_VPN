@@ -23,8 +23,14 @@
 #include "imgui_impl_win32.h"
 #include "imgui_impl_dx11.h"
 
+#include "fcae_logo.h"
 #include "ui_render.h"
 #include "ui_font.h"
+#include "fcae_ui_layer.h"
+#if FCAE_RMLUI_COMPILED
+#include <RmlUi/Core.h>
+#include "RmlUi_Platform_Win32.h"
+#endif
 
 extern "C" void fcae_ui_diagnostic(uint32_t event, uint32_t value);
 
@@ -37,11 +43,42 @@ static UINT g_resize_width = 0;
 static UINT g_resize_height = 0;
 static bool g_device_lost = false;
 static bool g_swapchain_occluded = false;
-static ID3D11Texture2D*        g_sponsor_textures[4] = {};
-static ID3D11ShaderResourceView* g_sponsor_views[4] = {};
-static uint64_t g_sponsor_loaded[4] = {};
-static int g_sponsor_texture_width[4] = {};
-static int g_sponsor_texture_height[4] = {};
+static ID3D11Texture2D*        g_sponsor_textures[kUiTextureSlotCount] = {};
+static ID3D11ShaderResourceView* g_sponsor_views[kUiTextureSlotCount] = {};
+static uint64_t g_sponsor_loaded[kUiTextureSlotCount] = {};
+static int g_sponsor_texture_width[kUiTextureSlotCount] = {};
+static int g_sponsor_texture_height[kUiTextureSlotCount] = {};
+#if FCAE_RMLUI_COMPILED
+static TextInputMethodEditor_Win32 g_rml_ime;
+static std::string g_rml_clipboard;
+static void rml_write_clipboard(const char* value) {
+    const std::wstring text=RmlWin32::ConvertToUTF16(value ? value : "");
+    if (!OpenClipboard(nullptr)) return;
+    if (EmptyClipboard()) {
+        const SIZE_T bytes=(text.size()+1)*sizeof(wchar_t);
+        HGLOBAL mem=GlobalAlloc(GMEM_MOVEABLE,bytes);
+        if (mem) { void* ptr=GlobalLock(mem); if(ptr) { memcpy(ptr,text.c_str(),bytes); GlobalUnlock(mem); if(!SetClipboardData(CF_UNICODETEXT,mem)) GlobalFree(mem); } else GlobalFree(mem); }
+    }
+    CloseClipboard();
+}
+static const char* rml_read_clipboard() {
+    g_rml_clipboard.clear();
+    if (!OpenClipboard(nullptr)) return g_rml_clipboard.c_str();
+    if (HANDLE handle=GetClipboardData(CF_UNICODETEXT)) {
+        if (const wchar_t* value=static_cast<const wchar_t*>(GlobalLock(handle))) {
+            g_rml_clipboard=RmlWin32::ConvertToUTF8(std::wstring(value)); GlobalUnlock(handle);
+        }
+    }
+    CloseClipboard(); return g_rml_clipboard.c_str();
+}
+static std::string rml_document_directory() {
+    std::wstring path(32768,L'\0'); const DWORD n=GetModuleFileNameW(nullptr,path.data(),DWORD(path.size()));
+    if (!n || n>=path.size()) return "fcae_ui";
+    path.resize(n); const auto slash=path.find_last_of(L"\\/");
+    if(slash==std::wstring::npos) return "fcae_ui";
+    return RmlWin32::ConvertToUTF8(path.substr(0,slash)+L"\\fcae_ui");
+}
+#endif
 static bool g_imgui_win32_ready = false;
 static bool g_imgui_dx11_ready = false;
 static bool g_live_resize = false;
@@ -87,8 +124,35 @@ ImTextureID app_routing_icon(const std::string& executable) {
     app_icon_views.emplace(executable,view);return (ImTextureID)(intptr_t)view;
 }
 
+// The mark, as a DX11 texture. Same bytes, same pixels as the OpenGL one.
+ImTextureID ui_logo_texture() {
+    static ID3D11ShaderResourceView* view = nullptr;
+    if (!view && g_pd3dDevice) {
+        D3D11_TEXTURE2D_DESC desc = {};
+        desc.Width = (UINT)fcae_logo::kSize;
+        desc.Height = (UINT)fcae_logo::kSize;
+        desc.MipLevels = 1;
+        desc.ArraySize = 1;
+        desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        D3D11_SUBRESOURCE_DATA data = {};
+        data.pSysMem = fcae_logo::kRgba;
+        data.SysMemPitch = (UINT)(fcae_logo::kSize * 4);
+        ID3D11Texture2D* texture = nullptr;
+        if (SUCCEEDED(g_pd3dDevice->CreateTexture2D(&desc, &data, &texture)) && texture) {
+            if (FAILED(g_pd3dDevice->CreateShaderResourceView(texture, nullptr, &view))) {
+                view = nullptr;
+            }
+            texture->Release();
+        }
+    }
+    return (ImTextureID)(intptr_t)view;
+}
+
 ImTextureID sponsor_texture_update(const uint8_t* rgba, int width, int height, uint64_t generation, int slot) {
-    const int index = slot >= 0 && slot < 4 ? slot : 0;
+    const int index = slot >= 0 && slot < kUiTextureSlotCount ? slot : 0;
     ID3D11Texture2D*& texture = g_sponsor_textures[index];
     ID3D11ShaderResourceView*& view = g_sponsor_views[index];
     if (!rgba || width <= 0 || height <= 0 || !g_pd3dDevice || !g_pd3dDeviceContext)
@@ -126,7 +190,7 @@ ImTextureID sponsor_texture_update(const uint8_t* rgba, int width, int height, u
 
 static void release_sponsor_textures() {
     release_app_icons();
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < kUiTextureSlotCount; ++i) {
         if (g_sponsor_views[i]) { g_sponsor_views[i]->Release(); g_sponsor_views[i] = nullptr; }
         if (g_sponsor_textures[i]) { g_sponsor_textures[i]->Release(); g_sponsor_textures[i] = nullptr; }
         g_sponsor_loaded[i] = 0;
@@ -389,6 +453,13 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
         else if (lParam == WM_RBUTTONUP || lParam == WM_CONTEXTMENU) show_tray_menu(hWnd);
         return 0;
     }
+#if FCAE_RMLUI_COMPILED
+    if (fcae_ui_layer::UsingRmlUi() && fcae_rmlui::Context()) {
+        const bool propagate=RmlWin32::WindowProcedure(fcae_rmlui::Context(),g_rml_ime,hWnd,msg,wParam,lParam);
+        if ((msg>=WM_MOUSEFIRST && msg<=WM_MOUSELAST) || (msg>=WM_KEYFIRST && msg<=WM_KEYLAST) || (msg>=WM_IME_STARTCOMPOSITION && msg<=WM_IME_KEYLAST)) ui_request_redraw();
+        if (!propagate) return 0;
+    } else
+#endif
     if (g_imgui_win32_ready && ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam))
         return 1;
 
@@ -869,6 +940,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
         if (g_device_lost) {
             if (frame_now < next_device_retry) return;
             next_device_retry = frame_now + std::chrono::seconds(1);
+#if FCAE_RMLUI_COMPILED
+            fcae_ui_layer::ShutdownRmlUi();
+#endif
             if (g_imgui_dx11_ready) {
                 ImGui_ImplDX11_Shutdown();
                 g_imgui_dx11_ready = false;
@@ -894,6 +968,35 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
         const bool active = g_live_resize || (frame_now - last_input_time) < interaction_tail;
         if (!ui_should_render(active)) return;
 
+#if FCAE_RMLUI_COMPILED
+        if (ui_runtime_ready()) {
+            const bool want=fcae_ui_layer::FromSettings()==fcae_ui_layer::kRmlUi;
+            if (want != fcae_ui_layer::UsingRmlUi()) {
+                if (want) {
+                    RECT client{}; GetClientRect(hWnd,&client);
+                    fcae_rmlui::RendererSetD3DDevice(g_pd3dDevice);
+                    fcae_rmlui::SetPlatformTextInputHandler(&g_rml_ime);
+                    fcae_rmlui::SetClipboardWriter(rml_write_clipboard);
+                    fcae_rmlui::SetClipboardReader(rml_read_clipboard);
+                    const auto directory=rml_document_directory();
+                    if (!fcae_ui_layer::InitialiseRmlUi(directory.c_str(),std::max(1L,client.right),std::max(1L,client.bottom))) {
+                        g_app.add_log(FCAE_LOG_ERROR,fcae_ui_layer::LastError()); g_app.ui_layer=0; ui_save_config();
+                    }
+                } else fcae_ui_layer::ShutdownRmlUi();
+            }
+        }
+        if (fcae_ui_layer::UsingRmlUi()) {
+            RECT client{}; GetClientRect(hWnd,&client);
+            const int width=std::max(1L,client.right), height=std::max(1L,client.bottom);
+            fcae_rmlui::Context()->SetDimensions({width,height});
+            if (!g_mainRenderTargetView) return;
+            const float clear[4]={0.05f,0.05f,0.08f,1.0f};
+            g_pd3dDeviceContext->ClearRenderTargetView(g_mainRenderTargetView,clear);
+            fcae_rmlui::RendererSetD3DTarget(g_mainRenderTargetView);
+            fcae_ui_layer::RenderRmlUiFrame(1.0/60.0,width,height);
+        } else
+#endif
+        {
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();
         ImGui::NewFrame();
@@ -913,6 +1016,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
         g_pd3dDeviceContext->OMSetRenderTargets(1, &g_mainRenderTargetView, nullptr);
         g_pd3dDeviceContext->ClearRenderTargetView(g_mainRenderTargetView, clear_color);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+        }
 
         const HRESULT presented = g_pSwapChain->Present(1, 0);
         if (presented == S_OK) {
@@ -1032,6 +1136,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
     g_live_resize = false;
     g_draw_frame = {};
     ui_set_window_handle(nullptr);
+#if FCAE_RMLUI_COMPILED
+    fcae_ui_layer::ShutdownRmlUi();
+    fcae_rmlui::SetPlatformTextInputHandler(nullptr);
+#endif
     ui_shutdown();
 
     g_imgui_win32_ready = false;

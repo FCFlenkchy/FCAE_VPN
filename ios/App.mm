@@ -4,19 +4,41 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import "Platform.h"
 #include "ui_render.h"
+#include "fcae_logo.h"
 #include "ui_style.h"
 #include "ui_font.h"
 #include "ui_text_input.h"
 #include "android_imgui_input.h"
 #include "imgui_impl_metal.h"
+#include "fcae_ui_layer.h"
+#if FCAE_RMLUI_COMPILED
+#include <RmlUi/Core.h>
+#endif
 
 void ios_vpn_poll();
 static id<MTLDevice> metal;
 static AndroidImGuiInput* text_input = nullptr;
 struct Texture { id<MTLTexture> image; uint64_t generation=0; int width=0,height=0; };
-static Texture textures[4];
+static Texture textures[kUiTextureSlotCount];
+ImTextureID ui_logo_texture() {
+    // This frontend is Metal, not OpenGL. Upload the shared mark through the
+    // same device as the other UI textures.
+    static id<MTLTexture> texture = nil;
+    if (!texture && metal) {
+        MTLTextureDescriptor* descriptor = [MTLTextureDescriptor
+            texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+            width:fcae_logo::kSize height:fcae_logo::kSize mipmapped:NO];
+        descriptor.storageMode = MTLStorageModeShared;
+        descriptor.usage = MTLTextureUsageShaderRead;
+        texture = [metal newTextureWithDescriptor:descriptor];
+        [texture replaceRegion:MTLRegionMake2D(0, 0, fcae_logo::kSize, fcae_logo::kSize)
+                   mipmapLevel:0 withBytes:fcae_logo::kRgba bytesPerRow:fcae_logo::kSize * 4];
+    }
+    return (ImTextureID)(intptr_t)(__bridge void*)texture;
+}
+
 ImTextureID sponsor_texture_update(const uint8_t* rgba,int width,int height,uint64_t generation,int slot) {
-    if (!rgba || width<=0 || height<=0 || slot<0 || slot>=4) return 0;
+    if (!rgba || width<=0 || height<=0 || slot<0 || slot>=kUiTextureSlotCount) return 0;
     auto& texture=textures[slot];
     if (!texture.image || width!=texture.width || height!=texture.height) {
         auto* descriptor=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:width height:height mipmapped:NO];
@@ -39,6 +61,10 @@ ImTextureID sponsor_texture_update(const uint8_t* rgba,int width,int height,uint
     CFTimeInterval _lastFrame;
     CFTimeInterval _lastTick;
     int _settleFrames;
+#if FCAE_RMLUI_COMPILED
+    bool _rmlTouch;
+    Rml::Vector2f _rmlPosition;
+#endif
 }
 - (instancetype)initWithFrame:(CGRect)frame device:(id<MTLDevice>)device {
     if ((self=[super initWithFrame:frame device:device])) {
@@ -46,6 +72,7 @@ ImTextureID sponsor_texture_update(const uint8_t* rgba,int width,int height,uint
         self.preferredFramesPerSecond=60;self.multipleTouchEnabled=YES;
         IMGUI_CHECKVERSION();ImGui::CreateContext();
         auto& io=ImGui::GetIO();io.IniFilename=nullptr;io.BackendPlatformName="fcae_uikit";
+        io.Fonts->SetFontLoader(ImGuiFreeType::GetFontLoader());
         ImFontConfig font;font.SizePixels=16;font.RasterizerDensity=UIScreen.mainScreen.scale;
         ui_add_fonts(font);ui_apply_style(16);
         ImGui::GetStyle().TouchExtraPadding={3,3};
@@ -68,6 +95,9 @@ ImTextureID sponsor_texture_update(const uint8_t* rgba,int width,int height,uint
     return self;
 }
 - (void)dealloc {
+#if FCAE_RMLUI_COMPILED
+    fcae_ui_layer::ShutdownRmlUi();
+#endif
     if (text_input == &_input) {
         text_input = nullptr;
         UiText::reset();
@@ -84,28 +114,55 @@ ImTextureID sponsor_texture_update(const uint8_t* rgba,int width,int height,uint
     ui_request_redraw();
 }
 - (void)insertText:(NSString*)text {
+#if FCAE_RMLUI_COMPILED
+    if (fcae_ui_layer::UsingRmlUi()) {
+        if ([text isEqualToString:@"\n"]) {fcae_rmlui::Context()->ProcessKeyDown(Rml::Input::KI_RETURN,0);fcae_rmlui::Context()->ProcessKeyUp(Rml::Input::KI_RETURN,0);}
+        else fcae_rmlui::Context()->ProcessTextInput(text.UTF8String ?: "");
+        [self inputChanged];return;
+    }
+#endif
     auto& io=ImGui::GetIO();
     if ([text isEqualToString:@"\n"]) {io.AddKeyEvent(ImGuiKey_Enter,true);io.AddKeyEvent(ImGuiKey_Enter,false);}
     else io.AddInputCharactersUTF8(text.UTF8String);
     [self inputChanged];
 }
 - (void)deleteBackward {
+#if FCAE_RMLUI_COMPILED
+    if (fcae_ui_layer::UsingRmlUi()) {fcae_rmlui::Context()->ProcessKeyDown(Rml::Input::KI_BACK,0);fcae_rmlui::Context()->ProcessKeyUp(Rml::Input::KI_BACK,0);[self inputChanged];return;}
+#endif
     auto& io=ImGui::GetIO();io.AddKeyEvent(ImGuiKey_Backspace,true);io.AddKeyEvent(ImGuiKey_Backspace,false);[self inputChanged];
 }
 - (void)touchesBegan:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+#if FCAE_RMLUI_COMPILED
+    if(fcae_ui_layer::UsingRmlUi()) {
+        if(_rmlTouch || event.allTouches.count!=1) {if(_rmlTouch)fcae_rmlui::Context()->ProcessTouchCancel(Rml::TouchList{{0,_rmlPosition}});_rmlTouch=false;_pointer=nil;return;}
+        _pointer=touches.anyObject;CGPoint p=[_pointer locationInView:self];_rmlPosition={float(p.x),float(p.y)};_rmlTouch=true;
+        fcae_rmlui::Context()->ProcessTouchStart(Rml::TouchList{{0,_rmlPosition}},0);[self inputChanged];return;
+    }
+#endif
     if (_pointer || event.allTouches.count!=1) {_input.reset();_pointer=nil;return;}
     _pointer=touches.anyObject;CGPoint p=[_pointer locationInView:self];
     _input.pointer(p.x,p.y,AndroidImGuiInput::Down,_pointer.timestamp,true);[self inputChanged];
 }
 - (void)touchesMoved:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+#if FCAE_RMLUI_COMPILED
+    if(fcae_ui_layer::UsingRmlUi()) {if(_rmlTouch && _pointer && [touches containsObject:_pointer]) {CGPoint p=[_pointer locationInView:self];_rmlPosition={float(p.x),float(p.y)};fcae_rmlui::Context()->ProcessTouchMove(Rml::TouchList{{0,_rmlPosition}},0);[self inputChanged];}return;}
+#endif
     if (!_pointer || ![touches containsObject:_pointer]) return;
     CGPoint p=[_pointer locationInView:self];_input.pointer(p.x,p.y,AndroidImGuiInput::Move,_pointer.timestamp,true);[self inputChanged];
 }
 - (void)touchesEnded:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+#if FCAE_RMLUI_COMPILED
+    if(fcae_ui_layer::UsingRmlUi()) {if(_rmlTouch && _pointer && [touches containsObject:_pointer]) {CGPoint p=[_pointer locationInView:self];_rmlPosition={float(p.x),float(p.y)};fcae_rmlui::Context()->ProcessTouchEnd(Rml::TouchList{{0,_rmlPosition}},0);_rmlTouch=false;_pointer=nil;[self inputChanged];}return;}
+#endif
     if (!_pointer || ![touches containsObject:_pointer]) return;
     CGPoint p=[_pointer locationInView:self];_input.pointer(p.x,p.y,AndroidImGuiInput::Up,_pointer.timestamp,true);_pointer=nil;[self inputChanged];
 }
-- (void)touchesCancelled:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {_input.reset();_pointer=nil;[self inputChanged];}
+- (void)touchesCancelled:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+#if FCAE_RMLUI_COMPILED
+    if(fcae_ui_layer::UsingRmlUi() && _rmlTouch) {fcae_rmlui::Context()->ProcessTouchCancel(Rml::TouchList{{0,_rmlPosition}});_rmlTouch=false;}
+#endif
+    _input.reset();_pointer=nil;[self inputChanged];}
 - (void)mtkView:(MTKView*)view drawableSizeWillChange:(CGSize)size {[self inputChanged];}
 - (void)drawInMTKView:(MTKView*)view {
     auto& io=ImGui::GetIO();
@@ -119,19 +176,48 @@ ImTextureID sponsor_texture_update(const uint8_t* rgba,int width,int height,uint
     io.DisplayFramebufferScale={(float)(view.drawableSize.width/std::max(1.f,io.DisplaySize.x)),(float)(view.drawableSize.height/std::max(1.f,io.DisplaySize.y))};
     _input.new_frame(tick);
     const bool interacting=_input.active() || io.MouseDown[0] || GImGui->InputEventsQueue.Size;
-    const bool keyboard=io.WantTextInput || UiText::wants_keyboard();
+    const bool keyboard=
+#if FCAE_RMLUI_COMPILED
+        fcae_ui_layer::UsingRmlUi() ? fcae_rmlui::WantsTextInput() :
+#endif
+        (io.WantTextInput || UiText::wants_keyboard());
     const bool redraw=ui_should_render(interacting || keyboard);
     if (!redraw && _settleFrames==0) return;
     MTLRenderPassDescriptor* pass=view.currentRenderPassDescriptor;
     id<CAMetalDrawable> drawable=view.currentDrawable;if (!pass || !drawable) return;
     _lastFrame=now;
     if (redraw) _settleFrames=2; else --_settleFrames;
-    ImGui_ImplMetal_NewFrame(pass);ImGui::NewFrame();ui_frame();ImGui::Render();
+#if FCAE_RMLUI_COMPILED
+    if(ui_runtime_ready()) {
+        const bool want=fcae_ui_layer::FromSettings()==fcae_ui_layer::kRmlUi;
+        if(want!=fcae_ui_layer::UsingRmlUi()) {
+            if(want) {
+                _input.reset();io.ClearEventsQueue();fcae_rmlui::RendererSetMetalDevice((__bridge void*)metal);
+                fcae_rmlui::SetClipboardWriter([](const char* text){UIPasteboard.generalPasteboard.string=[NSString stringWithUTF8String:text?text:""];});
+                fcae_rmlui::SetClipboardReader([]()->const char* {static std::string value;value=UIPasteboard.generalPasteboard.string.UTF8String ?: "";return value.c_str();});
+                NSString* folder=[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"fcae_ui"];
+                if(!fcae_ui_layer::InitialiseRmlUi(folder.UTF8String,(int)io.DisplaySize.x,(int)io.DisplaySize.y)) {g_app.add_log(FCAE_LOG_ERROR,fcae_ui_layer::LastError());g_app.ui_layer=0;ui_save_config();}
+            } else {if(_rmlTouch)fcae_rmlui::Context()->ProcessTouchCancel(Rml::TouchList{{0,_rmlPosition}});_rmlTouch=false;_pointer=nil;fcae_ui_layer::ShutdownRmlUi();}
+        }
+    }
+#endif
     id<MTLCommandBuffer> command=[_commands commandBuffer];
     id<MTLRenderCommandEncoder> encoder=[command renderCommandEncoderWithDescriptor:pass];
-    ImGui_ImplMetal_RenderDrawData(ImGui::GetDrawData(),command,encoder);
+#if FCAE_RMLUI_COMPILED
+    if(fcae_ui_layer::UsingRmlUi()) {
+        io.ClearEventsQueue();const int w=std::max(1,(int)io.DisplaySize.x),h=std::max(1,(int)io.DisplaySize.y);
+        fcae_rmlui::Context()->SetDimensions({w,h});fcae_rmlui::RendererSetPixelScale(io.DisplayFramebufferScale.x);
+        fcae_rmlui::RendererSetMetalEncoder((__bridge void*)encoder,(int)view.drawableSize.width,(int)view.drawableSize.height);
+        fcae_ui_layer::RenderRmlUiFrame(io.DeltaTime,w,h);
+    } else
+#endif
+    { ImGui_ImplMetal_NewFrame(pass);ImGui::NewFrame();ui_frame();ImGui::Render();ImGui_ImplMetal_RenderDrawData(ImGui::GetDrawData(),command,encoder); }
     [encoder endEncoding];[command presentDrawable:drawable];[command commit];
-    const bool keepKeyboard = io.WantTextInput || UiText::wants_keyboard() || _input.keep_keyboard_open();
+    const bool keepKeyboard =
+#if FCAE_RMLUI_COMPILED
+        fcae_ui_layer::UsingRmlUi() ? fcae_rmlui::WantsTextInput() :
+#endif
+        (io.WantTextInput || UiText::wants_keyboard() || _input.keep_keyboard_open());
     if (keepKeyboard && !self.isFirstResponder) [self becomeFirstResponder];
     if (!keepKeyboard && self.isFirstResponder) [self resignFirstResponder];
 }
@@ -139,6 +225,10 @@ ImTextureID sponsor_texture_update(const uint8_t* rgba,int width,int height,uint
     [super setPaused:paused];
     if (!ImGui::GetCurrentContext()) return;
     ui_set_window_visible(!paused);ui_set_window_focused(!paused);ImGui::GetIO().AddFocusEvent(!paused);
+#if FCAE_RMLUI_COMPILED
+    if (_rmlTouch && fcae_ui_layer::UsingRmlUi()) fcae_rmlui::Context()->ProcessTouchCancel(Rml::TouchList{{0,_rmlPosition}});
+    _rmlTouch=false;
+#endif
     _input.reset();_pointer=nil;_lastFrame=_lastTick=0;_settleFrames=paused?0:2;
     if (paused) {UiText::reset();ios_flush_settings();for (auto& texture:textures)texture={};[self resignFirstResponder];}
 }

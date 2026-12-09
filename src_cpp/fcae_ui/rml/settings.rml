@@ -1,0 +1,257 @@
+<rml>
+<head>
+	<link type="text/css" href="fcae_theme.rcss"/>
+</head>
+<body>
+<div id="art"></div>
+<div id="scrim"></div>
+
+<div id="main">
+
+	<!-- header: mark, name, version, release state -->
+	<div id="title-bar">
+		<div id="brand">
+			<div id="brand-mark"></div>
+			<span id="app-name">FCAE VPN</span>
+			<span id="app-version">1.6.0 · release</span>
+		</div>
+		<div class="spacer"></div>
+		<div class="pill update-pill idle" id="update-pill" title="Check for updates" tab-index="auto">
+			<span class="dot"></span>
+			<span class="label" id="update-label">CHECK</span>
+		</div>
+		<div class="icon-button icon-help" title="About FCAE VPN"></div>
+	</div>
+
+	<div id="settings-navigation"><div class="card tight"><div class="row"><select aria-label="Settings category" id="settings-category" class="text-field wide"><option value="0">App Settings</option><option value="1">TUN</option><option value="2">Aether</option><option value="3">Psiphon</option><option value="4">Cores</option></select></div></div><div id="aether-navigation"><div class="card tight"><div class="row"><select aria-label="Aether section" id="aether-section" class="text-field wide"><option value="0">Aether</option><option value="1">Routes</option><option value="2">Tor</option><option value="3">Zero Trust</option><option value="4">Obfuscation</option><option value="5">Scanner</option></select></div></div></div></div>
+	<div id="settings">
+		<div class="panel" id="panel-all"><div class="column first"><div id="settings-0" class="setting-group"><div class="card tight">
+<span class="section-title">Appearance</span>
+				<!-- The background picker. It was a combo box with "Mountain" in
+				     it and nothing behind it -- the Dear ImGui page has had a real
+				     picker (built-in / none / your own pictures) since Round A, and
+				     this page claimed to have one. The rows below are built by
+				     UpdateBackgroundPicker() from the same list the other layer
+				     draws, so there is one answer to "which picture is showing". -->
+				<div class="row background-row"><span class="label">Background</span>
+					<select id="background-preset" class="text-field wide" aria-label="Background"><option value="p0">Mountain</option><option value="p1">None</option></select>
+				</div>
+				<div id="background-images" class="background-images"></div>
+				<div class="row background-row">
+					<span class="label subtle" id="background-note"></span>
+					<div id="background-add" class="button-ghost small"><span>Add image...</span></div>
+				</div>
+				<div class="row"><span class="label">Image darkness</span><div class="slider" id="background-slider" data-set="background_dim" data-min="0" data-max="100"><div class="slider-track"><div class="slider-fill"><div class="slider-grab"></div></div></div><span class="slider-value">40%</span></div></div>
+			<div class="row"><span class="label">UI background opacity</span><div class="slider" id="ui-opacity-slider" data-set="ui_background_opacity" data-min="0" data-max="100"><div class="slider-track"><div class="slider-fill"><div class="slider-grab"></div></div></div><span class="slider-value">40%</span></div></div>
+			</div><div class="card tight">
+<span class="section-title spaced">Interface</span>
+				<div class="row"><span class="label">Rendering layer</span><select class="text-field wide" id="ui-layer" data-set="ui_layer" aria-label="Rendering layer"><option value="0">Dear ImGui</option><option value="1">RmlUi</option></select></div>
+			</div><div class="card tight">
+<span class="section-title spaced">Updates</span>
+				<div class="row"><span class="label">Check for updates automatically</span><div class="toggle on" data-set="auto_update"><span class="toggle-track"><span class="knob"></span></span></div></div>
+				<div class="row"><span class="label">Include pre-releases</span><div class="toggle" data-set="prereleases"><span class="toggle-track"><span class="knob"></span></span></div></div>
+			</div><div class="card tight">
+<span class="section-title spaced">Sharing</span>
+				<div class="row"><span class="label">LAN sharing</span><div class="toggle" data-set="lan_sharing"><span class="toggle-track"><span class="knob"></span></span></div></div>
+				<div class="row"><span class="label">Write logs to disk</span><div class="toggle on" data-set="logging"><span class="toggle-track"><span class="knob"></span></span></div></div>
+			</div><div class="card tight">
+<span class="section-title spaced">Network</span>
+				<div class="row"><span class="label">Outbound IP version</span><select class="text-field wide" data-set="ip_version" aria-label="Outbound IP version"><option value="4">IPv4</option><option value="6">IPv6</option><option value="10">Dual-Stack</option></select></div>
+			</div><div class="card">
+<span class="section-title spaced">Upstream proxy</span><input type="text" class="text-field" data-set="upstream_proxy" placeholder="socks5://host:port" /><span class="note">Left empty, traffic leaves through the selected protocol only.</span><span id="proxy-validation" class="note validation-error"></span></div></div>
+<div id="settings-1" class="setting-group"><div class="card tight">
+<span class="section-title spaced">TUN</span>
+                <div class="row"><span class="label">TUN engine</span><select id="tun-engine-select" class="text-field wide" data-set="tun_engine"></select></div>
+				<div class="row"><span class="label">TUN engine log</span><select class="text-field wide" data-set="t2s_log"><option value="1">Silent</option><option value="2">Error</option><option value="3">Warn</option><option value="4">Info</option><option value="5">Debug</option></select></div>
+<div class="row"><span class="label">IPv4 DNS</span><input type="text" class="text-field wide" data-set="tun_dns4" placeholder="" /></div>
+<div class="row"><span class="label">IPv6 DNS</span><input type="text" class="text-field wide" data-set="tun_dns6" placeholder="" /></div>
+<div class="row" id="tun-tcp-send-row"><span class="label">TCP send buffer (bytes)</span><input type="text" class="text-field wide" data-set="tun_tcp_sndbuf" placeholder="" /></div>
+<div class="row" id="tun-tcp-receive-row"><span class="label">TCP receive buffer (bytes)</span><input type="text" class="text-field wide" data-set="tun_tcp_rcvbuf" placeholder="" /></div>
+<div class="row"><span class="label">MTU (bytes)</span><input type="text" class="text-field narrow" data-set="tun_mtu" value="1500" /><span id="mtu-validation" class="note validation-error"></span></div>
+				<div class="row"><span class="label">Per-app split tunneling</span><button id="app-route-open">Select apps</button></div>
+<div class="row"><span class="label">Destination split tunneling</span><button id="destination-open">Add destination</button></div>
+<div class="row"><span class="label">Exclude private IPs</span><div class="toggle" data-set="tun_exclude_private"><span class="toggle-track"><span class="knob"></span></span></div></div>
+				<div class="row" id="tun-dns-firewall-row"><span class="label">DNS firewall</span><div class="toggle" data-set="dns_firewall"><span class="toggle-track"><span class="knob"></span></span></div></div>
+				<div class="row" id="tun-leak-guard-row"><span class="label">Leak guard</span><div class="toggle" data-set="tun_leak_guard"><span class="toggle-track"><span class="knob"></span></span></div></div>
+				<div class="row" id="tun-buffer-validation-row"><span id="buffer-validation" class="note validation-error"></span></div><div class="row" id="tun-tcp-auto-row"><span class="label">TCP auto-tuning</span><div class="toggle" data-set="tun_tcp_auto_tuning"><span class="toggle-track"><span class="knob"></span></span></div></div>
+			</div></div>
+<div id="settings-2" class="setting-group"><div id="aether-0" class="aether-group"><div class="card tight">
+<span class="section-title spaced">Aether local listeners</span>
+				<div class="row"><span class="label">SOCKS5 listener</span><div class="row-inline"><input type="text" class="text-field port" data-set="socks_port" value="1819" /><div class="toggle on" data-set="socks_enabled"><span class="toggle-track"><span class="knob"></span></span></div></div></div>
+				<div class="row"><span class="label">HTTP listener</span><div class="row-inline"><input type="text" class="text-field port" data-set="http_port" value="1820" /><div class="toggle on" data-set="http_enabled"><span class="toggle-track"><span class="knob"></span></span></div></div></div>
+			</div><div class="card tight">
+<span class="section-title">Aether transport (WARP)</span>
+				<div class="row section-explanation"><span class="note">These options apply to Aether routes, including WireGuard and MASQUE.</span></div>
+				<div class="row"><span class="label">ECH</span><div class="toggle" data-set="ech_enabled"><span class="toggle-track"><span class="knob"></span></span></div></div>
+				<div class="row" id="ech-domain-row"><span class="label">ECH domain</span><input type="text" class="text-field wide" data-set="ech_domain" placeholder="cloudflare-ech.com" /></div>
+<div class="row" id="ech-dns-row"><span class="label">ECH resolver</span><input type="text" class="text-field wide" data-set="ech_dns" placeholder="udp://1.1.1.1 | https:// DoH" /></div>
+				<div class="row"><span class="label">Quick reconnect</span><div class="toggle" data-set="quick_reconnect"><span class="toggle-track"><span class="knob"></span></span></div></div>
+				<div class="row"><span class="label">Inner WireGuard endpoint</span><input type="text" class="text-field wide" data-set="gool_inner" placeholder="auto (ip:port)" /></div>
+<div class="row"><span class="label">Performance profile</span><select class="text-field wide" data-set="sys_profile"><option value="0">Auto</option><option value="1">Low</option><option value="2">Medium</option><option value="3">High</option></select></div>
+<div class="row"><span class="label">Aether engine log level</span><select class="text-field wide" data-set="engine_log"><option value="0">Off</option><option value="1">Error</option><option value="2">Warn</option><option value="3">Info</option><option value="4">Debug</option><option value="5">Trace</option></select></div>
+<div class="row"><span class="label">Force peer</span><input type="text" class="text-field wide" data-set="force_peer" placeholder="ip:port" /></div>
+			</div></div>
+<div id="aether-1" class="aether-group"><div class="card tight">
+<span class="section-title spaced">Aether routes</span><div class="row"><span class="label">Inline routing rules (Aether only)</span></div><div class="row"><textarea class="text-field" data-set="routes_inline" placeholder="[direct] domain.com"></textarea></div>
+</div></div>
+<div id="aether-2" class="aether-group"><div class="card tight">
+<span class="section-title spaced">Aether Tor</span><div class="row"><span class="label">Tor SOCKS5 listener</span><div class="toggle" data-set="tor_socks_enabled"><span class="toggle-track"><span class="knob"></span></span></div></div>
+<div class="row"><span class="label">SOCKS5 port</span><input type="text" class="text-field narrow" data-set="tor_socks_port" data-min="0" data-max="65535" /></div>
+<div class="row"><span class="label">Tor HTTP listener</span><div class="toggle" data-set="tor_http_enabled"><span class="toggle-track"><span class="knob"></span></span></div></div>
+<div class="row"><span class="label">HTTP port</span><input type="text" class="text-field narrow" data-set="tor_http_port" data-min="0" data-max="65535" /></div>
+<div class="row"><span class="label">Bridges</span><select class="text-field wide" data-set="tor_bridges"><option value="0">No bridges</option><option value="1">obfs4</option><option value="2">snowflake</option><option value="3">Custom lines</option></select></div>
+<div class="row"><span class="label">Bridge lines</span></div><div class="row"><textarea class="text-field" data-set="tor_bridge_lines" placeholder=""></textarea></div>
+</div></div>
+<div id="aether-3" class="aether-group"><div class="card tight">
+<span class="section-title spaced">Aether Zero Trust</span><div class="row"><span class="label">Team</span><input type="text" class="text-field wide" data-set="team_name" placeholder="" /></div>
+<div class="row"><span class="label">Access token</span><input type="text" class="text-field wide" data-set="access_token" placeholder="" /></div>
+<div class="row"><span class="label">Service token client ID</span><input type="text" class="text-field wide" data-set="access_client_id" placeholder="" /></div>
+<div class="row"><span class="label">Service token secret</span><input type="password" class="text-field wide" data-set="access_client_secret" placeholder="" /></div>
+<div class="row"><span class="label">Email OTP</span><input type="text" class="text-field wide" data-set="access_email" placeholder="" /></div>
+</div></div>
+<div id="aether-4" class="aether-group"><div class="card tight">
+<span class="section-title spaced">Aether TLS fragmentation</span>
+				<div class="row"><span class="label">Enable</span><div class="toggle" data-set="fragment_enabled"><span class="toggle-track"><span class="knob"></span></span></div></div>
+				<div class="row" id="frag-min-size-row"><span class="label">Chunk min (B)</span><input type="text" class="text-field narrow" data-set="frag_min_size" data-min="8" data-max="64" /></div>
+				<div class="row" id="frag-max-size-row"><span class="label">Chunk max (B)</span><input type="text" class="text-field narrow" data-set="frag_max_size" data-min="16" data-max="128" /></div>
+				<div class="row" id="frag-min-delay-row"><span class="label">Delay min (ms)</span><input type="text" class="text-field narrow" data-set="frag_min_delay" data-min="0" data-max="20" /></div>
+<div class="row" id="frag-max-delay-row"><span class="label">Delay max (ms)</span><input type="text" class="text-field narrow" data-set="frag_max_delay" data-min="1" data-max="50" /></div>
+<div class="row"><span class="label">Noize profile</span><select class="text-field wide" data-set="noize_profile"><option value="off">off</option><option value="light">light</option><option value="balanced">balanced</option><option value="aggressive">aggressive</option><option value="firewall">firewall</option><option value="gfw">gfw</option></select></div>
+<div class="row" id="frag-sni-row"><span class="label">Split inside SNI</span><div class="toggle" data-set="fragment_sni"><span class="toggle-track"><span class="knob"></span></span></div></div>
+			</div><div class="card tight">
+<span class="section-title spaced">Aether TLS</span>
+				<div class="row"><span class="label">Verify Aether TLS certificates</span><div class="toggle on" data-set="tls_verify"><span class="toggle-track"><span class="knob"></span></span></div></div>
+
+				<div class="row"><span class="label">Enable GREASE signature algorithms</span><div class="toggle" data-set="enable_grease_sigalgs"><span class="toggle-track"><span class="knob"></span></span></div></div>
+<div class="row"><span class="label">Disable SCT</span><div class="toggle" data-set="disable_sct"><span class="toggle-track"><span class="knob"></span></span></div></div>
+<div class="row"><span class="label">Disable extension permutation</span><div class="toggle" data-set="disable_extension_permutation"><span class="toggle-track"><span class="knob"></span></span></div></div>
+<div class="row"><span class="label">Disable GREASE</span><div class="toggle" data-set="disable_grease"><span class="toggle-track"><span class="knob"></span></span></div></div>
+				<div class="row"><span class="label">Enable ECH GREASE</span><div class="toggle" data-set="enable_ech_grease"><span class="toggle-track"><span class="knob"></span></span></div></div>
+				<div class="row"><span class="label">Disable OCSP stapling</span><div class="toggle" data-set="disable_ocsp_stapling"><span class="toggle-track"><span class="knob"></span></span></div></div>
+				<div class="row"><span class="label">Disable session tickets</span><div class="toggle" data-set="disable_session_ticket"><span class="toggle-track"><span class="knob"></span></span></div></div>
+			<div class="row"><span class="label">TLS 1.2 ciphers</span><input type="text" class="text-field wide" data-set="tls_ciphers" placeholder="" /></div>
+<div class="row"><span class="label">TLS 1.3 ciphers</span><input type="text" class="text-field wide" data-set="tls13_ciphers" placeholder="" /></div>
+<div class="row"><span class="label">TLS groups</span><input type="text" class="text-field wide" data-set="tls_groups" placeholder="" /></div>
+<div class="row"><span class="label">TLS key-share groups</span><input type="text" class="text-field wide" data-set="tls_key_shares" placeholder="" /></div>
+<div class="row"><span class="label">TLS signature algorithms</span><input type="text" class="text-field wide" data-set="tls_sigalgs" placeholder="" /></div>
+<div class="row"><span class="label">Certificate compression</span><input type="text" class="text-field wide" data-set="tls_cert_compression" placeholder="" /></div>
+<div class="row"><span class="label">ALPS mode</span><input type="text" class="text-field wide" data-set="tls_alps" placeholder="" /></div>
+<div class="row"><span class="label">Trust-anchor OIDs</span><input type="text" class="text-field wide" data-set="tls_trust_anchors" placeholder="" /></div>
+<div class="row"><span class="label">Server padding</span><input type="text" class="text-field wide" data-set="tls_server_padding" placeholder="" /></div>
+</div></div>
+<div id="aether-5" class="aether-group"><div class="card tight">
+<span class="section-title spaced">Aether scanner</span><div class="row"><span class="label">SNI</span><input type="text" class="text-field wide" data-set="sni" placeholder="auto" /></div><div class="row"><span class="label">Scan mode</span><select class="text-field wide" data-set="scan_mode"><option value="0">Turbo</option><option value="1">Balanced</option><option value="2">Thorough</option><option value="3">Verified</option><option value="4">Ironclad</option></select></div>
+<div class="row"><span class="label">WARP API address</span><input type="text" class="text-field wide" data-set="api_address" placeholder="" /></div>
+<div class="row"><span class="label">WARP API HTTP host</span><input type="text" class="text-field wide" data-set="api_host" placeholder="" /></div>
+<div class="row"><span class="label">WARP API TLS SNI</span><input type="text" class="text-field wide" data-set="api_sni" placeholder="" /></div>
+<div class="row"><span class="label">Exit countries</span><input type="text" class="text-field wide" data-set="exit_loc" placeholder="" /></div>
+</div></div>
+</div>
+<div id="settings-3" class="setting-group"><div class="card tight">
+<span class="section-title spaced">Psiphon</span><div class="row"><span class="label">Transport</span><select class="text-field wide" data-set="psiphon_transport"><option value="0">Auto</option><option value="1">SSH</option><option value="2">OSSH</option><option value="3">TLS-OSSH</option><option value="4">SHADOWSOCKS-OSSH</option><option value="5">QUIC-OSSH</option><option value="6">UNFRONTED-MEEK</option><option value="7">UNFRONTED-MEEK-HTTPS</option><option value="8">UNFRONTED-MEEK-TICKET</option><option value="9">FRONTED-MEEK</option><option value="10">FRONTED-MEEK-HTTP</option><option value="11">FRONTED-MEEK-QUIC</option><option value="12">CONJURE</option><option value="13">INPROXY-SSH</option><option value="14">INPROXY-OSSH</option><option value="15">INPROXY-TLS-OSSH</option><option value="16">INPROXY-SHADOWSOCKS</option><option value="17">INPROXY-QUIC-OSSH</option><option value="18">INPROXY-UNFRONTED-MEEK</option><option value="19">INPROXY-UNFRONTED-HTTPS</option><option value="20">INPROXY-UNFRONTED-TICKET</option><option value="21">INPROXY-FRONTED-MEEK</option><option value="22">INPROXY-FRONTED-HTTP</option><option value="23">INPROXY-FRONTED-QUIC</option></select></div><div class="row"><span class="label">Available region</span><select id="psiphon-regions" class="text-field wide" data-set="psiphon_region"><option value="">Auto</option></select></div><div class="row"><span class="label">Region code (optional)</span><input type="text" class="text-field wide" data-set="psiphon_region" placeholder="Auto" /></div>
+<div class="row"><span class="label">SOCKS5 listener</span><div class="toggle" data-set="psiphon_socks_enabled"><span class="toggle-track"><span class="knob"></span></span></div></div>
+<div class="row"><span class="label">SOCKS5 port</span><input type="text" class="text-field narrow" data-set="psiphon_socks_port" data-min="1" data-max="65535" /></div>
+<div class="row"><span class="label">HTTP listener</span><div class="toggle" data-set="psiphon_http_enabled"><span class="toggle-track"><span class="knob"></span></span></div></div>
+<div class="row"><span class="label">HTTP port</span><input type="text" class="text-field narrow" data-set="psiphon_http_port" data-min="1" data-max="65535" /></div>
+</div></div>
+<div id="settings-4" class="setting-group"><div class="card tight"><span class="section-title">Protocol cores</span>
+<div class="row"><span class="label">Xray / sing-box / Mihomo settings</span><button id="core-config-open">Saved configs</button></div>
+<div class="row"><span class="label">Firefox accounts and location</span><button id="fx-open" title="Firefox IP Protection settings">Firefox settings</button></div>
+<div class="row"><span class="label">Firefox relay URL</span><input type="text" class="text-field wide" id="firefox-relay-url" placeholder="Optional HTTP or HTTPS URL" /><button id="firefox-relay-save">Save relay URL</button><span id="firefox-relay-message" class="note"></span></div>
+<div class="row"><span class="label">Firefox server override</span><input type="text" class="text-field wide" data-set="firefox_server" placeholder="Optional proxy host:port" /></div>
+<div class="row"><span class="label">Firefox transport</span><select class="text-field wide" data-set="firefox_transport"><option value="0">Auto</option><option value="1">HTTP/2</option><option value="2">HTTP/1.1</option><option value="3">HTTP/3</option></select></div>
+<div class="row"><span class="label">Firefox log level</span><select class="text-field wide" data-set="firefox_log"><option value="0">Silent</option><option value="1">Error</option><option value="2">Warning</option><option value="3">Info</option><option value="4">Debug</option></select></div>
+<div class="row"><span class="label">Firefox SOCKS5</span><div class="row-inline"><input type="text" class="text-field port" data-set="firefox_socks_port" data-min="1" data-max="65535" /><div class="toggle" data-set="firefox_socks_enabled"><span class="toggle-track"><span class="knob"></span></span></div></div></div>
+<div class="row"><span class="label">Firefox HTTP</span><div class="row-inline"><input type="text" class="text-field port" data-set="firefox_http_port" data-min="1" data-max="65535" /><div class="toggle" data-set="firefox_http_enabled"><span class="toggle-track"><span class="knob"></span></span></div></div></div>
+<div class="row"><span class="label">URnetwork accounts and location</span><button id="ur-open">URnetwork settings</button></div>
+<div class="row"><span class="label">URnetwork log level</span><select class="text-field wide" data-set="urnetwork_log"><option value="0">Silent</option><option value="1">Error</option><option value="2">Warning</option><option value="3">Info</option><option value="4">Debug</option></select></div>
+<div class="row"><span class="label">URnetwork SOCKS5</span><div class="row-inline"><input type="text" class="text-field port" data-set="ur_socks_port" data-min="1" data-max="65535" /><div class="toggle" data-set="ur_socks_enabled"><span class="toggle-track"><span class="knob"></span></span></div></div></div>
+<div class="row"><span class="label">URnetwork HTTP</span><div class="row-inline"><input type="text" class="text-field port" data-set="ur_http_port" data-min="1" data-max="65535" /><div class="toggle" data-set="ur_http_enabled"><span class="toggle-track"><span class="knob"></span></span></div></div></div>
+</div></div>
+</div></div>
+	</div>
+
+	<!-- fixed bottom navigation -->
+	<div id="nav-frame"></div>
+	<div id="nav">
+		<div class="nav-button selected" id="nav-settings" title="Settings"><span class="nav-icon nav-icon-settings"></span><span class="nav-label">Settings</span></div>
+		<div class="nav-button" id="nav-home" title="Home"><span class="nav-icon nav-icon-home"></span><span class="nav-label">Home</span></div>
+		<div class="nav-button last" id="nav-logs" title="Logs"><span class="nav-icon nav-icon-logs"></span><span class="nav-label">Logs</span></div>
+	</div>
+
+</div>
+
+<div id="destination-overlay" class="account-overlay hidden"><div id="destination-dialog" class="account-dialog" role="dialog" aria-modal="true"><div class="core-config-title">Destinations</div><div class="account-body" id="destination-body"><div class="card tight">
+<span class="section-title spaced">Destination split tunneling</span>
+<div class="row"><span class="label">Mode</span><select class="text-field wide" id="destination-mode"><option value="0">Off</option><option value="1">Include only</option><option value="2">Exclude matches</option></select><button id="destination-mode-save">Apply mode</button></div>
+<div class="row"><span class="label">Rule type</span><select class="text-field wide" id="destination-kind"><option value="ip">IP / CIDR</option><option value="domain">Domain / wildcard</option><option value="port">Port only</option></select></div>
+<div class="row" id="destination-target-row"><span class="label">Target</span><input class="text-field wide" type="text" id="destination-target" placeholder="IP address, CIDR, or domain" /></div>
+<div class="row"><span class="label">Ports</span><input class="text-field wide" type="text" id="destination-ports" placeholder="Empty for all ports; e.g. 443,8000-8080" /></div>
+<div class="row"><span class="label">Protocol</span><select class="text-field wide" id="destination-protocol"><option value="both">TCP + UDP</option><option value="tcp">TCP</option><option value="udp">UDP</option></select></div>
+<div class="row"><button id="destination-save">Add rule</button><button id="destination-cancel" class="hidden">Cancel edit</button><span class="note" id="destination-message"></span></div>
+<div class="row" id="destination-rules"></div>
+</div></div><div class="core-dialog-footer"><button id="destination-close">Close</button></div></div></div>
+<div id="app-route-overlay" class="account-overlay hidden"><div class="account-dialog"><div class="core-config-title">Applications</div><div class="account-body"><div class="core-editor-label">Split tunneling</div><div id="app-route-draft" class="dialog-hint hidden">App-selection draft only. This does not enforce routing on iOS.</div><select id="app-route-mode" class="text-field"><option value="0">Off</option><option value="1">Only selected apps</option><option value="2">Bypass selected apps</option></select><div class="ur-actions"><button id="app-route-apply">Apply mode</button><button id="app-route-refresh">Refresh apps</button></div><div id="app-route-message" class="dialog-hint"></div><div id="app-route-android" class="ur-actions hidden"><button id="app-route-tile">Quick Settings tile</button><button id="app-route-widgets">Home-screen widgets</button></div><div class="core-editor-label">Search applications</div><input id="app-route-search" type="text" class="text-field" /><div id="app-route-manual" class="hidden"><div class="core-editor-label">Add application identifier</div><input id="app-route-id" type="text" class="text-field" /><div class="ur-actions"><button id="app-route-add">Add application</button></div></div><div id="app-route-list"></div></div><div class="core-dialog-footer"><button id="app-route-close">Close</button></div></div></div>
+<div id="fx-overlay" class="account-overlay hidden"><div class="account-dialog"><div class="core-config-title">Firefox IP Protection settings</div><div class="account-body"><div class="core-editor-label">Location</div><select id="fx-location" class="text-field"></select><div class="ur-actions"><button id="fx-location-save">Save location</button></div><div class="core-editor-label">Accounts</div><div id="fx-accounts"></div><div class="ur-actions"><button id="fx-add">Add new account</button><button id="fx-signup">Create account</button><button id="fx-continue">Continue verification</button><button id="fx-captcha-continue">Continue CAPTCHA</button></div><div id="fx-status" class="dialog-hint"></div></div><div class="core-dialog-footer"><button id="fx-close">Close</button></div></div></div>
+<div id="fx-login-overlay" class="account-overlay hidden"><div class="account-dialog"><div class="core-config-title">Add Firefox account</div><div class="account-body"><div class="core-editor-label">Email</div><input id="fx-email" type="text" class="text-field" /><div class="core-editor-label">Password</div><input id="fx-password" type="password" class="text-field" /><div class="ur-actions"><button id="fx-login">Sign in</button></div><div id="fx-login-status" class="dialog-hint"></div></div><div class="core-dialog-footer"><button id="fx-login-cancel">Cancel</button></div></div></div>
+<div id="fx-verify-overlay" class="account-overlay hidden"><div class="account-dialog"><div class="core-config-title">Firefox account security code</div><div class="account-body"><p id="fx-verify-help">Enter your verification code.</p><input id="fx-code" type="password" class="text-field" /><div class="ur-actions"><button id="fx-verify">Verify / Continue</button><button id="fx-resend">Resend code</button><button id="fx-cancel-verification">Cancel sign-in</button></div><div id="fx-verify-status" class="dialog-hint"></div></div><div class="core-dialog-footer"><button id="fx-verify-cancel">Later</button></div></div></div>
+<div id="fx-captcha-overlay" class="account-overlay hidden"><div class="account-dialog"><div class="core-config-title">Firefox account CAPTCHA</div><div class="account-body"><div id="fx-captcha-image"></div><div class="core-editor-label">CAPTCHA answer</div><input id="fx-captcha-answer" type="text" class="text-field" /><div class="ur-actions"><button id="fx-captcha-submit">Submit answer</button></div><div id="fx-captcha-status" class="dialog-hint"></div></div><div class="core-dialog-footer"><button id="fx-captcha-close">Later</button></div></div></div>
+<div id="ur-overlay" class="hidden"><div id="ur-dialog" role="dialog" aria-modal="true">
+<div class="core-config-title">URnetwork settings</div>
+<div id="ur-body">
+<div class="core-editor-label">Location</div><select id="ur-region" class="text-field"></select>
+<div class="core-editor-label">Transport</div><select id="ur-transport" class="text-field"><option value="auto">Auto</option><option value="h1">HTTP/1.1</option><option value="h3">HTTP/3</option><option value="dns">DNS</option><option value="dnspump">DNS pump</option></select><div class="ur-actions"><button id="ur-save">Save settings</button><button id="ur-refresh">Refresh locations</button></div>
+<div class="core-editor-label">Accounts</div><div id="ur-accounts"></div>
+<div class="ur-actions"><button id="ur-add">Add new account</button><button id="ur-signup">Create account</button><button id="ur-continue">Continue verification</button></div>
+<div id="ur-status" class="dialog-hint"></div>
+</div><div class="core-dialog-footer"><button id="ur-close">Close</button></div></div></div>
+<div id="ur-login-overlay" class="account-overlay hidden"><div class="account-dialog"><div class="core-config-title">Add URnetwork account</div><div class="account-body"><div class="core-editor-label">Email</div><input class="text-field" id="ur-email" type="text" placeholder="Email" /><div class="core-editor-label">Password (optional)</div><input class="text-field" id="ur-password" type="password" placeholder="Leave empty to receive a code" /><div class="ur-actions"><button id="ur-login">Sign in / Email code</button></div><div class="core-editor-label">Authorization code</div><input class="text-field" id="ur-auth-code" type="password" placeholder="Code or authorization link" /><div class="ur-actions"><button id="ur-code-login" title="Sign in with authorization code">Use code</button></div><div id="ur-login-status" class="dialog-hint"></div></div><div class="core-dialog-footer"><button id="ur-login-cancel">Cancel</button></div></div></div>
+<div id="ur-verify-overlay" class="account-overlay hidden"><div class="account-dialog"><div class="core-config-title">URnetwork account security code</div><div class="account-body"><p>Enter the code sent to your email.</p><input class="text-field" id="ur-code" type="password" placeholder="Verification code" /><div class="ur-actions"><button id="ur-verify">Verify</button><button id="ur-resend">Resend code</button></div><div id="ur-verify-status" class="dialog-hint"></div></div><div class="core-dialog-footer"><button id="ur-verify-cancel">Later</button></div></div></div>
+<div id="core-config-overlay" class="hidden">
+  <div id="core-config-dialog" role="dialog" aria-modal="true">
+    <div class="core-config-title">Xray / sing-box / Mihomo settings</div>
+    <div class="core-tabs"><button id="core-tab-saved">Saved configs</button><button id="core-tab-listeners">Listeners</button></div>
+    <div id="core-library-page" class="core-page">
+      <div id="core-config-list"></div>
+    </div>
+    <div id="core-listeners-page" class="core-page hidden">
+<div class="row"><span class="label">Xray SOCKS5</span><div class="row-inline"><input type="text" class="text-field port" data-set="xray_socks_port" data-min="1" data-max="65535" /><div class="toggle" data-set="xray_socks_enabled"><span class="toggle-track"><span class="knob"></span></span></div></div></div>
+<div class="row"><span class="label">Xray HTTP</span><div class="row-inline"><input type="text" class="text-field port" data-set="xray_http_port" data-min="1" data-max="65535" /><div class="toggle" data-set="xray_http_enabled"><span class="toggle-track"><span class="knob"></span></span></div></div></div>
+<div class="row"><span class="label">sing-box SOCKS5</span><div class="row-inline"><input type="text" class="text-field port" data-set="singbox_socks_port" data-min="1" data-max="65535" /><div class="toggle" data-set="singbox_socks_enabled"><span class="toggle-track"><span class="knob"></span></span></div></div></div>
+<div class="row"><span class="label">sing-box HTTP</span><div class="row-inline"><input type="text" class="text-field port" data-set="singbox_http_port" data-min="1" data-max="65535" /><div class="toggle" data-set="singbox_http_enabled"><span class="toggle-track"><span class="knob"></span></span></div></div></div>
+<div class="row"><span class="label">Mihomo SOCKS5</span><div class="row-inline"><input type="text" class="text-field port" data-set="mihomo_socks_port" data-min="1" data-max="65535" /><div class="toggle" data-set="mihomo_socks_enabled"><span class="toggle-track"><span class="knob"></span></span></div></div></div>
+<div class="row"><span class="label">Mihomo HTTP</span><div class="row-inline"><input type="text" class="text-field port" data-set="mihomo_http_port" data-min="1" data-max="65535" /><div class="toggle" data-set="mihomo_http_enabled"><span class="toggle-track"><span class="knob"></span></span></div></div></div>
+      <div class="row"><span class="label">Core log level</span><select class="text-field wide" data-set="core_log"><option value="0">Silent</option><option value="1">Error</option><option value="2">Warn</option><option value="3">Info</option><option value="4">Debug</option><option value="5">Trace</option></select></div>
+    </div>
+    <div id="core-editor-page" class="core-page hidden">
+      <div class="core-editor-label">Name</div><input id="core-editor-name" type="text" class="text-field" placeholder="Optional" />
+      <div class="core-editor-label">Core</div><select id="core-editor-backend" class="text-field"><option value="0">Xray</option><option value="1">sing-box</option><option value="2">Mihomo</option></select>
+      <div class="core-editor-label">Share link or native config</div><textarea id="core-editor-text" class="text-field"></textarea>
+      <div id="core-editor-error" class="dialog-hint"></div>
+      <div class="core-config-actions"><button id="core-editor-save">Save</button><button id="core-editor-cancel">Cancel</button></div>
+    </div>
+    <div id="core-import-page" class="core-page hidden">
+      <div class="core-editor-label">Subscription URL</div>
+      <input type="text" id="core-import-url" class="text-field" placeholder="https://..." />
+      <div class="core-editor-label">Group name (optional)</div>
+      <input type="text" id="core-import-name" class="text-field" placeholder="Named after the subscription when empty" />
+      <div id="core-import-error" class="dialog-hint"></div>
+      <div class="dialog-hint">Import a subscription or refresh an existing URL.</div>
+      <div class="core-config-actions"><button id="core-import-submit">Import</button><button id="core-group-save">Save</button><button id="core-group-remove">Remove group</button><button id="core-import-cancel">Cancel</button></div>
+      <div id="core-group-confirm" class="hidden"><div class="dialog-hint">Remove this group and all its configs?</div><div class="core-config-actions"><button id="core-group-confirm-remove">Remove group and configs</button><button id="core-group-confirm-cancel">Cancel</button></div></div>
+    </div>
+    <div id="core-test-status" class="dialog-hint hidden"></div>
+    <div class="core-dialog-footer"><button class="core-library-action" id="core-test-all">Test All</button><button class="core-library-action" id="core-add">+ Add config</button><button class="core-library-action" id="core-paste">+ Paste</button><button class="core-library-action" id="core-import">+ Import URL</button><button id="core-config-close">Close</button></div>
+  </div>
+</div>
+<div id="connection-error-overlay" class="hidden">
+    <div id="connection-error-dialog" role="dialog" aria-modal="true" aria-labelledby="connection-error-title">
+        <div id="connection-error-title">Connection error</div>
+        <div id="connection-error-intro">The connection encountered a problem.</div>
+        <div id="connection-error-detail"></div>
+        <div id="connection-error-hint">See Logs for more information.</div>
+        <button id="connection-error-close" tab-index="auto">Close</button>
+    </div>
+</div>
+</body>
+</rml>

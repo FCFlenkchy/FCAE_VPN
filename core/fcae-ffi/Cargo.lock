@@ -1733,6 +1733,7 @@ dependencies = [
  "fcae-runtime",
  "log",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -1768,6 +1769,7 @@ dependencies = [
  "fcae-runtime",
  "log",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -1780,6 +1782,7 @@ dependencies = [
  "fcae-runtime",
  "log",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -1801,6 +1804,7 @@ version = "2.0.0"
 name = "fcae-ffi"
 version = "2.0.0"
 dependencies = [
+ "async-trait",
  "fcae-abi",
  "fcae-bridge-aether",
  "fcae-bridge-hev-socks5-tunnel",
@@ -1821,6 +1825,7 @@ dependencies = [
  "once_cell",
  "parking_lot",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]

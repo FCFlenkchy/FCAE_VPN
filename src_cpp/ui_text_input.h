@@ -38,6 +38,7 @@ inline bool has_form(char32_t c) {
 /// The width of one character of a laid-out paragraph in the current font.
 inline float advance(const UiBidi::Char& c) {
     if (!c.code) return 0.0f;
+    if (c.positioned) return c.x_advance * ImGui::GetFontSize();
     return ImGui::GetFontBaked()->GetCharAdvance(
         c.code > IM_UNICODE_CODEPOINT_MAX ? (ImWchar)IM_UNICODE_CODEPOINT_INVALID : (ImWchar)c.code);
 }
@@ -50,7 +51,7 @@ inline float advance(const UiBidi::Char& c) {
 inline const char* rtl(const char* text) {
     if (!text) return text;
     const char* const end = text + strlen(text);
-    if (!UiBidi::has_rtl(text, end)) return text;
+    if (!UiBidi::has_rtl(text, end) && !UiBidi::has_flag(text,end) && !UiBidi::has_emoji_sequence(text,end) && !UiBidi::has_shaping_script(text,end)) return text;
     static std::string kept[8];
     static unsigned next = 0;
     std::string& out = kept[next++ % 8];
@@ -80,7 +81,7 @@ inline void lay_out(const char* text, const char* end, float width, std::string&
                 for (int i = first; i < count; ++i) {
                     const float wide = Detail::advance(chars[i]);
                     const bool space = chars[i].cls == UiBidi::WS;
-                    if (!space && used + wide > width && i > first) {
+                    if (!space && used + wide > width && i > first && chars[i].begin != chars[i-1].begin) {
                         last = after_space > first ? after_space : i;
                         break;
                     }
@@ -102,11 +103,67 @@ inline void lay_out(const char* text, const char* end, float width, std::string&
         line = eol + 1;
     }
 }
+// Positioned paragraphs for UiText::TextUnformatted, with wrapping before bidi
+// reordering. Stock widget labels and the multiline editor use other paths.
+inline bool positioned_text_line(const char* text,const char* end) {
+    ImGuiWindow* window=ImGui::GetCurrentWindow();ImGuiContext& g=*GImGui;
+    if(g.LogEnabled || !UiBidi::has_shaping_script(text,end)) return false;
+    if(window->SkipItems) return true;
+    struct Line { std::vector<UiBidi::Char> chars;std::vector<int> order;float width=0; };
+    std::vector<Line> lines;
+    const float wrap=window->DC.TextWrapPos>=0.0f ? ImGui::CalcWrapWidthForPos(window->DC.CursorPos,window->DC.TextWrapPos) : 0.0f;
+    float max_width=0;
+    for(const char* line=text;;) {
+        const char* eol=static_cast<const char*>(memchr(line,'\n',(size_t)(end-line)));if(!eol)eol=end;
+        std::vector<UiBidi::Char> chars;
+        const int base=UiBidi::paragraph(line,eol,chars,Detail::has_form);const int count=(int)chars.size();
+        for(int first=0;;) {
+            int last=count;
+            if(wrap>0) {
+                float used=0;int after_space=-1;
+                for(int i=first;i<count;++i) {
+                    const float wide=Detail::advance(chars[(size_t)i]);const bool space=chars[(size_t)i].cls==UiBidi::WS;
+                    if(!space && used+wide>wrap && i>first && chars[(size_t)i].begin!=chars[(size_t)i-1].begin) {
+                        last=after_space>first?after_space:i;break;
+                    }
+                    used+=wide;if(space)after_space=i+1;
+                }
+            }
+            int shown=last;if(last<count)while(shown>first && chars[(size_t)shown-1].cls==UiBidi::WS)--shown;
+            lines.emplace_back();auto& out=lines.back();out.chars.assign(chars.begin()+first,chars.begin()+shown);
+            UiBidi::visual_order(out.chars,0,(int)out.chars.size(),base,out.order);
+            for(int i:out.order)out.width+=Detail::advance(out.chars[(size_t)i]);
+            max_width=ImMax(max_width,out.width);
+            if(last>=count) break;
+            first=last;
+        }
+        if(eol==end) break;
+        line=eol+1;
+    }
+    const ImVec2 origin(window->DC.CursorPos.x,window->DC.CursorPos.y+window->DC.CurrLineTextBaseOffset);
+    const ImVec2 size(max_width,g.FontSize*(float)lines.size());
+    ImGui::ItemSize(size,0.0f);
+    if(!ImGui::ItemAdd(ImRect(origin,ImVec2(origin.x+size.x,origin.y+size.y)),0)) return true;
+    const ImU32 color=ImGui::GetColorU32(ImGuiCol_Text);
+    for(size_t row=0;row<lines.size();++row) {
+        const auto& line=lines[row];float pen=0;
+        for(int i:line.order) {
+            const auto& c=line.chars[(size_t)i];if(!c.code)continue;
+            std::string glyph;UiBidi::append_utf8(glyph,(c.level&1)?UiBidi::mirrored(c.code):c.code);
+            const float dx=c.positioned?c.x_offset*g.FontSize:0.0f;
+            const float dy=c.positioned?-c.y_offset*g.FontSize:0.0f;
+            window->DrawList->AddText(ImVec2(origin.x+pen+dx,origin.y+(float)row*g.FontSize+dy),color,glyph.c_str(),glyph.c_str()+glyph.size());
+            pen+=Detail::advance(c);
+        }
+    }
+    return true;
+}
 /// ImGui::TextUnformatted for text that may be Persian or Arabic. It wraps at
 /// the current wrap position, as ImGui's does.
 inline void TextUnformatted(const char* text, const char* end = nullptr) {
     if (!end) end = text + strlen(text);
-    if (!UiBidi::has_rtl(text, end)) {
+    if (positioned_text_line(text,end)) return;
+    if (!UiBidi::has_rtl(text, end) && !UiBidi::has_flag(text,end) && !UiBidi::has_emoji_sequence(text,end) && !UiBidi::has_shaping_script(text,end)) {
         ImGui::TextUnformatted(text, end);
         return;
     }
@@ -402,11 +459,21 @@ namespace Detail {
 struct RtlField {
     bool on = false;
     bool arrows_swapped = false;
+    int cursor_before = -1;
+    int anchor_before = -1;
+    int visual_move = 0;
+    bool extend_selection = false;
     ImU32 text = 0, caret = 0, selection = 0;
 };
 // How far the field being edited is scrolled: there is one at a time.
 inline ImGuiID rtl_scroll_id = 0;
 inline float rtl_scroll_x = 0.0f;
+// One logical byte position can have two visual positions at a bidi run
+// boundary. Keep the chosen visual edge across consecutive arrow presses.
+inline ImGuiID visual_affinity_id=0;
+inline std::string visual_affinity_text;
+inline int visual_affinity_edge=-1,visual_affinity_cursor=-1;
+inline float visual_affinity_x=0;
 
 inline void swap_arrow_keys() {
     std::swap(*ImGui::GetKeyData(ImGuiKey_LeftArrow), *ImGui::GetKeyData(ImGuiKey_RightArrow));
@@ -414,8 +481,36 @@ inline void swap_arrow_keys() {
 inline RtlField rtl_field_begin(const char* label, const char* buf, ImGuiInputTextFlags flags) {
     RtlField field;
     const char* const end = buf + strlen(buf);
-    if ((flags & ImGuiInputTextFlags_Password) || !UiBidi::has_rtl(buf, end)) return field;
+    if ((flags & ImGuiInputTextFlags_Password) || (!UiBidi::has_rtl(buf, end) && !UiBidi::has_flag(buf,end) && !UiBidi::has_emoji_sequence(buf,end) && !UiBidi::has_shaping_script(buf,end))) return field;
     field.on = true;
+    // Make a known flag or emoji ligature an atomic edit unit. The underlying
+    // widget owns the UTF-8/undo buffer; we only expand its selection before a
+    // deletion, allowing its normal delete and undo paths to do the work.
+    if (ImGuiInputTextState* state=ImGui::GetInputTextState(ImGui::GetID(label))) {
+        if (GImGui->ActiveId==ImGui::GetID(label) && state->TextA.Data) {
+            field.cursor_before=state->GetCursorPos();
+            if ((GImGui->IO.KeyShift || !state->HasSelection()) && !GImGui->IO.KeyCtrl && !GImGui->IO.KeyAlt && !GImGui->IO.KeySuper) {
+                field.extend_selection=GImGui->IO.KeyShift;
+                field.anchor_before=state->HasSelection() ? state->GetSelectionStart() : field.cursor_before;
+                if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow,true)) field.visual_move=-1;
+                else if (ImGui::IsKeyPressed(ImGuiKey_RightArrow,true)) field.visual_move=1;
+            }
+            const bool back=ImGui::IsKeyPressed(ImGuiKey_Backspace, true);
+            const bool forward=ImGui::IsKeyPressed(ImGuiKey_Delete, true);
+            if (!state->HasSelection() && (back || forward) && !GImGui->IO.KeyCtrl && !GImGui->IO.KeyAlt && !GImGui->IO.KeySuper) {
+                const char* text=state->TextA.Data; const char* end=text+state->TextLen;
+                std::vector<UiBidi::Char> spans;
+                UiBidi::paragraph(text,end,spans,has_form);
+                for (const auto& c:spans) {
+                    const bool cluster=(c.code>=0xE000 && c.code<0xE000+676) || (c.code>=0xF0000 && c.code<=0x10FFFF);
+                    if (cluster && ((back && c.begin<field.cursor_before && field.cursor_before<=c.end) ||
+                                    (forward && c.begin<=field.cursor_before && field.cursor_before<c.end))) {
+                        state->SetSelection(c.begin,c.end); break;
+                    }
+                }
+            }
+        }
+    }
     field.text = ImGui::GetColorU32(ImGuiCol_Text);
     field.caret = ImGui::GetColorU32(ImGuiCol_InputTextCursor);
     field.selection = ImGui::GetColorU32(ImGuiCol_TextSelectedBg);
@@ -455,6 +550,40 @@ inline void rtl_field_end(const RtlField& field, const char* label, const char* 
     const int base = UiBidi::paragraph(text, text_end, chars, has_form);
     const int count = (int)chars.size();
     UiBidi::visual_order(chars, 0, count, base, order);
+    if (active && field.cursor_before>=0 && field.visual_move) {
+        // Navigate the visual boundaries rather than reversing every arrow in
+        // an RTL paragraph: mixed LTR/RTL runs do not share one direction.
+        std::vector<int> edges;std::vector<float> edge_x;float pen=0;
+        const auto add_edge=[&](int logical,float x) {
+            if(edges.empty() || edges.back()!=logical) {edges.push_back(logical);edge_x.push_back(x);}
+        };
+        for (int i : order) {
+            const auto& c=chars[(size_t)i];
+            const float w=advance(c);
+            if (!c.code || w<=0.0f) continue;
+            int end=c.end;
+            for(int j=i+1;j<count && !chars[(size_t)j].code;++j) end=chars[(size_t)j].end;
+            const bool rtl=(c.level&1)!=0;
+            add_edge(rtl?end:c.begin,pen);pen+=w;add_edge(rtl?c.begin:end,pen);
+        }
+        int index=-1;
+        if(visual_affinity_id==id && visual_affinity_text==std::string(text,text_end) &&
+           visual_affinity_cursor==field.cursor_before && visual_affinity_edge>=0 &&
+           visual_affinity_edge<(int)edges.size() && edges[(size_t)visual_affinity_edge]==field.cursor_before)
+            index=visual_affinity_edge;
+        else {
+            auto at=std::find(edges.begin(),edges.end(),field.cursor_before);
+            if(at!=edges.end()) index=(int)(at-edges.begin());
+        }
+        if(index>=0) {
+            const int candidate=index+field.visual_move;
+            const int pos=candidate>=0 && candidate<(int)edges.size()?candidate:index;
+            const int target=edges[(size_t)pos];
+            state->SetSelection(field.extend_selection ? field.anchor_before : target,target);
+            visual_affinity_id=id;visual_affinity_text.assign(text,text_end);
+            visual_affinity_edge=pos;visual_affinity_cursor=target;visual_affinity_x=edge_x[(size_t)pos];
+        }
+    }
     // Where each character stands on the line.
     std::vector<float> left((size_t)count), wide((size_t)count);
     float total = 0.0f;
@@ -467,6 +596,7 @@ inline void rtl_field_end(const RtlField& field, const char* label, const char* 
     // edge when that one runs right to left. A mark and the alef of a ligature
     // have no width of their own and go with the letter before them.
     const auto caret_at = [&](int cursor) -> float {
+        if (active && visual_affinity_id==id && visual_affinity_cursor==cursor && visual_affinity_text==std::string(text,text_end)) return visual_affinity_x;
         if (count == 0) return 0.0f;
         int before = -1;
         for (int i = 0; i < count && chars[(size_t)i].end <= cursor; ++i) before = i;
@@ -508,6 +638,7 @@ inline void rtl_field_end(const RtlField& field, const char* label, const char* 
             // its two ends wherever they last were, and it begins at the cursor.
             const int anchor = state->HasSelection() ? state->GetSelectionStart() : state->GetCursorPos();
             if (io.MouseClicked[0] && g.HoveredId == id) {
+                visual_affinity_id=0;
                 const int at = cursor_at(mouse);
                 if (io.KeyShift) state->SetSelection(anchor, at);
                 else if (io.MouseClickedCount[0] == 1) state->SetSelection(at, at);
@@ -525,6 +656,7 @@ inline void rtl_field_end(const RtlField& field, const char* label, const char* 
                     if (first < last) state->SetSelection(chars[(size_t)first].begin, chars[(size_t)last - 1].end);
                 }
             } else if (io.MouseDown[0] && !io.MouseClicked[0] && (io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f)) {
+                visual_affinity_id=0;
                 state->SetSelection(anchor, cursor_at(mouse));
             }
         }
@@ -555,16 +687,24 @@ inline void rtl_field_end(const RtlField& field, const char* label, const char* 
         for (const int at : order) {
             const UiBidi::Char& c = chars[(size_t)at];
             if (wide[(size_t)at] <= 0.0f) continue;
-            if (c.begin < from || c.begin >= to) { close(); continue; }
+            if (c.end <= from || c.begin >= to) { close(); continue; }
             if (!open) x0 = left[(size_t)at];
             open = true;
             x1 = left[(size_t)at] + wide[(size_t)at];
         }
         close();
     }
-    std::string shown;
-    UiBidi::append_visual(chars, order, shown);
-    draw->AddText(origin, field.text, shown.c_str(), shown.c_str() + shown.size());
+    // Draw the shaped glyphs at the positions returned by HarfBuzz. ImGui's
+    // ordinary AddText uses cmap advances and would drop the GPOS adjustments.
+    for (const int at : order) {
+        const auto& c=chars[(size_t)at];
+        if (!c.code) continue;
+        std::string glyph;
+        UiBidi::append_utf8(glyph,(c.level&1) ? UiBidi::mirrored(c.code) : c.code);
+        const float dx=c.positioned ? c.x_offset*g.FontSize : 0.0f;
+        const float dy=c.positioned ? -c.y_offset*g.FontSize : 0.0f;
+        draw->AddText(ImVec2(origin.x+left[(size_t)at]+dx,origin.y+dy),field.text,glyph.c_str(),glyph.c_str()+glyph.size());
+    }
     if (active && (!g.IO.ConfigInputTextCursorBlink || state->CursorAnim <= 0.0f || ImFmod(state->CursorAnim, 1.20f) <= 0.80f)) {
         const float x = IM_TRUNC(origin.x + caret_at(state->GetCursorPos()));
         draw->AddRectFilled(ImVec2(x, origin.y + 1.0f), ImVec2(x + ImMax(1.0f, style.InputTextCursorSize), origin.y + g.FontSize - 1.0f), field.caret);

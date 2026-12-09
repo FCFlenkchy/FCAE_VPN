@@ -22,3 +22,6 @@ fcae-go-bridge = { workspace = true, features = ["mihomo"] }
 async-trait.workspace = true
 log.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

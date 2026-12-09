@@ -1091,12 +1091,19 @@ mod tests {
             "vless://b831381d-6324-4d53-ad4f-8cda48b30811@example.com:443?type=kcp&mtu=1350",
             "vless://b831381d-6324-4d53-ad4f-8cda48b30811@example.com:443?type=xhttp&path=%2Fecho",
             "vless://b831381d-6324-4d53-ad4f-8cda48b30811@example.com:443?security=reality&sni=www.example.com&pbk=KEY&pqv=PQKEY",
-            "vless://b831381d-6324-4d53-ad4f-8cda48b30811@example.com:443?security=tls&pcs=AB12",
         ] {
             let profile = Profile::parse(link).expect("profile parses");
             let error = generate(&plan(&profile, &routing, None)).expect_err("sing-box cannot carry it");
             assert!(error.contains("Xray"), "{link}: {error}");
         }
+    }
+
+    #[test]
+    fn vless_certificate_pin_is_carried_by_sing_box() {
+        let profile = Profile::parse("vless://b831381d-6324-4d53-ad4f-8cda48b30811@example.com:443?security=tls&pcs=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef").unwrap();
+        let routing = routing();
+        let config = generate(&plan(&profile, &routing, None)).unwrap();
+        assert_eq!(config["outbounds"][0]["tls"]["certificate_sha256"][0], "ASNFZ4mrze8BI0VniavN7wEjRWeJq83vASNFZ4mrze8=");
     }
 
     #[test]
