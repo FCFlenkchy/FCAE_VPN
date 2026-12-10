@@ -439,17 +439,24 @@ fn assemble(
         // method set is identical in v4 and v5, so the v4 ice fork and
         // Psiphon's SetNet callers still line up.
         let webrtc_src = root.join("core/psiphon-pion-webrtc");
-        assert!(
-            webrtc_src.join("go.mod").is_file(),
-            "initialize Psiphon pion-webrtc submodule"
-        );
-        fcae_build::go::track_sources(&webrtc_src);
         let staged = module.join("psiphon-pion-webrtc");
         if staged.exists() {
             std::fs::remove_dir_all(&staged).expect("clear Psiphon pion-webrtc staging");
         }
-        copy_source_tree(&webrtc_src, &staged);
+        if webrtc_src.join("go.mod").is_file() {
+            fcae_build::go::track_sources(&webrtc_src);
+            copy_source_tree(&webrtc_src, &staged);
+        } else {
+            // The submodule gitlink is missing from this checkout (a patch
+            // applied without --index silently drops gitlink hunks), so fetch
+            // the pinned commit straight into staging instead.
+            fetch_pion_webrtc(&staged);
+        }
         rewrite_transport_v5(&staged);
+        assert!(
+            staged.join("go.mod").is_file(),
+            "fetch Psiphon pion-webrtc submodule"
+        );
         manifest.push_str(&format!(
             "\nreplace github.com/Psiphon-Labs/pion-webrtc/v4 => {}\n",
             local(&staged)
@@ -746,4 +753,28 @@ fn rewrite_transport_v5(dir: &Path) {
             }
         }
     }
+}
+
+fn fetch_pion_webrtc(dir: &Path) {
+    const URL: &str = "https://github.com/Psiphon-Labs/pion-webrtc.git";
+    const PIN: &str = "b3b8f4477c886b1340d225927f35d7875e4b58f8";
+    std::fs::create_dir_all(dir).expect("create Psiphon pion-webrtc staging");
+    for args in [
+        &["init", "-q"][..],
+        &["remote", "add", "origin", URL][..],
+        &["fetch", "-q", "--depth", "1", "origin", PIN][..],
+        &["checkout", "-q", "FETCH_HEAD"][..],
+    ] {
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .status()
+            .expect("run git to fetch Psiphon pion-webrtc");
+        assert!(
+            status.success(),
+            "git {:?} failed to fetch Psiphon pion-webrtc",
+            args
+        );
+    }
+    std::fs::remove_dir_all(dir.join(".git")).expect("strip Psiphon pion-webrtc .git");
 }
