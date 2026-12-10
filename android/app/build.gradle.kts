@@ -1,3 +1,11 @@
+import org.gradle.api.DefaultTask
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.tasks.InputDirectory
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.TaskAction
+
 plugins {
     id("com.android.application")
 }
@@ -65,7 +73,6 @@ val androidVersionCode = System.getenv("FCAE_ANDROID_VERSION_CODE")?.takeIf { it
 
 android {
     namespace = "com.fc.fcaevpn"
-    sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/rml-assets"))
     compileSdk = 36
     // Pinned to the NDK CI installs (`setup-ndk` "r30", Pkg.Revision
     // 30.0.16248370), so Gradle's CMake build, the Rust FFI and the Go archive
@@ -227,11 +234,39 @@ dependencies {
 
 // Ship only RmlUi's runtime documents and fonts, not the C++ sources. The
 // native host reads files from app-private storage after the view stages them.
-val stageRmlUiAssets by tasks.registering(Sync::class) {
-    from("../../src_cpp/fcae_ui/rml") {
-        include("*.rml", "*.rcss", "*.ttf")
-        into("fcae_ui")
+//
+// The Variant API takes the directory from a task whose output is a
+// DirectoryProperty (AGP picks its location and carries the task dependency to
+// the asset merge), which Sync does not expose, so the three file kinds are
+// copied here.
+abstract class StageRmlUiAssets : DefaultTask() {
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val documents: DirectoryProperty
+
+    @get:OutputDirectory
+    abstract val outputDirectory: DirectoryProperty
+
+    @TaskAction
+    fun stage() {
+        val target = outputDirectory.get().asFile.resolve("fcae_ui")
+        target.deleteRecursively()
+        target.mkdirs()
+        documents.get().asFile.listFiles()
+            ?.filter { it.isFile && it.extension in setOf("rml", "rcss", "ttf") }
+            ?.forEach { it.copyTo(target.resolve(it.name), overwrite = true) }
     }
-    into(layout.buildDirectory.dir("generated/rml-assets"))
 }
-tasks.named("preBuild").configure { dependsOn(stageRmlUiAssets) }
+
+val stageRmlUiAssets = tasks.register(StageRmlUiAssets::class) {
+    documents.set(file("../../src_cpp/fcae_ui/rml"))
+}
+
+androidComponents {
+    onVariants { variant ->
+        variant.sources.assets?.addGeneratedSourceDirectory(
+            stageRmlUiAssets,
+            StageRmlUiAssets::outputDirectory
+        )
+    }
+}

@@ -506,9 +506,9 @@ if(FCAE_RMLUI)
       ${CMAKE_SOURCE_DIR}/src_cpp/fcae_ui/backends/gl3/rmlui_renderer.cpp
   )
 
-  # zlib: RmlUi links images through it.
-  find_package(ZLIB REQUIRED)
-  set(FCAE_RMLUI_LIBS ZLIB::ZLIB)
+  # RmlUi 6.3 decodes images through its vendored stb_image, so the layer needs
+  # no system zlib (the Windows cross job has none).
+  set(FCAE_RMLUI_LIBS "")
 endif()
 
 # Public C header for the FFI layer, so sources just #include "fcae.h".
