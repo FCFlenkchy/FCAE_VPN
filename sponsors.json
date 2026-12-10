@@ -1,7 +1,7 @@
 {
   "sponsors": [
     {
-      "id": "emwebshare2",
+      "id": "emwebshare",
       "enabled": true,
       "destination_url": "https://github.com/SkillfulElectro/em_webshare",
       "title": "EMWebShare",
