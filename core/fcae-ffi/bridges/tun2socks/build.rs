@@ -700,23 +700,11 @@ fn copy(from: &Path, to: &Path) {
         .unwrap_or_else(|e| panic!("copy {} -> {}: {e}", from.display(), to.display()));
 }
 
+/// Stage a pinned source tree. `fcae-build` owns the walk, so the source
+/// overlays stage the same way.
 fn copy_source_tree(source: &Path, destination: &Path) {
-    std::fs::create_dir_all(destination).expect("create staged sing-tun directory");
-    for entry in std::fs::read_dir(source).expect("read sing-tun source") {
-        let entry = entry.expect("sing-tun source entry");
-        let name = entry.file_name();
-        if name == ".git" {
-            continue;
-        }
-        let kind = entry.file_type().expect("sing-tun entry type");
-        if kind.is_dir() {
-            copy_source_tree(&entry.path(), &destination.join(name));
-        } else if kind.is_file() {
-            copy(&entry.path(), &destination.join(name));
-        } else {
-            panic!("unexpected non-regular entry in pinned sing-tun source");
-        }
-    }
+    fcae_build::go::stage_source_tree(source, destination)
+        .unwrap_or_else(|error| panic!("stage {}: {error}", source.display()));
 }
 
 /// The module graph resolves `pion/srtp/v3` to v3.1.3 (URnetwork requires it),

@@ -355,7 +355,7 @@ impl<'a> CArchive<'a> {
         if destination.exists() {
             std::fs::remove_dir_all(&destination).map_err(fail)?;
         }
-        copy_windows_module(&source, &destination)?;
+        stage_source_tree(&source, &destination).map_err(fail)?;
         let replacement = format!(
             "{module}={}",
             destination.to_string_lossy().replace('\\', "/")
@@ -888,7 +888,7 @@ fn stage_windows_adapter_guids(go: &str, module: &Path) -> Result<(), GoError> {
         if destination.exists() {
             std::fs::remove_dir_all(&destination).map_err(fail)?;
         }
-        copy_windows_module(&root, &destination)?;
+        stage_source_tree(&root, &destination).map_err(fail)?;
         let output = destination.join(relative);
         let mut permissions = std::fs::metadata(&output).map_err(fail)?.permissions();
         permissions.set_readonly(false);
@@ -1242,29 +1242,38 @@ fn share_wintun_image(module: &Path, loader: &Path, name: &str) -> Result<(), Go
     let replacement = std::fs::read(loader).map_err(fail)?;
     std::fs::write(target, replacement).map_err(fail)
 }
-fn copy_windows_module(source: &Path, destination: &Path) -> Result<(), GoError> {
-    let fail = |error: std::io::Error| GoError::Build(error.to_string());
-    std::fs::create_dir_all(destination).map_err(fail)?;
-    for entry in std::fs::read_dir(source).map_err(fail)? {
-        let entry = entry.map_err(fail)?;
+/// Copy a pinned source tree into the generated module.
+///
+/// Pinned sources are checked out with their submodules, and those carry
+/// symbolic links (sing-box's Android and Apple clients do). A link to a file
+/// is staged by content, since `copy` follows it. Anything else that is
+/// neither a regular file nor a directory -- a link to a directory, a
+/// dangling link, a socket, a FIFO -- has nothing to stage and is reported
+/// rather than copied.
+pub fn stage_source_tree(source: &Path, destination: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(destination)?;
+    for entry in std::fs::read_dir(source)? {
+        let entry = entry?;
         let name = entry.file_name();
         if name == ".git" {
             continue;
         }
-        let kind = entry.file_type().map_err(fail)?;
+        let from = entry.path();
+        let to = destination.join(name);
+        let kind = entry.file_type()?;
         if kind.is_dir() {
-            copy_windows_module(&entry.path(), &destination.join(name))?;
-        } else if kind.is_file() {
-            let output = destination.join(name);
-            std::fs::copy(entry.path(), &output).map_err(fail)?;
-            // Go's module cache is read-only; generated copies must be
-            // writable so Windows can replace them on the next build.
-            let mut permissions = std::fs::metadata(&output).map_err(fail)?.permissions();
+            stage_source_tree(&from, &to)?;
+        } else if kind.is_file() || std::fs::metadata(&from).is_ok_and(|target| target.is_file()) {
+            std::fs::copy(&from, &to)?;
+            // Go's module cache is read-only; generated copies must be writable
+            // so a later build can replace them.
+            let mut permissions = std::fs::metadata(&to)?.permissions();
             permissions.set_readonly(false);
-            std::fs::set_permissions(output, permissions).map_err(fail)?;
+            std::fs::set_permissions(&to, permissions)?;
         } else {
-            return Err(GoError::Build(
-                "unexpected non-regular entry in Go module source".into(),
+            crate::note(format!(
+                "not staged: {} is not a regular file or directory",
+                from.display()
             ));
         }
     }
