@@ -432,12 +432,10 @@ fn assemble(
             local(&psiphon_src),
             local(&psiphon_src.join("replace/dtls"))
         ));
-        // Psiphon's pinned WebRTC fork still imports pion/transport/v4, but the
-        // graph's srtp.Config.BufferFactory is transport/v5 (pion moved the
-        // packetio types in webrtc >= v4.2.22); stage the fork with its
-        // imports on v5 so the struct literal type-checks. transport.Net's
-        // method set is identical in v4 and v5, so the v4 ice fork and
-        // Psiphon's SetNet callers still line up.
+        // Psiphon's pinned WebRTC fork is written against pion/transport/v4,
+        // and so is its ice fork, while the graph's srtp is v3.1.3 (URnetwork
+        // requires it), whose Config.BufferFactory is typed on transport/v5
+        // packetio. Stage the fork with an adapter at that one boundary.
         let webrtc_src = root.join("core/psiphon-pion-webrtc");
         let staged = module.join("psiphon-pion-webrtc");
         if staged.exists() {
@@ -452,7 +450,7 @@ fn assemble(
             // the pinned commit straight into staging instead.
             fetch_pion_webrtc(&staged);
         }
-        rewrite_transport_v5(&staged);
+        bridge_srtp_buffer_factory(&staged);
         assert!(
             staged.join("go.mod").is_file(),
             "fetch Psiphon pion-webrtc submodule"
@@ -721,39 +719,73 @@ fn copy_source_tree(source: &Path, destination: &Path) {
     }
 }
 
-fn rewrite_transport_v5(dir: &Path) {
-    for entry in std::fs::read_dir(dir).expect("read staged pion-webrtc") {
-        let entry = entry.expect("staged pion-webrtc entry");
-        let kind = entry.file_type().expect("staged pion-webrtc entry type");
-        let path = entry.path();
-        if kind.is_dir() {
-            rewrite_transport_v5(&path);
-        } else if kind.is_file() {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if name == "go.mod" || name.ends_with(".go") {
-                let content = std::fs::read_to_string(&path).unwrap_or_else(|error| {
-                    panic!("read staged pion-webrtc {}: {error}", path.display())
-                });
-                let rewritten = if name == "go.mod" {
-                    content.replace(
-                        "\tgithub.com/pion/transport/v4 v4.0.1\n",
-                        "\tgithub.com/pion/transport/v5 v5.1.6\n",
-                    )
-                } else {
-                    content.replace(
-                        "github.com/pion/transport/v4",
-                        "github.com/pion/transport/v5",
-                    )
-                };
-                if rewritten != content {
-                    std::fs::write(&path, rewritten)
-                        .expect("rewrite staged pion-webrtc transport imports");
-                }
-            }
-        }
-    }
+/// The module graph resolves `pion/srtp/v3` to v3.1.3 (URnetwork requires it),
+/// whose `Config.BufferFactory` is declared over `transport/v5/packetio`, while
+/// Psiphon's WebRTC fork and its setting engine are written against
+/// `transport/v4/packetio`. Rewriting the fork's imports onto v5 does not
+/// type-check: `transport.Net.CreateDialer` returns a package-local `Dialer`,
+/// so a v5 `Net` does not satisfy the v4 interface the ice fork takes, and
+/// v5's `packetio.Buffer` changed its `Read`/`Write` signatures. Bridge the one
+/// type that crosses the boundary instead, and have the staged fork require the
+/// srtp and transport versions it now compiles against, so the graph does not
+/// depend on which cores are enabled.
+fn bridge_srtp_buffer_factory(dir: &Path) {
+    let replace_once = |path: &Path, from: &str, to: &str| {
+        let content = std::fs::read_to_string(path).unwrap_or_else(|error| {
+            panic!("read staged pion-webrtc {}: {error}", path.display())
+        });
+        assert_eq!(
+            content.matches(from).count(),
+            1,
+            "pinned Psiphon pion-webrtc {} changed; review the srtp v5 bridge",
+            path.display()
+        );
+        std::fs::write(path, content.replace(from, to))
+            .expect("write staged pion-webrtc source");
+    };
+    replace_once(
+        &dir.join("go.mod"),
+        "\tgithub.com/pion/srtp/v3 v3.0.10\n",
+        "\tgithub.com/pion/srtp/v3 v3.1.3\n",
+    );
+    replace_once(
+        &dir.join("go.mod"),
+        "\tgithub.com/pion/transport/v4 v4.0.1\n",
+        "\tgithub.com/pion/transport/v4 v4.0.1\n\tgithub.com/pion/transport/v5 v5.1.6\n",
+    );
+    replace_once(
+        &dir.join("dtlstransport.go"),
+        "\t\tBufferFactory: t.api.settingEngine.BufferFactory,\n",
+        "\t\tBufferFactory: srtpBufferFactory(t.api.settingEngine.BufferFactory),\n",
+    );
+    std::fs::write(dir.join("fcae_srtp_buffer_factory.go"), SRTP_BUFFER_FACTORY)
+        .expect("stage the srtp buffer factory adapter");
 }
+
+const SRTP_BUFFER_FACTORY: &str = r#"package webrtc
+
+import (
+	"io"
+
+	packetio4 "github.com/pion/transport/v4/packetio"
+	packetio5 "github.com/pion/transport/v5/packetio"
+)
+
+// srtpBufferFactory re-types a v4 packetio buffer factory for the srtp the
+// module graph resolves to, whose Config.BufferFactory is declared over v5
+// packetio. The two BufferPacketType enumerations are identical, and srtp
+// reads and writes a buffer that does not implement its attribute-aware
+// methods through plain Read and Write, so a custom buffer behaves as it did.
+// Staged by FCAE's build script; upstream has no such bridge.
+func srtpBufferFactory(factory func(packetio4.BufferPacketType, uint32) io.ReadWriteCloser) func(packetio5.BufferPacketType, uint32) io.ReadWriteCloser {
+	if factory == nil {
+		return nil
+	}
+	return func(packetType packetio5.BufferPacketType, ssrc uint32) io.ReadWriteCloser {
+		return factory(packetio4.BufferPacketType(packetType), ssrc)
+	}
+}
+"#;
 
 fn fetch_pion_webrtc(dir: &Path) {
     const URL: &str = "https://github.com/Psiphon-Labs/pion-webrtc.git";
