@@ -4,7 +4,8 @@
 set -eu
 version=2.13.3
 sha=0550350666d427c74daeb85d5ac7bb353acba5f76956395995311a9c6f063289
-base="${DERIVED_FILE_DIR:?}/rml-freetype"
+base=${FCAE_RML_FREETYPE_DIR:-}
+if [ -z "$base" ]; then base="${DERIVED_FILE_DIR:?}/rml-freetype"; fi
 archive="$base/freetype.tar.xz"
 source="$base/freetype-$version"
 mkdir -p "$base"
@@ -20,7 +21,12 @@ if [ ! -f "$source/objs/.libs/libfreetype.a" ]; then
     sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
     CC="$(xcrun --sdk iphoneos --find clang) -arch arm64 -isysroot $sdk -miphoneos-version-min=16.0" \
     AR="$(xcrun --sdk iphoneos --find ar)" RANLIB="$(xcrun --sdk iphoneos --find ranlib)" \
-    ./configure --host=aarch64-apple-darwin --enable-static --disable-shared \
+    ./configure --build="$(sh ./builds/unix/config.guess)" --host=aarch64-apple-darwin \
+      --enable-static --disable-shared \
       --without-zlib --without-bzip2 --without-png --without-harfbuzz --without-brotli
+    # FreeType runs one build-machine tool, `apinames`, to write
+    # objs/ftexport.sym. Build it with the native compiler and generate the
+    # list on its own, before the parallel build: CI was killed at that step.
+    make -j 1 symbols_list CCexe=cc
     make -j "${FCAE_BUILD_JOBS:-2}"
 fi

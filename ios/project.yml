@@ -141,9 +141,10 @@ targets:
           - $(inherited)
           - $(SRCROOT)/../src_cpp/rmlui/Include
           - $(SRCROOT)/../src_cpp/rmlui/Source
-          - $(DERIVED_FILE_DIR)/rml-freetype/freetype-2.13.3/include
+          - $(FCAE_RML_FREETYPE_DIR)/freetype-2.13.3/include
+        FCAE_RML_FREETYPE_DIR: $(BUILD_DIR)/rml-freetype
         GCC_PREPROCESSOR_DEFINITIONS: ['$(inherited)', 'FCAE_HAVE_FREETYPE=1', 'FCAE_USE_SHEENBIDI=1', 'FCAE_USE_HARFBUZZ=1', 'SB_CONFIG_UNITY', 'FCAE_RMLUI_ENABLED=1', 'FCAE_RMLUI_METAL=1', 'RMLUI_FONT_ENGINE_FREETYPE', 'RMLUI_STATIC_LIB']
-        OTHER_LDFLAGS: ['$(inherited)', '-L$(DERIVED_FILE_DIR)/rml-freetype/freetype-2.13.3/objs/.libs', '-lfreetype']
+        OTHER_LDFLAGS: ['$(inherited)', '-L$(FCAE_RML_FREETYPE_DIR)/freetype-2.13.3/objs/.libs', '-lfreetype']
         PRODUCT_BUNDLE_IDENTIFIER: $(FCAE_BUNDLE_ID)
         PRODUCT_NAME: FCAE
         INFOPLIST_FILE: App-Info.plist

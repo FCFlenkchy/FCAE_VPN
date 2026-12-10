@@ -258,7 +258,7 @@ abstract class StageRmlUiAssets : DefaultTask() {
     }
 }
 
-val stageRmlUiAssets = tasks.register(StageRmlUiAssets::class) {
+val stageRmlUiAssets = tasks.register<StageRmlUiAssets>("stageRmlUiAssets") {
     documents.set(file("../../src_cpp/fcae_ui/rml"))
 }
 
