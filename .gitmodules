@@ -50,3 +50,6 @@
 [submodule "src_cpp/rmlui"]
 	path = src_cpp/rmlui
 	url = https://github.com/mikke89/RmlUi.git
+[submodule "core/psiphon-pion-webrtc"]
+	path = core/psiphon-pion-webrtc
+	url = https://github.com/Psiphon-Labs/pion-webrtc.git

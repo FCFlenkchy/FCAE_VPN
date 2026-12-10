@@ -432,6 +432,28 @@ fn assemble(
             local(&psiphon_src),
             local(&psiphon_src.join("replace/dtls"))
         ));
+        // Psiphon's pinned WebRTC fork still imports pion/transport/v4, but the
+        // graph's srtp.Config.BufferFactory is transport/v5 (pion moved the
+        // packetio types in webrtc >= v4.2.22); stage the fork with its
+        // imports on v5 so the struct literal type-checks. transport.Net's
+        // method set is identical in v4 and v5, so the v4 ice fork and
+        // Psiphon's SetNet callers still line up.
+        let webrtc_src = root.join("core/psiphon-pion-webrtc");
+        assert!(
+            webrtc_src.join("go.mod").is_file(),
+            "initialize Psiphon pion-webrtc submodule"
+        );
+        fcae_build::go::track_sources(&webrtc_src);
+        let staged = module.join("psiphon-pion-webrtc");
+        if staged.exists() {
+            std::fs::remove_dir_all(&staged).expect("clear Psiphon pion-webrtc staging");
+        }
+        copy_source_tree(&webrtc_src, &staged);
+        rewrite_transport_v5(&staged);
+        manifest.push_str(&format!(
+            "\nreplace github.com/Psiphon-Labs/pion-webrtc/v4 => {}\n",
+            local(&staged)
+        ));
     }
     for (enabled, directory, module_name) in [
         (xray, "xray", "github.com/xtls/xray-core"),
@@ -688,6 +710,40 @@ fn copy_source_tree(source: &Path, destination: &Path) {
             copy(&entry.path(), &destination.join(name));
         } else {
             panic!("unexpected non-regular entry in pinned sing-tun source");
+        }
+    }
+}
+
+fn rewrite_transport_v5(dir: &Path) {
+    for entry in std::fs::read_dir(dir).expect("read staged pion-webrtc") {
+        let entry = entry.expect("staged pion-webrtc entry");
+        let kind = entry.file_type().expect("staged pion-webrtc entry type");
+        let path = entry.path();
+        if kind.is_dir() {
+            rewrite_transport_v5(&path);
+        } else if kind.is_file() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name == "go.mod" || name.ends_with(".go") {
+                let content = std::fs::read_to_string(&path).unwrap_or_else(|error| {
+                    panic!("read staged pion-webrtc {}: {error}", path.display())
+                });
+                let rewritten = if name == "go.mod" {
+                    content.replace(
+                        "\tgithub.com/pion/transport/v4 v4.0.1\n",
+                        "\tgithub.com/pion/transport/v5 v5.1.6\n",
+                    )
+                } else {
+                    content.replace(
+                        "github.com/pion/transport/v4",
+                        "github.com/pion/transport/v5",
+                    )
+                };
+                if rewritten != content {
+                    std::fs::write(&path, rewritten)
+                        .expect("rewrite staged pion-webrtc transport imports");
+                }
+            }
         }
     }
 }
