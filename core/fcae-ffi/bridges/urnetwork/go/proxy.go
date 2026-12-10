@@ -17,7 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	ur "github.com/urnetwork/sdk"
+	ur "github.com/urnetwork/sdk/v2026"
 )
 
 type urSession struct {

@@ -33,8 +33,8 @@ import (
 	"unsafe"
 
 	"github.com/libp2p/go-netroute"
-	uc "github.com/urnetwork/connect"
-	ur "github.com/urnetwork/sdk"
+	uc "github.com/urnetwork/connect/v2026"
+	ur "github.com/urnetwork/sdk/v2026"
 )
 
 type urRequest struct {

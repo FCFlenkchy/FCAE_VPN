@@ -606,20 +606,25 @@ fn assemble(
     if cfg!(feature = "urnetwork") {
         // Dependency replacements are deliberately resolved by the archive's
         // main module, never by editing pinned submodule worktrees.
-        for (directory, name) in [
-            ("sdk", "github.com/urnetwork/sdk"),
-            ("glog", "github.com/urnetwork/glog"),
-            ("quic-go", "github.com/urnetwork/quic-go"),
-            ("goidenticons", "github.com/urnetwork/goidenticons"),
-            ("gvisor", "gvisor.dev/gvisor"),
+        for (directory, name, module_dir) in [
+            ("sdk", "github.com/urnetwork/sdk/v2026", "v2026"),
+            ("glog", "github.com/urnetwork/glog/v2026", ""),
+            ("quic-go", "github.com/urnetwork/quic-go/v2026", ""),
+            ("goidenticons", "github.com/urnetwork/goidenticons/v2026", ""),
+            ("gvisor", "gvisor.dev/gvisor", ""),
         ] {
             let source = root.join("core/urnetwork").join(directory);
+            let module_source = if module_dir.is_empty() {
+                source.clone()
+            } else {
+                source.join(module_dir)
+            };
             assert!(
-                source.join("go.mod").is_file(),
+                module_source.join("go.mod").is_file(),
                 "initialize URnetwork submodules"
             );
             fcae_build::go::track_sources(&source);
-            manifest.push_str(&format!("\nreplace {name} => {}\n", local(&source)));
+            manifest.push_str(&format!("\nreplace {name} => {}\n", local(&module_source)));
         }
         let source = root.join("core/urnetwork/connect");
         fcae_build::go::track_sources(&source);
@@ -627,7 +632,7 @@ fn assemble(
         if staged.exists() {
             std::fs::remove_dir_all(&staged).expect("clear URnetwork connect staging");
         }
-        copy_source_tree(&source, &staged);
+        copy_source_tree(&source.join("v2026"), &staged);
         let path = staged.join("egress.go");
         let original = std::fs::read_to_string(&path).expect("URnetwork egress source");
         let signature = "func egressControl(_ string, address string, c syscall.RawConn) error {";
@@ -642,7 +647,7 @@ fn assemble(
             "if index4 == 0 && index6 == 0 && fcaeEgressHook.Load() == nil {",
         );
         std::fs::write(path, format!("{patched}\nvar fcaeEgressHook atomic.Pointer[func(uintptr) error]\nfunc SetFCAEEgressControl(fn func(uintptr) error) {{ fcaeEgressHook.Store(&fn) }}\nfunc FCAEEgressControl(network, address string, raw syscall.RawConn) error {{ return egressControl(network, address, raw) }}\n")).expect("stage URnetwork host egress seam");
-        manifest.push_str(&format!("\nrequire github.com/urnetwork/sdk v0.0.0\nreplace github.com/urnetwork/connect => {}\nreplace github.com/pion/sctp => {}\n", local(&staged), local(&source.join("sctp"))));
+        manifest.push_str(&format!("\nrequire github.com/urnetwork/sdk/v2026 v2026.12.8-1119934620\nreplace github.com/urnetwork/connect/v2026 => {}\nreplace github.com/pion/sctp => {}\n", local(&staged), local(&source.join("sctp"))));
     }
     // Psiphon's quic-go fork decodes with qpack's pre-0.6 API; sing-box's and
     // Xray-core's forks require 0.6. MVS would hand all three 0.6.0, which

@@ -6,7 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	uc "github.com/urnetwork/connect"
+	uc "github.com/urnetwork/connect/v2026"
 	"golang.org/x/net/proxy"
 	"io"
 	"net"

@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	uc "github.com/urnetwork/connect"
+	uc "github.com/urnetwork/connect/v2026"
 )
 
 // One in-process URnetwork device is supported. The atomic gate is shared by
