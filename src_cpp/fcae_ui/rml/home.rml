@@ -33,6 +33,12 @@
 	     space on telemetry instead of on nothing. -->
 	<div id="layout">
 
+		<!-- Everything the page scrolls: the action row, the numbers, the
+		     transport card and the sponsor row. The navigation below is out of
+		     flow and stays pinned, so it is not in here. On a window too short
+		     for the content, this box scrolls with the wheel; before it, the
+		     content ran under the navigation with nothing to scroll. -->
+		<div id="home-scroll">
 		<!-- The connect control.
 
 		     One rhombus, cut across its horizontal diagonal: the upper
@@ -145,8 +151,17 @@
 					<div class="icon-button icon-sound off" id="sponsor-audio" title="Sponsor sound"></div>
 				</div>
 				<div id="sponsor-body">
-					<div id="sponsor-media-background" class="sponsor-media hidden"></div>
-					<div id="sponsor-media-foreground" class="sponsor-media hidden"></div>
+					<!-- The campaign's pictures are clipped by this box. It is
+					     square-cornered on purpose: RmlUi clips a square box with
+					     a scissor, which every renderer has, and clips a rounded
+					     one with a stencil mask, which two of the three do not --
+					     and a picture drawn at 160% of the card's height then ran
+					     out over the page. The rounded card is the body itself,
+					     which is not a clipper. -->
+					<div id="sponsor-clip">
+						<div id="sponsor-media-background" class="sponsor-media hidden"></div>
+						<div id="sponsor-media-foreground" class="sponsor-media hidden"></div>
+					</div>
 					<div id="sponsor-art">
 						<span class="sponsor-title" id="sponsor-title">Become a sponsor</span>
 						<span class="sponsor-message" id="sponsor-message">Click to learn more</span>
@@ -155,6 +170,7 @@
 			</div>
 
 		</div>
+		</div><!-- home-scroll -->
 
 	<!-- The protocol dialog, over the page: the route, and the chain of extra
 	     exits the session is carried through. RmlUi has no modal window, so this

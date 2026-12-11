@@ -78,7 +78,17 @@ static void install_rml_input(GLFWwindow* window) {
         if (fcae_ui_layer::UsingRmlUi()) { RmlGLFW::ProcessMouseButtonCallback(fcae_rmlui::Context(), button, action, mods); ui_request_redraw(); }
     });
     glfwSetScrollCallback(window, [](GLFWwindow* w, double, double y) {
-        if (fcae_ui_layer::UsingRmlUi()) { RmlGLFW::ProcessScrollCallback(fcae_rmlui::Context(), y, rml_modifiers(w)); ui_request_redraw(); }
+        if (fcae_ui_layer::UsingRmlUi()) {
+            const int mods = rml_modifiers(w);
+            // Shift with the wheel is the sideways wheel, as it is on the Dear
+            // ImGui page. The RmlUi helper forwards only the vertical one, and
+            // a log line wider than its panel is reached sideways.
+            if (mods & GLFW_MOD_SHIFT)
+                fcae_rmlui::Context()->ProcessMouseWheel(Rml::Vector2f((float)y, 0.0f), RmlGLFW::ConvertKeyModifiers(mods));
+            else
+                RmlGLFW::ProcessScrollCallback(fcae_rmlui::Context(), y, mods);
+            ui_request_redraw();
+        }
     });
     glfwSetKeyCallback(window, [](GLFWwindow*, int key, int, int action, int mods) {
         if (fcae_ui_layer::UsingRmlUi()) { RmlGLFW::ProcessKeyCallback(fcae_rmlui::Context(), key, action, mods); ui_request_redraw(); }

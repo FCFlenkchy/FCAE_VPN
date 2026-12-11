@@ -455,6 +455,16 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
     }
 #if FCAE_RMLUI_COMPILED
     if (fcae_ui_layer::UsingRmlUi() && fcae_rmlui::Context()) {
+        // A horizontal wheel, and Shift with the vertical one. The RmlUi Win32
+        // backend forwards only WM_MOUSEWHEEL, so nothing on this platform
+        // could scroll a log line wider than its panel; the Dear ImGui page
+        // swaps Shift+wheel to sideways by itself, and this does the same.
+        if (msg == WM_MOUSEHWHEEL || (msg == WM_MOUSEWHEEL && (GetKeyState(VK_SHIFT) & 0x8000))) {
+            const float delta = (float)(short)HIWORD(wParam) / (float)WHEEL_DELTA;
+            fcae_rmlui::Context()->ProcessMouseWheel(Rml::Vector2f(delta, 0.0f), RmlWin32::GetKeyModifierState());
+            ui_request_redraw();
+            return 0;
+        }
         const bool propagate=RmlWin32::WindowProcedure(fcae_rmlui::Context(),g_rml_ime,hWnd,msg,wParam,lParam);
         if ((msg>=WM_MOUSEFIRST && msg<=WM_MOUSELAST) || (msg>=WM_KEYFIRST && msg<=WM_KEYLAST) || (msg>=WM_IME_STARTCOMPOSITION && msg<=WM_IME_KEYLAST)) ui_request_redraw();
         if (!propagate) return 0;

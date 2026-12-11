@@ -18,19 +18,20 @@
  * heavier than a value separator, which is what keeps the page quiet.
  */
 
-/* Roboto, Vazirmatn and the monospace code face are loaded from the same
-   embedded font data as Dear ImGui. Symbols supplies only special icons. */
-@font-face {
-    font-family: Symbols;
-    src: url("Symbols.ttf");
-}
+/* Roboto, Vazirmatn and the monospace code face are loaded by the host from the
+   same embedded font data as Dear ImGui; the icons are bitmaps from
+   fcae_icons.h. There is no @font-face rule here. RmlUi opens an @font-face
+   `src` exactly as written -- it strips neither `url(...)` nor the quotes, and
+   does not join the document's directory -- so the rule that used to ask for
+   Symbols.ttf failed on every start and registered no face. Nothing on the
+   three pages uses that family: the icons are geometry, sized to the button. */
 
 /* ---------------------------------------------------------------- base -- */
 
 * {
 	font-family: FCAEText;
 	font-weight: 400;
-	font-size: 16px;
+	font-size: 16dp;
 	color: #e9eef8;
 	box-sizing: border-box;
 }
@@ -73,7 +74,7 @@ body {
 	width: 100%;
 	height: 100%;
 	/* Bottom padding clears the pinned navigation. */
-	padding: 18px 22px 78px 22px;
+	padding: 18dp 22dp 78dp 22dp;
 	/* A column with scrollers in it must be allowed to be shorter than its
 	   content: without this the page is as tall as the settings it holds, the
 	   sections run under the navigation, and the scrollers inside them can
@@ -88,7 +89,7 @@ body {
 	flex-direction: row;
 	align-items: center;
 	width: 100%;
-	height: 40px;
+	height: 40dp;
 }
 
 #brand {
@@ -102,9 +103,9 @@ body {
    header draws and the patch gains no binary asset. */
 #brand-mark {
 	display: block;
-	width: 26px;
-	height: 26px;
-	margin-right: 10px;
+	width: 26dp;
+	height: 26dp;
+	margin-right: 10dp;
 	/* The application's own icon, resolved from fcae_logo.h, which is generated
 	   from src_cpp/icon_1024.png -- the same bytes the Dear ImGui header draws.
 	   `fit: contain` and no radius: the decorator draws the whole picture inside
@@ -119,16 +120,16 @@ body {
    .icon-button.icon-* rules below. Its padding is what centres it: the button
    is 30 px around a 28 px bitmap, so anything more clips the picture. */
 #app-name {
-	font-size: 17px;
+	font-size: 17dp;
 	font-weight: 600;
-	letter-spacing: 0.2px;
-	margin-right: 10px;
+	letter-spacing: 0.2dp;
+	margin-right: 10dp;
 }
 
 #app-version {
-	font-size: 14px;
+	font-size: 14dp;
 	color: #6b7891;
-	letter-spacing: 0.1px;
+	letter-spacing: 0.1dp;
 }
 
 .spacer { flex: 1; }
@@ -138,46 +139,46 @@ body {
 	display: flex;
 	flex-direction: row;
 	align-items: center;
-	height: 30px;
-	padding: 0 12px;
-	border-radius: 15px;
+	height: 30dp;
+	padding: 0 12dp;
+	border-radius: 15dp;
 	background: rgba(53, 208, 127, 12%);
-	border-width: 1px;
+	border-width: 1dp;
 	border-color: rgba(53, 208, 127, 34%);
 }
 
 .pill .dot {
 	display: block;
-	width: 6px;
-	height: 6px;
-	margin-right: 8px;
-	border-radius: 3px;
+	width: 6dp;
+	height: 6dp;
+	margin-right: 8dp;
+	border-radius: 3dp;
 	background: #35d07f;
 }
 
 .pill .label {
-	font-size: 13px;
+	font-size: 13dp;
 	font-weight: 600;
-	letter-spacing: 0.3px;
+	letter-spacing: 0.3dp;
 	color: #79e3ab;
 }
 
 /* Icon buttons: circular, hairline, quiet until hovered. */
 .icon-button {
 	display: block;
-	width: 30px;
-	height: 30px;
-	margin-left: 8px;
-	border-radius: 15px;
+	width: 30dp;
+	height: 30dp;
+	margin-left: 8dp;
+	border-radius: 15dp;
 	/* The round buttons are controls too, so they take the same dark surface as
 	   the rest of them. They were a white wash, which on the artwork made them
 	   look like holes rather than buttons. */
 	background: #334155;
 	border-width: 0;
 	color: #e9eef8;
-	font-size: 15px;
+	font-size: 15dp;
 	text-align: center;
-	line-height: 28px;
+	line-height: 28dp;
 }
 
 .icon-button:hover {
@@ -193,12 +194,12 @@ body {
 /* One `decorator` each, not a shared rule then an override. RmlUi keeps every
    decorator declared on an element and paints them in order, so a base rule
    plus three overrides drew all four bitmaps on top of one another. */
-.icon-button.icon-help    { decorator: image( fcae://icon/help ); padding: 1px; }
-.icon-button.icon-refresh { decorator: image( fcae://icon/refresh ); padding: 1px; }
-.icon-button.icon-update  { decorator: image( fcae://icon/update ); padding: 1px; }
-.icon-button.icon-close   { decorator: image( fcae://icon/close ); padding: 1px; }
-.icon-button.icon-sound.off { decorator: image( fcae://icon/sound-off ); padding: 1px; }
-.icon-button.icon-sound.on { decorator: image( fcae://icon/sound-on ); padding: 1px; }
+.icon-button.icon-help    { decorator: image( fcae://icon/help ); padding: 1dp; }
+.icon-button.icon-refresh { decorator: image( fcae://icon/refresh ); padding: 1dp; }
+.icon-button.icon-update  { decorator: image( fcae://icon/update ); padding: 1dp; }
+.icon-button.icon-close   { decorator: image( fcae://icon/close ); padding: 1dp; }
+.icon-button.icon-sound.off { decorator: image( fcae://icon/sound-off ); padding: 1dp; }
+.icon-button.icon-sound.on { decorator: image( fcae://icon/sound-on ); padding: 1dp; }
 
 /* ------------------------------------------------------------ surfaces -- */
 
@@ -214,32 +215,32 @@ body {
 	   than there is the kind of difference that only shows in a side-by-side, and
 	   then shows everywhere. */
 	background: rgba(20, 23, 33, 86%);
-	border-width: 1px;
+	border-width: 1dp;
 	border-color: rgba(255, 255, 255, 9%);
 	border-top-color: rgba(255, 255, 255, 16%);
-	border-radius: 16px;
-	padding: 16px 18px;
+	border-radius: 16dp;
+	padding: 16dp 18dp;
 }
 
 /* The raised level: the element the eye should land on first. */
 .card.hero {
 	background: rgba(21, 28, 45, 92%);
-	border-width: 1px;
+	border-width: 1dp;
 	border-color: rgba(77, 156, 245, 26%);
 	border-top-color: rgba(140, 196, 255, 40%);
 }
 
 .card.tight {
-	padding: 4px 6px;
+	padding: 4dp 6dp;
 	/* A settings card is a list of rows; giving it a fixed gap between rows
 	   instead of 12px of dead padding above and below the list. */
 }
 
 /* Section caption: small, spaced, never competing with a value. */
 .caption {
-	font-size: 11px;
+	font-size: 11dp;
 	font-weight: 600;
-	letter-spacing: 1.1px;
+	letter-spacing: 1.1dp;
 	text-transform: uppercase;
 	color: #6b7891;
 }
@@ -250,39 +251,39 @@ body {
 	display: flex;
 	flex-direction: row;
 	align-items: center;
-	margin-top: 18px;
-	padding: 18px 20px;
+	margin-top: 18dp;
+	padding: 18dp 20dp;
 }
 
 #status-ring {
 	display: block;
-	width: 46px;
-	height: 46px;
-	margin-right: 16px;
-	border-radius: 23px;
+	width: 46dp;
+	height: 46dp;
+	margin-right: 16dp;
+	border-radius: 23dp;
 	background: rgba(53, 208, 127, 10%);
-	border-width: 1px;
+	border-width: 1dp;
 	border-color: rgba(53, 208, 127, 45%);
 	text-align: center;
-	line-height: 44px;
+	line-height: 44dp;
 	font-family: Symbols;
-	font-size: 17px;
+	font-size: 17dp;
 	color: #35d07f;
 }
 
 #status-text { display: flex; flex-direction: column; }
 #status-text .state {
-	font-size: 20px;
+	font-size: 20dp;
 	font-weight: 600;
-	letter-spacing: 0.2px;
+	letter-spacing: 0.2dp;
 }
 #status-text .state.connected { color: #4ee092; }
 #status-text .state.paused { color: #f0a44a; }
 #status-text .detail {
-	font-size: 13px;
+	font-size: 13dp;
 	color: #7c8aa2;
-	margin-top: 3px;
-	letter-spacing: 0.1px;
+	margin-top: 3dp;
+	letter-spacing: 0.1dp;
 }
 
 /* ----------------------------------------------------------- telemetry -- */
@@ -292,7 +293,7 @@ body {
    rule is a 3px left border; `border-left-color` on its own loses to the .card
    shorthand above it, so each tile carries its colour by name. */
 .card.metric {
-	border-left-width: 3px;
+	border-left-width: 3dp;
 	border-left-color: rgba(77, 176, 255, 75%);
 }
 
@@ -303,31 +304,31 @@ body {
 	display: flex;
 	flex-direction: row;
 	align-items: baseline;
-	gap: 6px;
-	margin: 6px 0 2px 0;
+	gap: 6dp;
+	margin: 6dp 0 2dp 0;
 }
 
 /* The number carries the weight; the unit sits beside it, quieter. */
 .metric .value {
-	font-size: 30px;
+	font-size: 30dp;
 	font-weight: 600;
-	letter-spacing: -0.5px;
+	letter-spacing: -0.5dp;
 	color: #e9eef8;
 }
 
 .metric .unit {
-	font-size: 14px;
+	font-size: 14dp;
 	font-weight: 500;
 	color: #8b98ae;
 }
 
 .metric .foot {
-	margin-top: 2px;
-	font-size: 12.5px;
+	margin-top: 2dp;
+	font-size: 12.5dp;
 	color: #8b98ae;
 }
 
-.metric .caption { font-size: 11px; letter-spacing: 1px; }
+.metric .caption { font-size: 11dp; letter-spacing: 1dp; }
 
 .value.accent-blue { color: #7cc0ff; }
 .value.accent-green { color: #59e0a0; }
@@ -338,7 +339,7 @@ body {
 #selects {
 	display: flex;
 	flex-direction: row;
-	margin-top: 12px;
+	margin-top: 12dp;
 	width: 100%;
 }
 
@@ -346,8 +347,8 @@ body {
 	display: flex;
 	flex-direction: column;
 	flex: 1;
-	padding: 12px 18px;
-	margin-right: 12px;
+	padding: 12dp 18dp;
+	margin-right: 12dp;
 }
 
 #selects .field.last { margin-right: 0; }
@@ -357,15 +358,15 @@ body {
 	flex-direction: row;
 	align-items: center;
 	width: 100%;
-	height: 34px;
-	margin-top: 8px;
-	padding: 0 12px;
+	height: 34dp;
+	margin-top: 8dp;
+	padding: 0 12dp;
 	background: #0e1421;
-	border-width: 1px;
+	border-width: 1dp;
 	border-color: rgba(255, 255, 255, 14%);
-	border-radius: 9px;
+	border-radius: 9dp;
 	color: #e9eef8;
-	font-size: 15px;
+	font-size: 15dp;
 }
 
 .combo:hover {
@@ -373,13 +374,13 @@ body {
 	border-color: rgba(77, 156, 245, 55%);
 }
 
-.combo .value { flex: 1; text-align: left; font-size: 15px; }
+.combo .value { flex: 1; text-align: left; font-size: 15dp; }
 /* The chevron is drawn, not typed: the Symbol font's triangle at this size was
    a smudge, and this theme draws its arrows as strokes anyway. */
 .combo .chevron {
-	width: 16px;
-	height: 16px;
-	margin-left: 8px;
+	width: 16dp;
+	height: 16dp;
+	margin-left: 8dp;
 	flex: none;
 	decorator: image( fcae://icon/chevron-down );
 }
@@ -397,11 +398,11 @@ body {
 	z-index: 30;
 	display: flex;
 	flex-direction: column;
-	padding: 6px;
-	margin-top: 4px;
+	padding: 6dp;
+	margin-top: 4dp;
 	background: #131826;
-	border-radius: 10px;
-	border-width: 1px;
+	border-radius: 10dp;
+	border-width: 1dp;
 	border-color: rgba(255, 255, 255, 14%);
 	/* A list taller than the window is a list with no bottom: the twelve
 	   protocols are about 400 px, so it scrolls, and it never grows past the
@@ -435,20 +436,20 @@ body {
 	margin-bottom: 0;
 }
 
-.field-row .field + .field { margin-left: 12px; }
+.field-row .field + .field { margin-left: 12dp; }
 
 #transport-line-row {
 	display: flex;
 	flex-direction: row;
 	align-items: center;
-	margin-top: 10px;
+	margin-top: 10dp;
 }
 
 #transport-line-row .tool-button {
-	height: 28px;
-	line-height: 26px;
-	font-size: 12.5px;
-	padding: 0 12px;
+	height: 28dp;
+	line-height: 26dp;
+	font-size: 12.5dp;
+	padding: 0 12dp;
 }
 
 /* Info, in the middle of the card, with a rule running either side of it out to
@@ -457,24 +458,24 @@ body {
    `flex: 1` and equal width, so Info stays on the card's centre line. */
 #transport-line-row .row-rule {
 	flex: 1 1 auto;
-	height: 1px;
-	min-width: 12px;
-	margin: 0 10px;
+	height: 1dp;
+	min-width: 12dp;
+	margin: 0 10dp;
 	background: rgba(255, 255, 255, 10%);
 }
 .field-row .info-button {
 	flex: none;
-	width: 150px;
-	height: 30px;
+	width: 150dp;
+	height: 30dp;
 	margin: 0;
 	padding: 0;
 	text-align: center;
-	line-height: 28px;
-	font-size: 12.5px;
+	line-height: 28dp;
+	font-size: 12.5dp;
 	background: #0e1421;
-	border-width: 1px;
+	border-width: 1dp;
 	border-color: rgba(255, 255, 255, 14%);
-	border-radius: 8px;
+	border-radius: 8dp;
 }
 
 .field-row .info-button:hover {
@@ -492,7 +493,7 @@ body {
    the button beside it is the way in. */
 #transport-line-row .transport-line {
 	color: #8b98ae;
-	font-size: 12.5px;
+	font-size: 12.5dp;
 }
 
 .menu.hidden { display: none; }
@@ -506,11 +507,11 @@ body {
 	display: flex;
 	flex-direction: row;
 	align-items: center;
-	height: 34px;
-	padding: 0 10px;
-	border-radius: 7px;
+	height: 34dp;
+	padding: 0 10dp;
+	border-radius: 7dp;
 	color: #c3cddd;
-	font-size: 14px;
+	font-size: 14dp;
 }
 
 .menu-item span { color: #c3cddd; }
@@ -530,17 +531,17 @@ body {
 /* Primary action: filled, the only saturated element above the fold. */
 .button-primary {
 	display: block;
-	height: 40px;
-	padding: 0 22px;
-	border-radius: 10px;
+	height: 40dp;
+	padding: 0 22dp;
+	border-radius: 10dp;
 	background: #4d9cf5;
-	border-width: 1px;
+	border-width: 1dp;
 	border-color: rgba(255, 255, 255, 18%);
 	color: #06101d;
-	font-size: 15px;
+	font-size: 15dp;
 	font-weight: 600;
-	letter-spacing: 0.3px;
-	line-height: 38px;
+	letter-spacing: 0.3dp;
+	line-height: 38dp;
 	text-align: center;
 }
 
@@ -548,16 +549,16 @@ body {
 
 .button-ghost {
 	display: block;
-	height: 40px;
-	padding: 0 18px;
-	margin-left: 10px;
-	border-radius: 10px;
+	height: 40dp;
+	padding: 0 18dp;
+	margin-left: 10dp;
+	border-radius: 10dp;
 	background: rgba(255, 255, 255, 5%);
-	border-width: 1px;
+	border-width: 1dp;
 	border-color: rgba(255, 255, 255, 10%);
 	color: #b9c5d9;
-	font-size: 15px;
-	line-height: 38px;
+	font-size: 15dp;
+	line-height: 38dp;
 	text-align: center;
 }
 
@@ -568,17 +569,17 @@ body {
 
 .button-danger {
 	display: block;
-	height: 40px;
-	padding: 0 22px;
-	border-radius: 10px;
+	height: 40dp;
+	padding: 0 22dp;
+	border-radius: 10dp;
 	background: rgba(242, 86, 75, 88%);
-	border-width: 1px;
+	border-width: 1dp;
 	border-color: rgba(255, 255, 255, 16%);
 	color: #ffffff;
-	font-size: 15px;
+	font-size: 15dp;
 	font-weight: 600;
-	letter-spacing: 0.3px;
-	line-height: 38px;
+	letter-spacing: 0.3dp;
+	line-height: 38dp;
 	text-align: center;
 }
 
@@ -590,11 +591,11 @@ body {
    two stacked fields. Different weights, one grid. */
 
 .sponsor-link {
-	font-size: 13px;
+	font-size: 13dp;
 	color: #6ea9f0;
 	text-decoration: none;
-	margin-right: 10px;
-	letter-spacing: 0.1px;
+	margin-right: 10dp;
+	letter-spacing: 0.1dp;
 }
 
 .sponsor-link:hover { color: #9cc8ff; }
@@ -620,20 +621,20 @@ body {
 	   window, not a floating pill in the middle of it. The two layers have to
 	   agree on where the three tabs are, and the lower layer has always drawn
 	   them edge to edge. */
-	left: 20px;
-	right: 20px;
+	left: 20dp;
+	right: 20dp;
 	width: auto;
 	/* Pinned, not in the flow. As the last flow item it sat below the settings
 	   scroller, so any page content that overflowed its box dragged the
 	   navigation down with it. Out of flow it cannot be moved by page content,
 	   and #main reserves room for it with its bottom padding. */
 	position: absolute;
-	bottom: 14px;
+	bottom: 14dp;
 	flex: none;
-	padding: 6px;
-	border-radius: 14px;
+	padding: 6dp;
+	border-radius: 14dp;
 	background: rgba(9, 13, 21, 96%);
-	border-width: 1px;
+	border-width: 1dp;
 	border-color: rgba(255, 255, 255, 8%);
 	border-top-color: rgba(255, 255, 255, 5%);
 	z-index: 10;
@@ -643,10 +644,10 @@ body {
    rather than as three buttons on the artwork. */
 #nav-frame {
 	position: absolute;
-	left: 20px;
-	right: 20px;
-	bottom: 58px;
-	height: 1px;
+	left: 20dp;
+	right: 20dp;
+	bottom: 58dp;
+	height: 1dp;
 	background: rgba(95, 112, 143, 185);
 }
 
@@ -655,15 +656,15 @@ body {
 	align-items: center;
 	justify-content: center;
 	flex: 1;
-	height: 38px;
-	margin-right: 6px;
-	border-radius: 10px;
+	height: 38dp;
+	margin-right: 6dp;
+	border-radius: 10dp;
 	background: transparent;
-	border-width: 1px;
+	border-width: 1dp;
 	border-color: transparent;
 	color: #93a1b8;
-	font-size: 14px;
-	letter-spacing: 0.2px;
+	font-size: 14dp;
+	letter-spacing: 0.2dp;
 }
 
 .nav-button.last { margin-right: 0; }
@@ -689,13 +690,13 @@ body {
 
 /* ------------------------------------------------------------- settings -- */
 
-.section-title.spaced { margin-top: 16px; }
+.section-title.spaced { margin-top: 16dp; }
 
 /* A row: label left, control right, hairline between rows. */
 
 /* A control inside a row is sized by the row, not by the card width. */
 .row .combo {
-	width: 210px;
+	width: 210dp;
 	flex: 0 0 auto;
 	margin-top: 0;
 }
@@ -704,7 +705,7 @@ body {
    is the same 34px as the combo beside it and carries no extra top margin. */
 .row .segmented {
 	flex: 0 0 auto;
-	height: 34px;
+	height: 34dp;
 	margin: 0;
 }
 
@@ -718,12 +719,12 @@ body {
 	position: relative;
 	flex: none;
 	box-sizing: border-box;
-	width: 46px;
-	height: 26px;
-	margin: auto 0 auto 12px;
-	border-radius: 13px;
+	width: 46dp;
+	height: 26dp;
+	margin: auto 0 auto 12dp;
+	border-radius: 13dp;
 	background: #262f42;
-	border-width: 1px;
+	border-width: 1dp;
 	border-color: rgba(255, 255, 255, 10%);
 }
 
@@ -733,11 +734,11 @@ body {
 	display: block;
 	position: absolute;
 	box-sizing: border-box;
-	top: 3px;
-	left: 3px;
-	width: 18px;
-	height: 18px;
-	border-radius: 9px;
+	top: 3dp;
+	left: 3dp;
+	width: 18dp;
+	height: 18dp;
+	border-radius: 9dp;
 	background: #ced7e6;
 }
 
@@ -747,17 +748,17 @@ body {
 }
 
 /* 46 - 2 border - 18 knob - 3 inset = 23. */
-.toggle.on .knob { left: 23px; background: #ffffff; }
+.toggle.on .knob { left: 23dp; background: #ffffff; }
 
 /* Segmented control: mutually exclusive choices as one pill. */
 .segmented {
 	display: flex;
 	flex-direction: row;
-	height: 32px;
-	padding: 3px;
-	border-radius: 9px;
+	height: 32dp;
+	padding: 3dp;
+	border-radius: 9dp;
 	background: rgba(255, 255, 255, 5%);
-	border-width: 1px;
+	border-width: 1dp;
 	border-color: rgba(255, 255, 255, 9%);
 }
 
@@ -765,12 +766,12 @@ body {
 	display: flex;
 	align-items: center;
 	justify-content: center;
-	height: 24px;
-	padding: 0 12px;
-	border-radius: 7px;
-	font-size: 13px;
+	height: 24dp;
+	padding: 0 12dp;
+	border-radius: 7dp;
+	font-size: 13dp;
 	color: #93a1b8;
-	letter-spacing: 0.1px;
+	letter-spacing: 0.1dp;
 }
 
 .segmented .segment.on {
@@ -785,38 +786,38 @@ body {
    the picture's name and a small x that forgets it -- the same two actions the
    Dear ImGui list offers, drawn the way this page draws a list. */
 #background-preset {
-	width: 210px;
-	height: 30px;
+	width: 210dp;
+	height: 30dp;
 	flex: none;
 }
 
 #background-preset .segment {
-	font-size: 12.5px;
-	padding: 0 10px;
+	font-size: 12.5dp;
+	padding: 0 10dp;
 }
 
 .background-images {
 	display: block;
 	width: 100%;
-	margin: 2px 0 6px 0;
+	margin: 2dp 0 6dp 0;
 }
 
 .background-chip {
 	display: inline-block;
-	height: 26px;
-	margin: 0 6px 6px 0;
-	padding: 0 8px;
-	border-radius: 8px;
+	height: 26dp;
+	margin: 0 6dp 6dp 0;
+	padding: 0 8dp;
+	border-radius: 8dp;
 	background: rgba(255, 255, 255, 4%);
-	border-width: 1px;
+	border-width: 1dp;
 	border-color: rgba(255, 255, 255, 8%);
 	color: #9aa7bd;
-	font-size: 12px;
-	line-height: 24px;
+	font-size: 12dp;
+	line-height: 24dp;
 }
 
 .background-chip .name { color: #b9c5d9; }
-.background-chip .remove { margin-left: 8px; color: #7d8aa1; }
+.background-chip .remove { margin-left: 8dp; color: #7d8aa1; }
 .background-chip .remove:hover { color: #f2564b; }
 
 .background-chip.on {
@@ -826,19 +827,19 @@ body {
 
 .background-chip.on .name { color: #cfe3ff; }
 
-.background-row { height: 32px; }
+.background-row { height: 32dp; }
 
 .background-row .label.subtle {
 	color: #7b8798;
-	font-size: 12px;
+	font-size: 12dp;
 	letter-spacing: 0;
 }
 
 .button-ghost.small {
-	height: 28px;
-	line-height: 26px;
-	padding: 0 12px;
-	font-size: 12.5px;
+	height: 28dp;
+	line-height: 26dp;
+	padding: 0 12dp;
+	font-size: 12.5dp;
 	margin-left: 0;
 }
 
@@ -847,19 +848,19 @@ body {
 	display: flex;
 	align-items: center;
 	width: 100%;
-	height: 36px;
-	padding: 0 12px;
-	border-radius: 9px;
+	height: 36dp;
+	padding: 0 12dp;
+	border-radius: 9dp;
 	background: rgba(255, 255, 255, 4%);
-	border-width: 1px;
+	border-width: 1dp;
 	border-color: rgba(255, 255, 255, 9%);
 }
 
 .text-field .placeholder {
-	font-size: 14px;
+	font-size: 14dp;
 	color: #5f6c85;
 	font-family: FCAECode;
-	letter-spacing: 0.1px;
+	letter-spacing: 0.1dp;
 }
 
 /* The same well as an <input>, which is what a bound text field is.
@@ -869,17 +870,17 @@ body {
    not on the container. */
 input.text-field {
 	display: inline-block;
-	height: 36px;
-	line-height: 34px;
+	height: 36dp;
+	line-height: 34dp;
 	box-sizing: border-box;
-	padding: 0 12px;
+	padding: 0 12dp;
 	color: #e9eef8;
-	font-size: 14px;
+	font-size: 14dp;
 	font-family: FCAECode;
 	background: rgba(255, 255, 255, 4%);
-	border-width: 1px;
+	border-width: 1dp;
 	border-color: rgba(255, 255, 255, 9%);
-	border-radius: 9px;
+	border-radius: 9dp;
 	caret-color: #4d9cf5;
 }
 
@@ -895,35 +896,35 @@ input.text-field:focus {
 /* A port box and its switch, side by side in a row. */
 
 input.text-field.port {
-	width: 72px;
+	width: 72dp;
 	text-align: center;
 }
 
 /* Narrow enough to sit beside a label in a row. */
 input.text-field.narrow {
-	width: 110px;
+	width: 110dp;
 }
 
 .note {
 	display: block;
-	font-size: 12px;
+	font-size: 12dp;
 	color: #6b7891;
-	margin: 8px 0 0 4px;
-	letter-spacing: 0.1px;
+	margin: 8dp 0 0 4dp;
+	letter-spacing: 0.1dp;
 }
 
 .chip {
 	display: inline-block;
-	padding: 2px 8px;
-	margin-left: 6px;
-	border-radius: 6px;
+	padding: 2dp 8dp;
+	margin-left: 6dp;
+	border-radius: 6dp;
 	background: rgba(242, 86, 75, 22%);
-	border-width: 1px;
+	border-width: 1dp;
 	border-color: rgba(242, 86, 75, 45%);
 	color: #ff9d94;
-	font-size: 11px;
+	font-size: 11dp;
 	font-weight: 600;
-	letter-spacing: 0.5px;
+	letter-spacing: 0.5dp;
 }
 
 /* ----------------------------------------------------------------- logs -- */
@@ -932,34 +933,34 @@ input.text-field.narrow {
 	display: flex;
 	flex-direction: row;
 	align-items: center;
-	margin-top: 16px;
-	height: 38px;
+	margin-top: 16dp;
+	height: 38dp;
 }
 
 #log-toolbar .label {
-	font-size: 14px;
+	font-size: 14dp;
 	color: #b9c5d9;
-	margin: 0 14px 0 10px;
+	margin: 0 14dp 0 10dp;
 }
 
 .tool-button {
 	display: block;
-	height: 32px;
-	padding: 0 12px;
-	margin-right: 8px;
-	border-radius: 8px;
+	height: 32dp;
+	padding: 0 12dp;
+	margin-right: 8dp;
+	border-radius: 8dp;
 	/* One dark control surface for every quiet control on the page -- Info, the
 	   Chain button, Clear and Copy all. It used to be 13% white, which sat at
 	   almost the same value as the artwork behind it: a row of controls that are
 	   supposed to be readable became a row of pale grey boxes. Dark, one step
 	   under the panel they sit on, with a hairline to say where they end. */
 	background: #0e1421;
-	border-width: 1px;
+	border-width: 1dp;
 	border-color: rgba(255, 255, 255, 14%);
 	color: #e2e9f5;
-	font-size: 13px;
-	line-height: 30px;
-	letter-spacing: 0.2px;
+	font-size: 13dp;
+	line-height: 30dp;
+	letter-spacing: 0.2dp;
 }
 
 .tool-button.last { margin-right: 0; }
@@ -976,40 +977,44 @@ input.text-field.narrow {
    arrive, monospace so columns of similar text line up. */
 #log-panel {
 	display: block;
-	height: 468px;
-	margin-top: 10px;
-	padding: 12px 14px;
-	border-radius: 12px;
+	height: 468dp;
+	margin-top: 10dp;
+	padding: 12dp 14dp;
+	border-radius: 12dp;
 	/* The same panel tone the Home page's cards carry, one step darker because
 	   it is a well the text sits in rather than a card standing on the page. */
 	background: rgba(16, 19, 28, 88%);
-	border-width: 1px;
+	border-width: 1dp;
 	border-color: rgba(255, 255, 255, 7%);
 	overflow-y: auto;
+	/* A log line is never wrapped: it is one event, and a wrapped one hides
+	   the start of the next. A line longer than the panel is reached by
+	   scrolling sideways, the way the Dear ImGui log does it. */
+	overflow-x: auto;
 }
 
 .log-line {
 	display: flex;
 	align-items: baseline;
 	width: 100%;
-	min-height: 26px;
+	min-height: 26dp;
 	font-family: FCAECode;
-	font-size: 13px;
-	line-height: 18px;
-	letter-spacing: 0.1px;
+	font-size: 13dp;
+	line-height: 18dp;
+	letter-spacing: 0.1dp;
 }
 
 .log-line .time {
 	color: #4c586e;
-	margin-right: 12px;
+	margin-right: 12dp;
 }
 
 .log-line .tag {
 	display: block;
-	width: 16px;
-	margin-right: 10px;
+	width: 16dp;
+	margin-right: 10dp;
 	font-family: FCAECode;
-	font-size: 12.5px;
+	font-size: 12.5dp;
 	color: #5f6c85;
 }
 
@@ -1017,7 +1022,17 @@ input.text-field.narrow {
 .log-line .tag.warn { color: #f0a44a; }
 .log-line .tag.error { color: #f2564b; }
 
-.log-line .text { flex: 1; color: #b6c2d6; }
+/* The message. The host writes it as `.log-text`; `.text` is what the sample
+   lines in the document carry, and both are styled so neither can fall back to
+   the theme's base ink. `flex: none` with `white-space: pre` sizes the span to
+   its text -- a `flex: 1` span would be as wide as the row and the text would
+   overflow a box that is not its own, which the panel's sideways scroll then
+   has to infer from ink overflow instead of from the row. */
+.log-line .text, .log-line .log-text {
+	flex: none;
+	white-space: pre;
+	color: #b6c2d6;
+}
 
 /* A selected row, and the two rows where the gesture really started and
    stopped. RmlUi has no text selection of its own -- it selects inside form
@@ -1034,37 +1049,37 @@ input.text-field.narrow {
 	top: 0;
 	height: 100%;
 	background: rgba(77, 156, 245, 58%);
-	border-radius: 2px;
+	border-radius: 2dp;
 	z-index: -1;
 }
 
-.log-line.err .text { color: #ffb3ac; }
+.log-line.err .text, .log-line.err .log-text { color: #ffb3ac; }
 
 #log-footer {
 	display: flex;
 	flex-direction: row;
 	align-items: center;
-	margin-top: 12px;
-	height: 40px;
+	margin-top: 12dp;
+	height: 40dp;
 }
 
-#log-footer .caption { margin-right: 12px; font-size: 14px; }
+#log-footer .caption { margin-right: 12dp; font-size: 14dp; }
 
 /* The footer's own two labels and the jump button. The count states what the
    panel holds; the follow word says whether the view is live, in the same
    green/amber the Dear ImGui footer uses; the button is a target only when the
    view has been scrolled away, and is dimmed when it would do nothing. */
 #log-footer #log-count {
-	font-size: 13.5px;
+	font-size: 13.5dp;
 	color: #95a3ba;
-	letter-spacing: 0.2px;
+	letter-spacing: 0.2dp;
 }
 
 #log-footer #log-follow {
-	margin-left: 12px;
-	font-size: 13.5px;
+	margin-left: 12dp;
+	font-size: 13.5dp;
 	color: #58c78d;
-	letter-spacing: 0.2px;
+	letter-spacing: 0.2dp;
 }
 
 /* Off, and off because the view moved rather than because the switch is off:
@@ -1081,7 +1096,7 @@ input.text-field.narrow {
 #log-panel {
 	height: auto;
 	flex: 1 1 0%;
-	min-height: 220px;
+	min-height: 220dp;
 }
 
 /* ---------------------------------------------------------------- misc -- */
@@ -1090,22 +1105,22 @@ input.text-field.narrow {
 	display: flex;
 	flex-direction: row;
 	align-items: center;
-	margin-top: 12px;
-	height: 28px;
-	padding: 0 14px;
-	border-radius: 9px;
+	margin-top: 12dp;
+	height: 28dp;
+	padding: 0 14dp;
+	border-radius: 9dp;
 	background: rgba(10, 14, 23, 82%);
-	border-width: 1px;
+	border-width: 1dp;
 	border-color: rgba(255, 255, 255, 5%);
 }
 
 .statusbar .text {
 	font-family: FCAECode;
-	font-size: 11.5px;
+	font-size: 11.5dp;
 	/* Was #5f6c85, about 3:1 over the scrim -- below the 4.5:1 floor that dark
 	   interfaces fail on most often. This line is operational, not decoration. */
 	color: #93a1b8;
-	letter-spacing: 0.1px;
+	letter-spacing: 0.1dp;
 }
 
 /* ---------------------------------------------------------------- layout -- */
@@ -1117,7 +1132,7 @@ input.text-field.narrow {
 	display: flex;
 	flex-direction: column;
 	flex: 1;
-	margin-top: 14px;
+	margin-top: 14dp;
 	min-height: 0;
 }
 
@@ -1132,11 +1147,27 @@ input.text-field.narrow {
    space through auto margins -- so the growing child is the one that holds the
    cards, and the row after it is simply carried to the bottom. */
 #lower { flex: 1 1 auto; }
-#sponsor-card { margin-top: 12px; flex: none; }
+#sponsor-card { margin-top: 12dp; flex: none; }
 #layout { justify-content: flex-start; }
-#nav { margin-top: 12px; }
+#nav { margin-top: 12dp; }
 
-#status { margin-bottom: 14px; }
+/* Everything the Home page scrolls: the action row, the numbers, the
+   transport card and the sponsor row. It is the one child of #layout and keeps
+   the column #layout used to be, so on a window taller than the content the
+   cards keep their height and the slack still collects at the bottom. On a
+   window too short for them the box scrolls with the wheel, where before the
+   content ran under the navigation with nothing to scroll. The navigation is
+   out of flow and stays pinned. */
+#home-scroll {
+	display: flex;
+	flex-direction: column;
+	justify-content: flex-start;
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow-y: auto;
+}
+
+#status { margin-bottom: 14dp; }
 
 /* ------------------------------------------------------ connect control -- */
 
@@ -1153,8 +1184,8 @@ input.text-field.narrow {
 	   does not, and the space it used to take was a fifth of the window spent on
 	   nothing but background. */
 	flex: none;
-	margin-bottom: 16px;
-	padding-top: 2px;
+	margin-bottom: 16dp;
+	padding-top: 2dp;
 }
 
 /* ---------------------------------------------------------------- rates -- */
@@ -1171,7 +1202,7 @@ input.text-field.narrow {
 	flex-direction: row;
 	width: 100%;
 	align-items: stretch;
-	margin-bottom: 12px;
+	margin-bottom: 12dp;
 }
 
 /* The two buttons: Info, then the update state, stacked in the strip's right
@@ -1180,8 +1211,8 @@ input.text-field.narrow {
    the update pill had nowhere to sit under it otherwise. */
 #action-column {
 	flex: none;
-	width: 128px;
-	margin-left: 10px;
+	width: 128dp;
+	margin-left: 10dp;
 	display: flex;
 	flex-direction: column;
 	justify-content: center;
@@ -1189,7 +1220,7 @@ input.text-field.narrow {
 
 #action-column .tool-button {
 	width: 100%;
-	margin: 0 0 8px 0;
+	margin: 0 0 8dp 0;
 	text-align: center;
 	padding: 0;
 }
@@ -1203,7 +1234,7 @@ input.text-field.narrow {
 #action-column .pill {
 	justify-content: center;
 	width: 100%;
-	height: 32px;
+	height: 32dp;
 	padding: 0;
 }
 
@@ -1216,14 +1247,14 @@ input.text-field.narrow {
 	   number and a total -- three lines of type -- and the shape that used to
 	   sit behind them was spending forty pixels of the page on a picture. */
 	height: auto;
-	min-height: 68px;
-	border-radius: 12px;
+	min-height: 68dp;
+	border-radius: 12dp;
 	/* One surface for the three of them, the same tone as every other panel on
 	   the page. The rows are divided by a hairline each, which is the whole
 	   visual grammar of this theme: no tiles, no coloured bands, nothing that
 	   has to be decoded before the numbers can be read. */
 	background: rgba(16, 19, 28, 88%);
-	border-width: 1px;
+	border-width: 1dp;
 	border-color: rgba(255, 255, 255, 7%);
 	overflow: hidden;
 }
@@ -1238,12 +1269,12 @@ input.text-field.narrow {
 	flex-direction: column;
 	justify-content: center;
 	flex: 1 1 33.33%;
-	padding: 10px 16px 10px 18px;
+	padding: 10dp 16dp 10dp 18dp;
 	min-width: 0;
 }
 
 .third + .third {
-	border-left-width: 1px;
+	border-left-width: 1dp;
 	border-left-color: rgba(255, 255, 255, 9%);
 }
 
@@ -1254,12 +1285,12 @@ input.text-field.narrow {
    a rule that parses to nothing and draws nothing. */
 .third .accent {
 	position: absolute;
-	left: 10px;
+	left: 10dp;
 	top: 50%;
-	margin-top: -14px;
-	width: 2px;
-	height: 28px;
-	border-radius: 1px;
+	margin-top: -14dp;
+	width: 2dp;
+	height: 28dp;
+	border-radius: 1dp;
 }
 
 .third-down .accent { background: #4db0ff; }
@@ -1267,8 +1298,8 @@ input.text-field.narrow {
 .third-up .accent   { background: #f5b05a; }
 
 .third .caption {
-	font-size: 10.5px;
-	letter-spacing: 1px;
+	font-size: 10.5dp;
+	letter-spacing: 1dp;
 	/* The caption takes its cell's colour, like the bar and the number: one
 	   fact, three parts. Grey made it look like a heading for the strip. */
 	color: #7d8aa1;
@@ -1282,21 +1313,21 @@ input.text-field.narrow {
 	display: flex;
 	flex-direction: row;
 	align-items: baseline;
-	gap: 5px;
-	margin: 2px 0 1px 0;
+	gap: 5dp;
+	margin: 2dp 0 1dp 0;
 }
 
 .third .value {
-	font-size: 22px;
+	font-size: 22dp;
 	font-weight: 600;
-	letter-spacing: -0.4px;
+	letter-spacing: -0.4dp;
 	color: #e9eef8;
 }
 
 /* The unit is part of the reading, not a caption: "KB/s" in the number's own
    colour at a lighter weight, "ms" the same, so the value and its unit are one
    phrase instead of a number and an afterthought. */
-.third .unit { font-size: 12px; }
+.third .unit { font-size: 12dp; }
 .third-down .unit { color: #8fc8f7; }
 .third-up .unit   { color: #f3cb92; }
 .third-rtt .unit  { color: #9ae4bd; }
@@ -1309,7 +1340,7 @@ input.text-field.narrow {
 .third-rtt .value  { color: #46e096; }
 /* The totals are the same measurement as the rate above them, so they carry the
    same colour, dimmed: grey made them read as a different kind of fact. */
-.third .foot { font-size: 11.5px; }
+.third .foot { font-size: 11.5dp; }
 .third-down .foot { color: #4d90cf; }
 .third-up .foot   { color: #c08b46; }
 .third-rtt .foot  { color: #8b98ae; }
@@ -1345,40 +1376,40 @@ input.text-field.narrow {
 }
 
 #detail {
-	padding: 16px 18px;
+	padding: 16dp 18dp;
 }
 
 #activity-card {
 	flex: 1;
-	margin-top: 12px;
-	padding: 14px 16px;
+	margin-top: 12dp;
+	padding: 14dp 16dp;
 	min-height: 0;
 }
 
 #activity {
 	display: flex;
 	flex-direction: column;
-	margin-top: 10px;
+	margin-top: 10dp;
 }
 
 .activity-line {
 	display: flex;
 	flex-direction: row;
-	margin-bottom: 7px;
+	margin-bottom: 7dp;
 }
 
 .activity-line.last { margin-bottom: 0; }
 
 .activity-time {
 	font-family: FCAECode;
-	font-size: 10.5px;
+	font-size: 10.5dp;
 	color: #6b7891;
-	margin-right: 8px;
+	margin-right: 8dp;
 }
 
 .activity-text {
 	font-family: FCAECode;
-	font-size: 10.5px;
+	font-size: 10.5dp;
 	color: #b9c4d6;
 	white-space: nowrap;
 	overflow: hidden;
@@ -1397,9 +1428,9 @@ input.text-field.narrow {
 #transport-block {
 	display: flex;
 	flex-direction: column;
-	padding: 14px 16px;
-	margin-top: 12px;
-	margin-bottom: 12px;
+	padding: 14dp 16dp;
+	margin-top: 12dp;
+	margin-bottom: 12dp;
 	width: 100%;
 }
 
@@ -1410,24 +1441,24 @@ input.text-field.narrow {
 #transport-buttons {
 	display: flex;
 	flex-direction: row;
-	margin-bottom: 10px;
+	margin-bottom: 10dp;
 }
 
 .frame-button {
 	display: block;
 	flex: 1 1 auto;
-	height: 38px;
-	margin-right: 10px;
-	border-radius: 9px;
+	height: 38dp;
+	margin-right: 10dp;
+	border-radius: 9dp;
 	/* The same dark control surface as the quiet buttons on Home: every control
 	   that is not a coloured action is #0e1421 with a hairline, so a page of them
 	   reads as one family instead of as a page of grey boxes. */
 	background: #0e1421;
-	border-width: 1px;
+	border-width: 1dp;
 	border-color: rgba(255, 255, 255, 14%);
 	color: #dfe7f5;
-	font-size: 14px;
-	line-height: 36px;
+	font-size: 14dp;
+	line-height: 36dp;
 	text-align: center;
 }
 
@@ -1435,7 +1466,7 @@ input.text-field.narrow {
 .frame-button:hover { background: #131a2a; border-color: rgba(77, 156, 245, 55%); color: #ffffff; }
 
 .transport-line {
-	font-size: 12.5px;
+	font-size: 12.5dp;
 	color: #8b98ae;
 }
 
@@ -1446,12 +1477,12 @@ input.text-field.narrow {
 }
 
 #transport-block .field.last { margin-bottom: 0; }
-#transport-block .caption { margin-bottom: 7px; }
+#transport-block .caption { margin-bottom: 7dp; }
 
 
 #detail .detail {
 	font-family: FCAECode;
-	font-size: 11.5px;
+	font-size: 11.5dp;
 	color: #93a1b8;
 }
 
@@ -1468,13 +1499,13 @@ input.text-field.narrow {
 	flex: none;
 	width: 100%;
 	margin-top: 0;
-	border-radius: 14px;
+	border-radius: 14dp;
 	background: rgba(17, 22, 36, 90%);
-	border-width: 1px;
+	border-width: 1dp;
 	border-color: rgba(77, 156, 245, 26%);
 	border-top-color: rgba(140, 196, 255, 34%);
 	margin-top: auto;
-	padding: 12px 14px;
+	padding: 12dp 14dp;
 }
 
 #sponsor-head {
@@ -1482,8 +1513,8 @@ input.text-field.narrow {
     flex-direction: row;
     align-items: center;
     width: 100%;
-    height: 32px;
-    margin-bottom: 8px;
+    height: 32dp;
+    margin-bottom: 8dp;
 }
 
 /* Keep the link in the space between the heading and controls, rather than
@@ -1494,14 +1525,14 @@ input.text-field.narrow {
     min-width: 0;
     justify-content: center;
     align-items: center;
-    padding: 0 8px;
+    padding: 0 8dp;
 }
 #sponsor-head .sponsor-link {
     display: block;
     flex: none;
     margin: 0;
-    font-size: 16px;
-    line-height: 32px;
+    font-size: 16dp;
+    line-height: 32dp;
     white-space: nowrap;
     color: #8bc1ff;
 }
@@ -1512,16 +1543,16 @@ input.text-field.narrow {
 #sponsor-head .caption {
     flex: none;
     margin: 0;
-    font-size: 15px;
-    letter-spacing: 0.2px;
+    font-size: 15dp;
+    letter-spacing: 0.2dp;
     color: #a6bad4;
 }
 #sponsor-head .icon-button {
     flex: none;
-    width: 26px;
-    height: 26px;
-    padding: 1px;
-    margin-left: 6px;
+    width: 26dp;
+    height: 26dp;
+    padding: 1dp;
+    margin-left: 6dp;
 }
 
 /* The card's own artwork, and the two lines a campaign writes on it. The
@@ -1534,13 +1565,30 @@ input.text-field.narrow {
 	justify-content: center;
 	/* The Dear ImGui card is 62 px of content plus its own padding; this is the
 	   same slot, drawn by markup. */
-	height: 76px;
-	margin-top: 4px;
-	border-radius: 8px;
+	height: 76dp;
+	margin-top: 4dp;
+	border-radius: 8dp;
 	background: rgba(20, 33, 56, 100%);
-	border-width: 1px;
+	border-width: 1dp;
 	border-color: rgba(77, 125, 195, 100%);
-	padding: 0 12px;
+	padding: 0 12dp;
+}
+
+/* The box the campaign's pictures are clipped by -- not the rounded body
+   above. RmlUi shrinks a clipper's scissor only when it knows the content
+   overflows, and it does not count absolutely positioned children as overflow;
+   the body therefore never produced a scissor, and on a renderer with no
+   stencil mask (Metal) a picture drawn at 160% of the card ran out over the
+   page. `clip: always` makes the scissor unconditional, and the square corners
+   keep it a scissor: a rounded clipper would ask for a mask instead. */
+#sponsor-clip {
+	position: absolute;
+	left: 0;
+	top: 0;
+	width: 100%;
+	height: 100%;
+	overflow: hidden;
+	clip: always;
 }
 
 #sponsor-art {
@@ -1552,16 +1600,16 @@ input.text-field.narrow {
 }
 
 .sponsor-title {
-	font-size: 15px;
-	line-height: 19px;
+	font-size: 15dp;
+	line-height: 19dp;
 	font-weight: 600;
 	color: #e2eeff;
 }
 
 .sponsor-message {
-	margin-top: 2px;
-	font-size: 13px;
-	line-height: 17px;
+	margin-top: 2dp;
+	font-size: 13dp;
+	line-height: 17dp;
 	color: #a8c7e8;
 }
 
@@ -1571,8 +1619,8 @@ input.text-field.narrow {
    because a row of its own under the card was a line of small print with
    nothing to say. Empty when there is nothing to count, so it takes no room. */
 .sponsor-count {
-	margin-left: 12px;
-	font-size: 11.5px;
+	margin-left: 12dp;
+	font-size: 11.5dp;
 	color: #6b7891;
 }
 
@@ -1604,35 +1652,35 @@ input.text-field.narrow {
 #info-dialog {
 	display: flex;
 	flex-direction: column;
-	width: 520px;
+	width: 520dp;
 	max-height: 70%;
 	background: #141822;
-	border-radius: 14px;
-	border-width: 1px;
+	border-radius: 14dp;
+	border-width: 1dp;
 	border-color: rgba(255, 255, 255, 12%);
-	padding: 16px 18px;
+	padding: 16dp 18dp;
 }
 
 #info-head {
 	display: flex;
 	flex-direction: row;
 	align-items: center;
-	margin-bottom: 10px;
+	margin-bottom: 10dp;
 }
 
-#info-head .title { font-size: 16px; font-weight: 600; color: #e9eef8; }
+#info-head .title { font-size: 16dp; font-weight: 600; color: #e9eef8; }
 
 #info-body {
 	display: block;
 	overflow-y: auto;
-	font-size: 13px;
-	line-height: 21px;
+	font-size: 13dp;
+	line-height: 21dp;
 	color: #b9c5d9;
 }
 
 #info-body .group {
 	display: block;
-	margin-top: 8px;
+	margin-top: 8dp;
 	color: #8cb8ff;
 	font-weight: 600;
 }
@@ -1665,23 +1713,23 @@ input.text-field.narrow {
 #transport-dialog {
 	display: flex;
 	flex-direction: column;
-	width: 560px;
+	width: 560dp;
 	max-height: 76%;
 	background: #141822;
-	border-radius: 14px;
-	border-width: 1px;
+	border-radius: 14dp;
+	border-width: 1dp;
 	border-color: rgba(255, 255, 255, 12%);
-	padding: 16px 18px;
+	padding: 16dp 18dp;
 }
 
 #transport-head {
 	display: flex;
 	flex-direction: row;
 	align-items: center;
-	margin-bottom: 12px;
+	margin-bottom: 12dp;
 }
 
-#transport-head .title { font-size: 16px; font-weight: 600; color: #e9eef8; }
+#transport-head .title { font-size: 16dp; font-weight: 600; color: #e9eef8; }
 
 #transport-body {
 	display: flex;
@@ -1690,46 +1738,46 @@ input.text-field.narrow {
 	min-height: 0;
 }
 
-.dialog-section { display: block; margin-bottom: 16px; }
+.dialog-section { display: block; margin-bottom: 16dp; }
 
 /* A section heading inside a dialog: the same caption the cards use, with the
    room under it a heading needs. It sits above the list it names. */
 .dialog-caption {
 	display: block;
-	margin-top: 16px;
-	margin-bottom: 8px;
-	font-size: 11px;
+	margin-top: 16dp;
+	margin-bottom: 8dp;
+	font-size: 11dp;
 	font-weight: 600;
-	letter-spacing: 1.1px;
+	letter-spacing: 1.1dp;
 	text-transform: uppercase;
 	color: #6b7891;
 }
 
-.dialog-section .caption { display: block; margin-bottom: 7px; }
+.dialog-section .caption { display: block; margin-bottom: 7dp; }
 
 .dialog-hint {
 	display: block;
-	font-size: 12.5px;
+	font-size: 12.5dp;
 	color: #7d8aa1;
-	margin-bottom: 8px;
+	margin-bottom: 8dp;
 }
 
 /* A list in the dialog: rows, not a menu. It scrolls instead of growing past
    the dialog, which is the one thing the twelve-entry route list needs. */
 .dialog-list {
 	display: block;
-	max-height: 252px;
-	margin-bottom: 4px;
+	max-height: 252dp;
+	margin-bottom: 4dp;
 	overflow-y: auto;
 	overflow-x: hidden;
-	border-radius: 9px;
+	border-radius: 9dp;
 	background: rgba(255, 255, 255, 4%);
-	border-width: 1px;
+	border-width: 1dp;
 	border-color: rgba(255, 255, 255, 8%);
-	padding: 4px;
+	padding: 4dp;
 }
 
-.dialog-list .menu-item { height: 30px; }
+.dialog-list .menu-item { height: 30dp; }
 
 /* The mode's two rows in the dialog: the same two the dropdown offers, with the
    word that tells them apart and the sentence that does not need to be read
@@ -1738,11 +1786,11 @@ input.text-field.narrow {
 	display: flex;
 	flex-direction: row;
 	align-items: center;
-	height: 32px;
-	padding: 0 8px;
-	border-radius: 7px;
+	height: 32dp;
+	padding: 0 8dp;
+	border-radius: 7dp;
 	color: #c9d3e6;
-	font-size: 13.5px;
+	font-size: 13.5dp;
 }
 
 .dialog-row:hover { background: rgba(255, 255, 255, 6%); }
@@ -1754,7 +1802,7 @@ input.text-field.narrow {
 
 .dialog-row .row-note {
 	margin-left: auto;
-	font-size: 12px;
+	font-size: 12dp;
 	color: #7f8da6;
 }
 
@@ -1765,51 +1813,51 @@ input.text-field.narrow {
 	display: flex;
 	flex-direction: row;
 	align-items: center;
-	height: 34px;
+	height: 34dp;
 }
 
 .chain-row .chain-index {
-	width: 34px;
-	font-size: 11.5px;
+	width: 34dp;
+	font-size: 11.5dp;
 	color: #6b7891;
 	text-align: center;
 }
 
 .chain-row .chain-hop {
 	flex: 1 1 auto;
-	height: 28px;
-	line-height: 26px;
-	padding: 0 10px;
-	border-radius: 7px;
+	height: 28dp;
+	line-height: 26dp;
+	padding: 0 10dp;
+	border-radius: 7dp;
 	background: rgba(255, 255, 255, 6%);
-	border-width: 1px;
+	border-width: 1dp;
 	border-color: rgba(255, 255, 255, 10%);
 	color: #c3cddd;
-	font-size: 12.5px;
+	font-size: 12.5dp;
 }
 
 .chain-row .chain-remove {
 	flex: none;
-	width: 26px;
-	height: 26px;
-	margin-left: 8px;
-	border-radius: 7px;
+	width: 26dp;
+	height: 26dp;
+	margin-left: 8dp;
+	border-radius: 7dp;
 	background: rgba(242, 86, 75, 24%);
 	color: #f08b82;
-	font-size: 14px;
-	line-height: 24px;
+	font-size: 14dp;
+	line-height: 24dp;
 	text-align: center;
 }
 
 .chain-row .chain-remove:hover { background: rgba(242, 86, 75, 40%); color: #ffffff; }
 
-.chain-empty { display: block; padding: 8px 10px; font-size: 12.5px; color: #6b7891; }
+.chain-empty { display: block; padding: 8dp 10dp; font-size: 12.5dp; color: #6b7891; }
 
 #transport-foot {
 	display: flex;
 	flex-direction: row;
 	justify-content: flex-end;
-	margin-top: 4px;
+	margin-top: 4dp;
 }
 
 /* Scrollbars.
@@ -1822,19 +1870,19 @@ input.text-field.narrow {
  * values, so a scrollbar reads the same in either layer.
  */
 scrollbarvertical {
-	width: 10px;
+	width: 10dp;
 	background: transparent;
-	margin-top: 4px;
-	margin-bottom: 4px;
-	margin-right: 4px;
+	margin-top: 4dp;
+	margin-bottom: 4dp;
+	margin-right: 4dp;
 }
 
 scrollbarhorizontal {
-	height: 10px;
+	height: 10dp;
 	background: transparent;
-	margin-left: 4px;
-	margin-right: 4px;
-	margin-bottom: 4px;
+	margin-left: 4dp;
+	margin-right: 4dp;
+	margin-bottom: 4dp;
 }
 
 /* No arrow buttons: this interface scrolls with the wheel or a drag, and two
@@ -1849,23 +1897,23 @@ scrollbarhorizontal sliderarrowinc {
 scrollbarvertical slidertrack,
 scrollbarhorizontal slidertrack {
 	background: transparent;
-	border-radius: 3px;
+	border-radius: 3dp;
 }
 
 /* The grab is a quiet thumb, not a stripe: 22% white on a dark panel is what
    the Dear ImGui scrollbar reads as, and 72 was bright enough to be mistaken for
    a divider sitting inside the list. */
 scrollbarvertical sliderbar {
-	width: 10px;
-	min-height: 32px;
-	border-radius: 5px;
+	width: 10dp;
+	min-height: 32dp;
+	border-radius: 5dp;
 	background: rgba(255, 255, 255, 22%);
 }
 
 scrollbarhorizontal sliderbar {
-	height: 10px;
-	min-width: 32px;
-	border-radius: 5px;
+	height: 10dp;
+	min-width: 32dp;
+	border-radius: 5dp;
 	background: rgba(255, 255, 255, 72);
 }
 
@@ -1884,7 +1932,7 @@ scrollbarhorizontal sliderbar:active { background: #4b9fe8; }
 	display: flex;
 	flex-direction: row;
 	width: 100%;
-	margin-top: 4px;
+	margin-top: 4dp;
 }
 
 .action-button {
@@ -1892,8 +1940,8 @@ scrollbarhorizontal sliderbar:active { background: #4b9fe8; }
 	align-items: center;
 	justify-content: center;
 	flex: 1 1 auto;
-	height: 62px;
-	border-radius: 10px;
+	height: 62dp;
+	border-radius: 10dp;
 	cursor: pointer;
 	/* A fill even with no state class: the buttons are the page's one loud
 	   element, and a first frame before the state arrives must not be a row of
@@ -1902,9 +1950,9 @@ scrollbarhorizontal sliderbar:active { background: #4b9fe8; }
 }
 
 .action-button span {
-	font-size: 17px;
+	font-size: 17dp;
 	font-weight: 600;
-	letter-spacing: 0.6px;
+	letter-spacing: 0.6dp;
 	color: #ffffff;
 }
 
@@ -1912,8 +1960,8 @@ scrollbarhorizontal sliderbar:active { background: #4b9fe8; }
    Proxy mode: there is no tunnel to stop, and a control that cannot be pressed
    is a control pretending to be two. */
 #tunnel-action {
-	flex: 0 0 190px;
-	margin-left: 14px;
+	flex: 0 0 190dp;
+	margin-left: 14dp;
 }
 
 #tunnel-action.hidden { display: none; }
@@ -1927,12 +1975,12 @@ scrollbarhorizontal sliderbar:active { background: #4b9fe8; }
 	display: flex;
 	flex-direction: row;
 	align-items: center;
-	margin-top: 9px;
-	font-size: 13px;
-	letter-spacing: 0.4px;
+	margin-top: 9dp;
+	font-size: 13dp;
+	letter-spacing: 0.4dp;
 }
 
-#action-state .sep { margin: 0 7px; color: #48546b; }
+#action-state .sep { margin: 0 7dp; color: #48546b; }
 #state-label.on  { color: #3ec476; }
 #state-label.off { color: #8b98ae; }
 #state-detail { color: #7d8aa1; }
@@ -2009,15 +2057,15 @@ scrollbarhorizontal sliderbar:active { background: #4b9fe8; }
 
 .section-title {
 	flex: none;
-	font-size: 12px;
+	font-size: 12dp;
 	font-weight: 600;
-	letter-spacing: 1.1px;
+	letter-spacing: 1.1dp;
 	text-transform: uppercase;
 	color: #7b8aa4;
-	margin-bottom: 8px;
+	margin-bottom: 8dp;
 }
 
-.section-title.spaced { margin-top: 18px; }
+.section-title.spaced { margin-top: 18dp; }
 
 /* The first section of each column needs no space above it. */
 #settings .column > .section-title:first-child { margin-top: 0; }
@@ -2038,39 +2086,39 @@ scrollbarhorizontal sliderbar:active { background: #4b9fe8; }
 	align-items: center;
 	box-sizing: border-box;
 	width: 100%;
-	min-height: 56px;
-	padding: 0 16px;
-	border-bottom-width: 1px;
+	min-height: 56dp;
+	padding: 0 16dp;
+	border-bottom-width: 1dp;
 	border-bottom-color: rgba(255, 255, 255, 5%);
 }
 
 /* A row whose control is taller than the text (a segmented control, a field)
    needs the height the control asks for plus air, otherwise the control is
    centred in a 56px box it does not fit in and looks 2px low. */
-.row.tall { min-height: 62px; }
+.row.tall { min-height: 62dp; }
 
-.row:last-child { border-bottom-width: 0px; }
+.row:last-child { border-bottom-width: 0dp; }
 
 .row .label {
 	flex: 1 1 auto;
-	font-size: 15px;
+	font-size: 15dp;
 	color: #dbe4f2;
 }
 
-.row .label.faint { flex: none; color: #8b98ae; font-size: 14px; }
+.row .label.faint { flex: none; color: #8b98ae; font-size: 14dp; }
 
 .row .note {
-	font-size: 13px;
-	line-height: 19px;
+	font-size: 13dp;
+	line-height: 19dp;
 	color: #8b98ae;
-	padding: 10px 0;
+	padding: 10dp 0;
 }
 
 .row .text-field { flex: none; }
 
 .row .text-field.wide {
-	flex: 0 0 250px;
-	margin-left: 16px;
+	flex: 0 0 250dp;
+	margin-left: 16dp;
 }
 
 .row-inline {
@@ -2079,7 +2127,7 @@ scrollbarhorizontal sliderbar:active { background: #4b9fe8; }
 	align-items: center;
 }
 
-.row-inline .text-field { margin-right: 8px; }
+.row-inline .text-field { margin-right: 8dp; }
 
 /* A number with a range: the fill is the value, the readout is the number. It
    is a plain flex row so it lines up with the switches above and below it. */
@@ -2088,11 +2136,11 @@ scrollbarhorizontal sliderbar:active { background: #4b9fe8; }
 	flex-direction: row;
 	align-items: center;
 	flex: none;
-	width: 200px;
+	width: 200dp;
 }
 
 .slider {
-	height: 26px;
+	height: 26dp;
 }
 
 /* The track is a groove with the value filled in, and the grab is the thumb:
@@ -2103,8 +2151,8 @@ scrollbarhorizontal sliderbar:active { background: #4b9fe8; }
 .slider-track {
 	position: relative;
 	flex: 1 1 auto;
-	height: 8px;
-	border-radius: 4px;
+	height: 8dp;
+	border-radius: 4dp;
 	background: rgba(255, 255, 255, 10%);
 }
 
@@ -2117,8 +2165,8 @@ scrollbarhorizontal sliderbar:active { background: #4b9fe8; }
 	position: absolute;
 	left: 0;
 	top: 0;
-	height: 8px;
-	border-radius: 4px;
+	height: 8dp;
+	border-radius: 4dp;
 	background: #4d9cf5;
 }
 
@@ -2126,15 +2174,15 @@ scrollbarhorizontal sliderbar:active { background: #4b9fe8; }
    groove and half below, which is what makes it look holdable. */
 .slider-grab {
 	position: absolute;
-	right: -9px;
+	right: -9dp;
 	top: 50%;
-	margin-top: -9px;
+	margin-top: -9dp;
 	box-sizing: border-box;
-	width: 18px;
-	height: 18px;
-	border-radius: 9px;
+	width: 18dp;
+	height: 18dp;
+	border-radius: 9dp;
 	background: #eaf2ff;
-	border-width: 2px;
+	border-width: 2dp;
 	border-color: #4d9cf5;
 }
 
@@ -2145,9 +2193,9 @@ scrollbarhorizontal sliderbar:active { background: #4b9fe8; }
 
 .slider-value {
 	flex: none;
-	width: 40px;
-	margin-left: 10px;
-	font-size: 14px;
+	width: 40dp;
+	margin-left: 10dp;
+	font-size: 14dp;
 	color: #dbe4f2;
 	text-align: right;
 }
@@ -2155,32 +2203,32 @@ scrollbarhorizontal sliderbar:active { background: #4b9fe8; }
 .toggle {
 	display: block;
 	position: relative;
-	width: 46px;
-	height: 26px;
-	border-radius: 13px;
+	width: 46dp;
+	height: 26dp;
+	border-radius: 13dp;
 	background: #262f42;
-	border-width: 1px;
+	border-width: 1dp;
 	border-color: rgba(255, 255, 255, 10%);
 }
 
-.field-row .info-button { align-self: flex-end; width: 72px; height: 34px; line-height: 32px; margin: 0 10px; }
-#title-bar .update-pill, #title-bar .icon-help { flex: none; height: 30px; align-self: center; }
-#transport-dialog { width: 680px; max-width: 94%; max-height: 88%; }
-#transport-body .dialog-list { max-height: 360px; }
+.field-row .info-button { align-self: flex-end; width: 72dp; height: 34dp; line-height: 32dp; margin: 0 10dp; }
+#title-bar .update-pill, #title-bar .icon-help { flex: none; height: 30dp; align-self: center; }
+#transport-dialog { width: 680dp; max-width: 94%; max-height: 88%; }
+#transport-body .dialog-list { max-height: 360dp; }
 
 /* FCAE RmlUi experimental skin. */
-#title-bar { height: 44px; }
-#app-name { color: #c2d1e8; letter-spacing: 0.3px; }
+#title-bar { height: 44dp; }
+#app-name { color: #c2d1e8; letter-spacing: 0.3dp; }
 #app-version { color: #a4b3ca; }
 #transport-block, #sponsor-card, #settings .card, #log-panel {
     background: rgba(14, 22, 35, 94%);
     border-color: rgba(137, 174, 218, 18%);
 }
-#transport-block { padding: 16px 18px; }
+#transport-block { padding: 16dp 18dp; }
 #transport-block .caption, #sponsor-head .caption { color: #a6bad4; }
 .combo, .field-row .info-button { background: #111c2c; border-color: rgba(155, 186, 224, 24%); }
 .combo:hover, .field-row .info-button:hover { background: #1b2b42; border-color: #599ce7; }
-#sponsor-body { position: relative; overflow: hidden; box-sizing: border-box; height: 76px; background: #14213a; }
+#sponsor-body { position: relative; overflow: hidden; box-sizing: border-box; height: 76dp; background: #14213a; }
 .sponsor-media { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
 .sponsor-media.hidden { display: none; }
 #sponsor-media-background { decorator: image( fcae://sponsor/background fill ); }
@@ -2188,34 +2236,34 @@ scrollbarhorizontal sliderbar:active { background: #4b9fe8; }
 #sponsor-art { position: relative; }
 
 #wedge { background: rgba(14, 22, 35, 94%); border-color: rgba(137, 174, 218, 18%); }
-.third { padding-top: 13px; padding-bottom: 13px; }
+.third { padding-top: 13dp; padding-bottom: 13dp; }
 .third .value { letter-spacing: 0; }
-#action-row .action-button { border-radius: 12px; }
+#action-row .action-button { border-radius: 12dp; }
 #nav { background: rgba(10, 17, 28, 96%); border-color: rgba(137, 174, 218, 18%); }
 .nav-button.selected { background: #315f9a; }
 
 #art.hidden, #scrim.hidden { display: none; }
 
-#settings .section-explanation { padding: 10px 16px; }
+#settings .section-explanation { padding: 10dp 16dp; }
 #settings .section-explanation .note { color: #a6bad4; }
 
-#sponsor-card { padding: 11px; }
-#settings textarea.text-field { width: 100%; height: 110px; }
+#sponsor-card { padding: 11dp; }
+#settings textarea.text-field { width: 100%; height: 110dp; }
 
 /* FCAE settings labels and native select parts. */
-#settings .section-title { display: block; padding: 6px 10px; border-radius: 6px; color: #b8d8f5; }
+#settings .section-title { display: block; padding: 6dp 10dp; border-radius: 6dp; color: #b8d8f5; }
 select.text-field { cursor: pointer; border-color: rgba(151, 188, 225, 40%); }
 select.text-field:hover, select.text-field:focus { border-color: #73b9fa; }
-select selectarrow { width: 18px; height: 18px; decorator: image( fcae://icon/chevron-down ); }
-select selectbox { padding: 5px; border-width: 1px; border-color: #53779a; border-radius: 8px; background: #101b2b; }
-select selectbox option { padding: 8px 10px; color: #e9eef8; }
+select selectarrow { width: 18dp; height: 18dp; decorator: image( fcae://icon/chevron-down ); }
+select selectbox { padding: 5dp; border-width: 1dp; border-color: #53779a; border-radius: 8dp; background: #101b2b; }
+select selectbox option { padding: 8dp 10dp; color: #e9eef8; }
 select selectbox option:hover, select selectbox option:checked { background: #315f9a; }
 
 /* Control edges remain visible even when the user's black surface is opaque. */
 .combo, .frame-button, .text-field, input.text-field, select.text-field {
-    border-width: 1px;
+    border-width: 1dp;
     border-color: rgba(135, 174, 211, 65%);
-    border-radius: 9px;
+    border-radius: 9dp;
 }
 .combo:hover, .frame-button:hover, .text-field:hover, input.text-field:hover, select.text-field:hover,
 .combo:focus, .frame-button:focus, .text-field:focus, input.text-field:focus, select.text-field:focus {
@@ -2224,25 +2272,25 @@ select selectbox option:hover, select selectbox option:checked { background: #31
 .combo .chevron { opacity: 0.9; }
 
 #transport-block .protocol-field { justify-content: flex-end; }
-#protocol-button { flex: none; width: 100%; height: 34px; line-height: 32px; margin: 0; }
+#protocol-button { flex: none; width: 100%; height: 34dp; line-height: 32dp; margin: 0; }
 
 /* Keep the thumb inside the slider's hit area, including at both endpoints. */
-.slider-track { margin-left: 8px; margin-right: 8px; }
+.slider-track { margin-left: 8dp; margin-right: 8dp; }
 
 /* Section headings belong to their settings card. */
-#settings .card > .section-title { margin: 0 0 8px 0; background: rgba(35, 91, 145, 38%); }
+#settings .card > .section-title { margin: 0 0 8dp 0; background: rgba(35, 91, 145, 38%); }
 
 /* Home controls share one height and baseline; the selected mode is its label. */
 #transport-block .field-row { align-items: center; }
 #transport-block #protocol-button, #transport-block #connection-info, #transport-block #mode-combo {
-    box-sizing: border-box; height: 38px; margin-top: 0; margin-bottom: 0;
+    box-sizing: border-box; height: 38dp; margin-top: 0; margin-bottom: 0;
 }
-#transport-block #protocol-button, #transport-block #connection-info { line-height: 36px; }
+#transport-block #protocol-button, #transport-block #connection-info { line-height: 36dp; }
 
 /* Bottom navigation: a single inset track with distinct interactive states. */
-#nav { left: 0; right: 0; width: 100%; margin-left: auto; margin-right: auto; border-radius: 18px; padding: 4px; background: rgba(8, 15, 26, 96%); border-color: rgba(125, 175, 227, 28%); }
+#nav { left: 0; right: 0; width: 100%; margin-left: auto; margin-right: auto; border-radius: 18dp; padding: 4dp; background: rgba(8, 15, 26, 96%); border-color: rgba(125, 175, 227, 28%); }
 #nav-frame { background: transparent; }
-.nav-button { height: 36px; margin-right: 4px; border-radius: 13px; cursor: pointer; tab-index: auto; color: #aebdd1; }
+.nav-button { height: 36dp; margin-right: 4dp; border-radius: 13dp; cursor: pointer; tab-index: auto; color: #aebdd1; }
 .nav-button:hover { background: #243b58; border-color: #4d82b8; color: #ffffff; }
 .nav-button:active { background: #244b78; border-color: #8bcaff; color: #ffffff; }
 .nav-button:focus { border-color: #a8d9ff; color: #ffffff; }
@@ -2252,39 +2300,39 @@ select selectbox option:hover, select selectbox option:checked { background: #31
 .nav-button.selected:focus { border-color: #d0ebff; }
 
 /* Compact telemetry without changing the stacked Home layout. */
-#control { margin-bottom: 10px; }
+#control { margin-bottom: 10dp; }
 #wedge { min-height: 0; }
-.third { padding: 7px 10px 7px 16px; overflow: hidden; }
-.third .accent { left: 7px; height: 26px; margin-top: -13px; }
-.third .caption { font-size: 11px; letter-spacing: 0; }
-.third .value { font-size: 18px; letter-spacing: 0; }
-.third .value-row { margin: 1px 0; }
-.third .unit, .third .ping-label { font-size: 11px; }
-.third-rtt .ping-label { color: #46e096; margin-right: 4px; }
-.third .foot { font-size: 10px; }
+.third { padding: 7dp 10dp 7dp 16dp; overflow: hidden; }
+.third .accent { left: 7dp; height: 26dp; margin-top: -13dp; }
+.third .caption { font-size: 11dp; letter-spacing: 0; }
+.third .value { font-size: 18dp; letter-spacing: 0; }
+.third .value-row { margin: 1dp 0; }
+.third .unit, .third .ping-label { font-size: 11dp; }
+.third-rtt .ping-label { color: #46e096; margin-right: 4dp; }
+.third .foot { font-size: 10dp; }
 .third-rtt .state-caption.on { color: #46e096; }
 .third-rtt .state-caption.off { color: #a6b4c9; }
 .third-rtt .state-caption.busy { color: #f0b83d; }
 .third-rtt .state-caption.error { color: #f2564b; }
-@media (max-width: 520px) {
-    #brand-mark { width: 20px; height: 20px; margin-right: 4px; }
-    #app-name { font-size: 13px; margin-right: 4px; letter-spacing: 0; }
-    #app-version { font-size: 11px; letter-spacing: 0; }
-    #title-bar .update-pill { padding: 0 5px; height: 25px; }
-    #title-bar .update-pill .label { font-size: 10px; letter-spacing: 0; }
-    #title-bar .update-pill .dot { margin-right: 3px; width: 4px; height: 4px; }
-    #title-bar .icon-help { width: 25px; height: 25px; margin-left: 4px; }
-    #sponsor-head .caption { font-size: 13px; letter-spacing: 0; }
-    #sponsor-head .sponsor-link { font-size: 14px; }
-    #sponsor-head .sponsor-center { padding: 0 4px; }
+@media (max-width: 520dp) {
+    #brand-mark { width: 20dp; height: 20dp; margin-right: 4dp; }
+    #app-name { font-size: 13dp; margin-right: 4dp; letter-spacing: 0; }
+    #app-version { font-size: 11dp; letter-spacing: 0; }
+    #title-bar .update-pill { padding: 0 5dp; height: 25dp; }
+    #title-bar .update-pill .label { font-size: 10dp; letter-spacing: 0; }
+    #title-bar .update-pill .dot { margin-right: 3dp; width: 4dp; height: 4dp; }
+    #title-bar .icon-help { width: 25dp; height: 25dp; margin-left: 4dp; }
+    #sponsor-head .caption { font-size: 13dp; letter-spacing: 0; }
+    #sponsor-head .sponsor-link { font-size: 14dp; }
+    #sponsor-head .sponsor-center { padding: 0 4dp; }
     #sponsor-head .sponsor-count { display: none; }
-    #tunnel-action { flex: 0 0 26%; margin-left: 8px; }
+    #tunnel-action { flex: 0 0 26%; margin-left: 8dp; }
     #connect-action { min-width: 0; }
-    .third { padding-left: 12px; padding-right: 3px; }
-    .third .accent { left: 5px; }
-    .third .caption { font-size: 9px; }
-    .third .value { font-size: 14px; }
-    .third .unit, .third .ping-label, .third .foot { font-size: 9px; }
+    .third { padding-left: 12dp; padding-right: 3dp; }
+    .third .accent { left: 5dp; }
+    .third .caption { font-size: 9dp; }
+    .third .value { font-size: 14dp; }
+    .third .unit, .third .ping-label, .third .foot { font-size: 9dp; }
 }
 
 /* Home buttons stay opaque independently of the surrounding panel opacity. */
@@ -2299,87 +2347,89 @@ select selectbox option:hover, select selectbox option:checked { background: #31
 }
 #connection-error-overlay.hidden { display: none; }
 #connection-error-dialog {
-    display: flex; flex-direction: column; width: 460px; max-width: 92%;
-    max-height: 80%; padding: 20px; border-radius: 12px;
-    border-width: 1px; border-color: #a14954; background: #130f17;
+    display: flex; flex-direction: column; width: 460dp; max-width: 92%;
+    max-height: 80%; padding: 20dp; border-radius: 12dp;
+    border-width: 1dp; border-color: #a14954; background: #130f17;
 }
-#connection-error-title { color: #ff6b6b; font-size: 19px; font-weight: 600; margin-bottom: 12px; }
-#connection-error-intro { color: #e9eef8; font-size: 15px; margin-bottom: 10px; }
-#connection-error-detail { color: #ffb8b8; font-size: 14px; line-height: 20px; word-break: break-word; overflow-y: auto; max-height: 160px; min-height: 20px; }
-#connection-error-hint { color: #9ba8b9; font-size: 12px; margin-top: 12px; margin-bottom: 14px; }
-#connection-error-close { width: 100px; height: 36px; line-height: 34px; text-align: center; padding: 0; border-radius: 8px; border-width: 1px; border-color: #b3646d; color: #fff; background: #72343d; cursor: pointer; }
+#connection-error-title { color: #ff6b6b; font-size: 19dp; font-weight: 600; margin-bottom: 12dp; }
+#connection-error-intro { color: #e9eef8; font-size: 15dp; margin-bottom: 10dp; }
+#connection-error-detail { color: #ffb8b8; font-size: 14dp; line-height: 20dp; word-break: break-word; overflow-y: auto; max-height: 160dp; min-height: 20dp; }
+#connection-error-hint { color: #9ba8b9; font-size: 12dp; margin-top: 12dp; margin-bottom: 14dp; }
+#connection-error-close { width: 100dp; height: 36dp; line-height: 34dp; text-align: center; padding: 0; border-radius: 8dp; border-width: 1dp; border-color: #b3646d; color: #fff; background: #72343d; cursor: pointer; }
 #connection-error-close:hover, #connection-error-close:focus { background: #91434e; border-color: #ffc3c3; }
 
 #core-config-overlay { position: absolute; left: 0; top: 0; width: 100%; height: 100%; z-index: 22; display: flex; align-items: center; justify-content: center; background: rgba(4, 6, 12, 62%); }
 #core-config-overlay.hidden { display: none; }
-#core-config-dialog { display: flex; flex-direction: column; width: 680px; max-width: 94%; height: 480px; max-height: 88%; background: #141822; border-radius: 14px; padding: 16px; }
-.core-config-title { color: #e9eef8; font-size: 16px; font-weight: 600; }
-#core-config-list { flex: 1; min-height: 0; overflow-y: auto; background: #0d1119; padding: 8px; }
-.core-config-row { padding: 8px; border-bottom: 1px #38465b; }
+#core-config-dialog { display: flex; flex-direction: column; width: 680dp; max-width: 94%; height: 480dp; max-height: 88%; background: #141822; border-radius: 14dp; padding: 16dp; }
+.core-config-title { color: #e9eef8; font-size: 16dp; font-weight: 600; }
+#core-config-list { flex: 1; min-height: 0; overflow-y: auto; background: #0d1119; padding: 8dp; }
+.core-config-row { padding: 8dp; border-bottom: 1dp #38465b; }
 .core-config-name { color: #e9eef8; }
-.core-config-tag { color: #83b9ff; padding-left: 8px; }
-.core-config-result { color: #a9b8cc; padding-left: 10px; }
-.core-config-failed { color: #ff7777; padding-left: 10px; }
-.core-config-actions { display: flex; flex-direction: row; align-items: center; margin-top: 10px; }
-#core-test-status { flex: 1; padding-left: 10px; color: #a9b8cc; }
+.core-config-tag { color: #83b9ff; padding-left: 8dp; }
+/* A result in the colour of its outcome, as in the route list and in the Dear
+   ImGui rows: green when the config answered, red when it did not. */
+.core-config-result { color: #35d07f; padding-left: 10dp; }
+.core-config-failed { color: #f2564b; padding-left: 10dp; }
+.core-config-actions { display: flex; flex-direction: row; align-items: center; margin-top: 10dp; }
+#core-test-status { flex: 1; padding-left: 10dp; color: #a9b8cc; }
 
-#core-config-dialog button, #core-config-open { color: #e9eef8; background: #26364c; border: 1px #55728e; border-radius: 6px; padding: 6px 10px; }
-.core-config-row button { margin-top: 5px; }
-.core-config-row { display: block; min-height: 72px; box-sizing: border-box; }
-.core-config-heading { display: block; height: 27px; }
+#core-config-dialog button, #core-config-open { color: #e9eef8; background: #26364c; border: 1dp #55728e; border-radius: 6dp; padding: 6dp 10dp; }
+.core-config-row button { margin-top: 5dp; }
+.core-config-row { display: block; min-height: 72dp; box-sizing: border-box; }
+.core-config-heading { display: block; height: 27dp; }
 
 /* Settings rows keep their label and control in separate lines. Each column
    has a definite width, so even long labels and 250px inputs stay inside cards. */
-#settings .row { flex-direction: column; align-items: flex-start; padding: 9px 16px; }
-#settings .row .label { flex: none; width: 100%; margin-bottom: 6px; }
+#settings .row { flex-direction: column; align-items: flex-start; padding: 9dp 16dp; }
+#settings .row .label { flex: none; width: 100%; margin-bottom: 6dp; }
 #settings .row .text-field.wide { flex: none; width: 100%; max-width: 100%; margin-left: 0; box-sizing: border-box; }
 #settings .row .segmented { max-width: 100%; }
 #settings .slider { max-width: 100%; }
-@media (max-width: 800px) {
+@media (max-width: 800dp) {
     #settings .column.first, #settings .column.second { float: none; width: 100%; margin-right: 0; }
 }
 #info-dialog { max-width: 92%; box-sizing: border-box; }
 #transport-dialog, #core-config-dialog, #connection-error-dialog { box-sizing: border-box; }
-.core-config-row { border-width: 1px; border-color: #455e7a; border-radius: 8px; margin-bottom: 8px; padding: 10px; }
+.core-config-row { border-width: 1dp; border-color: #455e7a; border-radius: 8dp; margin-bottom: 8dp; padding: 10dp; }
 /* Core settings use bounded, independently scrollable pages. */
-#core-config-dialog { height: 520px; }
-.core-tabs { display: flex; flex-direction: row; margin-top: 12px; margin-bottom: 8px; }
-.core-tabs button { margin-right: 6px; }
+#core-config-dialog { height: 520dp; }
+.core-tabs { display: flex; flex-direction: row; margin-top: 12dp; margin-bottom: 8dp; }
+.core-tabs button { margin-right: 6dp; }
 .core-tabs button.selected { background: #315f9a; border-color: #78b8f4; }
 .core-page { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .core-page.hidden { display: none; }
 #core-config-list { flex: 1; min-height: 0; height: auto; }
 #core-listeners-page, #core-editor-page { overflow-y: auto; }
-#core-listeners-page .row { flex-direction: column; align-items: flex-start; padding: 8px; }
-#core-listeners-page .label { flex: none; margin-bottom: 5px; }
+#core-listeners-page .row { flex-direction: column; align-items: flex-start; padding: 8dp; }
+#core-listeners-page .label { flex: none; margin-bottom: 5dp; }
 #core-listeners-page .text-field.wide { width: 100%; flex: none; margin-left: 0; }
-.core-editor-label { color: #b8d8f5; margin-top: 8px; margin-bottom: 4px; }
+.core-editor-label { color: #b8d8f5; margin-top: 8dp; margin-bottom: 4dp; }
 #core-editor-name, #core-editor-backend { width: 100%; box-sizing: border-box; }
-#core-editor-text { width: 100%; min-height: 100px; height: 130px; box-sizing: border-box; }
-.core-dialog-footer { display: flex; justify-content: flex-end; padding-top: 8px; }
-.core-config-actions button { margin-right: 6px; }
-.core-config-row button { margin-right: 5px; }
+#core-editor-text { width: 100%; min-height: 100dp; height: 130dp; box-sizing: border-box; }
+.core-dialog-footer { display: flex; justify-content: flex-end; padding-top: 8dp; }
+.core-config-actions button { margin-right: 6dp; }
+.core-config-row button { margin-right: 5dp; }
 .core-config-heading { display: flex; flex-direction: row; align-items: center; }
 .core-config-name { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; }
 .core-config-tag, .core-config-result, .core-config-failed { flex: none; }
-select.text-field { box-sizing: border-box; min-height: 36px; padding: 7px 28px 7px 10px; }
-select selectbox { max-height: 240px; overflow-y: auto; }
+select.text-field { box-sizing: border-box; min-height: 36dp; padding: 7dp 28dp 7dp 10dp; }
+select selectbox { max-height: 240dp; overflow-y: auto; }
 #core-config-dialog .core-tabs button.selected { background: #315f9a; border-color: #78b8f4; }
-#core-listeners-page .row { flex: none; min-height: 80px; }
+#core-listeners-page .row { flex: none; min-height: 80dp; }
 #core-listeners-page .row-inline { flex: none; }
 #core-library-page .core-config-actions { flex-wrap: wrap; }
-#core-library-page .core-config-actions button { margin-bottom: 6px; }
+#core-library-page .core-config-actions button { margin-bottom: 6dp; }
 #core-import-url { width: 100%; box-sizing: border-box; }
 /* Give the scroller a definite height: RmlUi otherwise collapses it to one
    and a half rows while leaving empty space below the action buttons. */
-#core-config-list { flex: none; height: 245px; }
-@media (max-height: 520px) { #core-config-list { height: 110px; } }
-@media (max-height: 520px) {
+#core-config-list { flex: none; height: 245dp; }
+@media (max-height: 520dp) { #core-config-list { height: 110dp; } }
+@media (max-height: 520dp) {
     #core-library-page, #core-listeners-page, #core-editor-page, #core-import-page {
-        flex: none; height: 120px; overflow-y: auto;
+        flex: none; height: 120dp; overflow-y: auto;
     }
 }
-#core-config-dialog .core-config-row button { padding: 4px 7px; margin-right: 3px; font-size: 13px; }
+#core-config-dialog .core-config-row button { padding: 4dp 7dp; margin-right: 3dp; font-size: 13dp; }
 
 /* Sponsor text is clipped by the same bounded card as its media. */
 #sponsor-art { overflow: hidden; }
@@ -2393,30 +2443,30 @@ select selectbox { max-height: 240px; overflow-y: auto; }
 #core-group-confirm.hidden, #core-group-save.hidden, #core-group-remove.hidden { display: none; }
 #core-import-page { overflow-y: auto; }
 #core-import-name, #core-import-url { width: 100%; box-sizing: border-box; }
-.core-group-header { background: #1b2e46; padding: 8px; border-radius: 6px; margin-bottom: 6px; }
+.core-group-header { background: #1b2e46; padding: 8dp; border-radius: 6dp; margin-bottom: 6dp; }
 .core-group-title { color: #b8d8f5; }
-.core-group-header button { margin: 4px 4px 0 0; }
+.core-group-header button { margin: 4dp 4dp 0 0; }
 #core-import-page .core-config-actions { flex-wrap: wrap; }
-#core-import-page .core-config-actions button { margin-bottom: 6px; }
-.core-group-header { display: block; min-height: 74px; box-sizing: border-box; }
-.core-group-title { display: block; height: 24px; overflow: hidden; white-space: nowrap; }
+#core-import-page .core-config-actions button { margin-bottom: 6dp; }
+.core-group-header { display: block; min-height: 74dp; box-sizing: border-box; }
+.core-group-title { display: block; height: 24dp; overflow: hidden; white-space: nowrap; }
 
-#core-config-dialog .core-group-toggle { display: block; width: 100%; box-sizing: border-box; text-align: left; overflow: hidden; white-space: nowrap; background: transparent; border-width: 0; padding: 0; margin: 0 0 4px 0; min-height: 24px; }
+#core-config-dialog .core-group-toggle { display: block; width: 100%; box-sizing: border-box; text-align: left; overflow: hidden; white-space: nowrap; background: transparent; border-width: 0; padding: 0; margin: 0 0 4dp 0; min-height: 24dp; }
 #core-config-dialog .core-group-toggle:hover, #core-config-dialog .core-group-toggle:focus { color: #ffffff; }
 
 #core-config-dialog .core-group-toggle { display: flex; flex-direction: row; align-items: center; }
-.core-group-chevron { flex: none; margin-right: 6px; }
+.core-group-chevron { flex: none; margin-right: 6dp; }
 .core-group-name { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; }
-.core-group-count { flex: none; margin-left: 6px; font-size: 12px; color: #aebdd1; }
+.core-group-count { flex: none; margin-left: 6dp; font-size: 12dp; color: #aebdd1; }
 
 /* A subscription is one bounded surface containing its header and its rows. */
-.core-group { display: block; box-sizing: border-box; padding: 6px; margin-bottom: 8px; background: #0e1928; border: 1px #3d6e9c; border-radius: 8px; }
-.core-group .core-config-row { margin-left: 6px; margin-right: 0; }
+.core-group { display: block; box-sizing: border-box; padding: 6dp; margin-bottom: 8dp; background: #0e1928; border: 1dp #3d6e9c; border-radius: 8dp; }
+.core-group .core-config-row { margin-left: 6dp; margin-right: 0; }
 .core-config-name, .core-group-name { text-overflow: "..."; }
 /* Use the available viewport, retaining a small margin and desktop cap. */
-#core-config-dialog { width: 760px; max-width: 96%; height: 720px; max-height: 96%; }
+#core-config-dialog { width: 760dp; max-width: 96%; height: 720dp; max-height: 96%; }
 #core-config-list { flex: none; height: 80%; min-height: 0; }
-@media (max-height: 520px) {
+@media (max-height: 520dp) {
     #core-library-page, #core-listeners-page, #core-editor-page, #core-import-page { flex: 1 1 0%; height: auto; }
     #core-config-list { height: 62%; }
 }
@@ -2427,16 +2477,16 @@ select selectbox { max-height: 240px; overflow-y: auto; }
     box-sizing: border-box; border-radius: 0;
 }
 #info-body, #transport-body { flex: 1; min-height: 0; overflow-y: auto; }
-#connection-error-detail { flex: 1; max-height: none; min-height: 20px; }
+#connection-error-detail { flex: 1; max-height: none; min-height: 20dp; }
 #core-config-list { height: 80%; }
-@media (max-height: 520px) { #core-config-list { height: 62%; } }
+@media (max-height: 520dp) { #core-config-list { height: 62%; } }
 /* Keep the page behind full-screen, translucent dialogs legible but subdued. */
 #info-overlay, #transport-overlay { background: rgba(4, 6, 12, 95%); }
 #destination-mode-save, #destination-save, #destination-cancel, .destination-row button {
-    color: #e9eef8; background: #26364c; border: 1px #55728e;
-    border-radius: 6px; padding: 6px 10px; margin: 4px;
+    color: #e9eef8; background: #26364c; border: 1dp #55728e;
+    border-radius: 6dp; padding: 6dp 10dp; margin: 4dp;
 }
-.destination-row { width: 100%; padding: 8px; box-sizing: border-box; border: 1px #3d6e9c; border-radius: 6px; margin-bottom: 6px; }
+.destination-row { width: 100%; padding: 8dp; box-sizing: border-box; border: 1dp #3d6e9c; border-radius: 6dp; margin-bottom: 6dp; }
 .destination-row span { display: block; white-space: normal; word-break: break-word; }
 
 /* Library commands share the bottom bar with Close, leaving room for rows. */
@@ -2445,48 +2495,48 @@ select selectbox { max-height: 240px; overflow-y: auto; }
 .core-dialog-footer { flex: none; display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; }
 #core-library-actions { flex: 1 1 auto; flex-wrap: wrap; margin-top: 0; }
 #core-library-actions.hidden { display: none; }
-#core-library-actions button { margin: 3px 6px 3px 0; }
-#core-config-close { flex: none; margin: 3px 0; }
+#core-library-actions button { margin: 3dp 6dp 3dp 0; }
+#core-config-close { flex: none; margin: 3dp 0; }
 
 .core-dialog-footer { justify-content: flex-start; }
-#core-config-dialog .core-dialog-footer .core-library-action { flex: none; margin: 3px 6px 3px 0; }
+#core-config-dialog .core-dialog-footer .core-library-action { flex: none; margin: 3dp 6dp 3dp 0; }
 #core-config-dialog .core-dialog-footer .core-library-action.hidden { display: none; }
 #core-config-close { margin-left: auto; }
 /* The library itself does not scroll: only its config list does. */
 #core-library-page { overflow: hidden; }
-#firefox-relay-save { color: #e9eef8; background: #26364c; border: 1px #55728e; border-radius: 6px; padding: 6px 10px; margin-top: 6px; }
+#firefox-relay-save { color: #e9eef8; background: #26364c; border: 1dp #55728e; border-radius: 6dp; padding: 6dp 10dp; margin-top: 6dp; }
 
-#core-test-status { flex: none; padding: 4px 0; margin: 0; }
+#core-test-status { flex: none; padding: 4dp 0; margin: 0; }
 #core-test-status.hidden { display: none; }
 #ur-overlay { position: absolute; left: 0; top: 0; width: 100%; height: 100%; z-index: 24; display: flex; background: #080d16; }
 #ur-overlay.hidden { display: none; }
-#ur-dialog { display: flex; flex-direction: column; width: 100%; height: 100%; box-sizing: border-box; background: #141822; padding: 16px; }
+#ur-dialog { display: flex; flex-direction: column; width: 100%; height: 100%; box-sizing: border-box; background: #141822; padding: 16dp; }
 #ur-body { flex: 1; min-height: 0; overflow-y: auto; }
-#ur-body .text-field { display: block; width: 100%; box-sizing: border-box; margin-bottom: 6px; }
-#ur-dialog button, #ur-open { color: #e9eef8; background: #26364c; border: 1px #55728e; border-radius: 6px; padding: 6px 10px; margin: 4px; }
-.ur-account { border: 1px #3d6e9c; padding: 8px; margin: 6px 0; }
+#ur-body .text-field { display: block; width: 100%; box-sizing: border-box; margin-bottom: 6dp; }
+#ur-dialog button, #ur-open { color: #e9eef8; background: #26364c; border: 1dp #55728e; border-radius: 6dp; padding: 6dp 10dp; margin: 4dp; }
+.ur-account { border: 1dp #3d6e9c; padding: 8dp; margin: 6dp 0; }
 
-#ur-body .core-editor-label { display: block; margin-top: 10px; margin-bottom: 4px; }
-#ur-body .ur-actions { display: flex; flex-direction: row; flex-wrap: wrap; margin-bottom: 6px; }
-#ur-body .ur-actions button { flex: none; margin: 3px 6px 3px 0; }
-#ur-status { display: block; margin-top: 6px; }
+#ur-body .core-editor-label { display: block; margin-top: 10dp; margin-bottom: 4dp; }
+#ur-body .ur-actions { display: flex; flex-direction: row; flex-wrap: wrap; margin-bottom: 6dp; }
+#ur-body .ur-actions button { flex: none; margin: 3dp 6dp 3dp 0; }
+#ur-status { display: block; margin-top: 6dp; }
 
 .account-overlay { position: absolute; left: 0; top: 0; width: 100%; height: 100%; z-index: 26; display: flex; background: #080d16; }
 .account-overlay.hidden { display: none; }
-.account-dialog { display: flex; flex-direction: column; width: 100%; height: 100%; box-sizing: border-box; padding: 16px; background: #141822; }
+.account-dialog { display: flex; flex-direction: column; width: 100%; height: 100%; box-sizing: border-box; padding: 16dp; background: #141822; }
 .account-body { flex: 1; min-height: 0; overflow-y: auto; }
-.account-body .core-editor-label { display: block; margin: 10px 0 4px; }
-.account-body .text-field { display: block; width: 100%; box-sizing: border-box; margin-bottom: 6px; }
-.account-body .ur-actions { display: flex; flex-wrap: wrap; margin-bottom: 6px; }
-.account-dialog button { flex: none; color: #e9eef8; background: #26364c; border: 1px #55728e; border-radius: 6px; padding: 6px 10px; margin: 3px 6px 3px 0; }
+.account-body .core-editor-label { display: block; margin: 10dp 0 4dp; }
+.account-body .text-field { display: block; width: 100%; box-sizing: border-box; margin-bottom: 6dp; }
+.account-body .ur-actions { display: flex; flex-wrap: wrap; margin-bottom: 6dp; }
+.account-dialog button { flex: none; color: #e9eef8; background: #26364c; border: 1dp #55728e; border-radius: 6dp; padding: 6dp 10dp; margin: 3dp 6dp 3dp 0; }
 
-#fx-open { color: #e9eef8; background: #26364c; border: 1px #55728e; border-radius: 6px; padding: 6px 10px; }
+#fx-open { color: #e9eef8; background: #26364c; border: 1dp #55728e; border-radius: 6dp; padding: 6dp 10dp; }
 #fx-captcha-overlay { z-index: 28; }
-#fx-captcha-image img { max-width: 100%; max-height: 220px; }
+#fx-captcha-image img { max-width: 100%; max-height: 220dp; }
 
-#app-route-open { color: #e9eef8; background: #26364c; border: 1px #55728e; border-radius: 6px; padding: 6px 10px; }
+#app-route-open { color: #e9eef8; background: #26364c; border: 1dp #55728e; border-radius: 6dp; padding: 6dp 10dp; }
 #app-route-list .ur-account { display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; }
-#app-route-list .ur-account span { flex: 1 1 200px; overflow: hidden; text-overflow: "..."; white-space: nowrap; }
+#app-route-list .ur-account span { flex: 1 1 200dp; overflow: hidden; text-overflow: "..."; white-space: nowrap; }
 
 #app-route-android.hidden { display: none; }
 #app-route-manual.hidden, #ur-continue.hidden, #fx-continue.hidden, #fx-captcha-continue.hidden { display: none; }
@@ -2499,15 +2549,15 @@ select selectbox { max-height: 240px; overflow-y: auto; }
 
 #aether-navigation.hidden { display: none; }
 #settings-navigation { flex: none; width: 100%; }
-#settings-navigation .card { margin-bottom: 4px; }
-#settings-navigation .row { padding: 4px 12px; }
+#settings-navigation .card { margin-bottom: 4dp; }
+#settings-navigation .row { padding: 4dp 12dp; }
 
 #settings-navigation .row .text-field.wide { width: 100%; max-width: 100%; margin-left: 0; }
 
-#destination-open { color: #e9eef8; background: #26364c; border: 1px #55728e; border-radius: 6px; padding: 6px 10px; }
+#destination-open { color: #e9eef8; background: #26364c; border: 1dp #55728e; border-radius: 6dp; padding: 6dp 10dp; }
 #destination-cancel.hidden, #destination-target-row.hidden { display: none; }
-#destination-body .row { display: flex; flex-direction: column; align-items: stretch; padding: 8px; }
-#destination-body .row .label { margin-bottom: 5px; }
+#destination-body .row { display: flex; flex-direction: column; align-items: stretch; padding: 8dp; }
+#destination-body .row .label { margin-bottom: 5dp; }
 #destination-body .card { width: 100%; box-sizing: border-box; }
 #destination-body .destination-actions { flex-direction: row; flex-wrap: wrap; }
 
@@ -2515,7 +2565,7 @@ select selectbox { max-height: 240px; overflow-y: auto; }
 #destination-body .row .text-field.wide { flex: none; width: 100%; max-width: 100%; margin-left: 0; box-sizing: border-box; }
 #destination-body .row button { align-self: flex-start; }
 
-.destination-label { display: block; line-height: 22px; white-space: normal; word-break: break-word; }
+.destination-label { display: block; line-height: 22dp; white-space: normal; word-break: break-word; }
 .destination-actions { display: flex; flex-direction: row; flex-wrap: wrap; }
 
 /* Narrow screens: human-readable labels wrap rather than paint outside their
@@ -2527,28 +2577,37 @@ select selectbox { max-height: 240px; overflow-y: auto; }
 }
 
 /* Touch targets remain usable on phones without forcing desktop density. */
-@media (max-width: 599px) {
+@media (max-width: 599dp) {
     #settings .row button, #settings .row select, #settings .row .text-field,
-    #settings .row .slider, #settings .row .segmented { min-height: 44px; box-sizing: border-box; }
-    #settings .row .segmented { height: 44px; }
-    #settings .row .segmented .segment { height: 36px; padding-left: 8px; padding-right: 8px; }
-    #settings .row .toggle, #log-toolbar .toggle { box-sizing: border-box; width: 62px; height: 44px; border-radius: 22px; margin: 0; }
-    #settings .row .toggle .knob, #log-toolbar .toggle .knob { box-sizing: border-box; width: 30px; height: 30px; border-radius: 15px; top: 6px; left: 6px; }
-    #settings .row .toggle.on .knob, #log-toolbar .toggle.on .knob { left: 24px; }
-    #log-toolbar { height: 44px; }
+    #settings .row .slider, #settings .row .segmented { min-height: 44dp; box-sizing: border-box; }
+    #settings .row .segmented { height: 44dp; }
+    #settings .row .segmented .segment { height: 36dp; padding-left: 8dp; padding-right: 8dp; }
+    #settings .row .toggle, #log-toolbar .toggle { box-sizing: border-box; width: 62dp; height: 44dp; border-radius: 22dp; margin: 0; }
+    #settings .row .toggle .knob, #log-toolbar .toggle .knob { box-sizing: border-box; width: 30dp; height: 30dp; border-radius: 15dp; top: 6dp; left: 6dp; }
+    #settings .row .toggle.on .knob, #log-toolbar .toggle.on .knob { left: 24dp; }
+    #log-toolbar { height: 44dp; }
     #info-dialog button, #transport-dialog button, #core-config-dialog button,
-    .account-dialog button, #ur-dialog button { min-height: 44px; }
+    .account-dialog button, #ur-dialog button { min-height: 44dp; }
 }
 
 /* Compact, outlined route cards. Override the broad phone button rule
    explicitly: it otherwise silently inflates these tests to 44px. */
-#protocol-list .protocol-config-card { display: block; width: 100%; box-sizing: border-box; margin: 4px 0; border: 1px #55728e; border-radius: 6px; padding: 2px 3px 4px; }
+#protocol-list .protocol-config-card { display: block; width: 100%; box-sizing: border-box; margin: 4dp 0; border: 1dp #55728e; border-radius: 6dp; padding: 2dp 3dp 4dp; }
 #protocol-list .menu-item span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#protocol-list .protocol-test-row { display: flex; align-items: center; padding: 2px 8px; }
-#transport-dialog #protocol-list .protocol-test-row button { min-width: 54px; height: 30px; min-height: 30px; max-height: 30px; box-sizing: border-box; padding: 2px 10px; color: #e9eef8; background: #26364c; border: 1px #55728e; border-radius: 6px; }
-#protocol-list .protocol-test-row span { color: #c3cddd; margin-left: 8px; }
-#transport-dialog #protocol-list .protocol-group-toggle { display: block; width: 100%; height: 34px; min-height: 34px; text-align: left; padding: 0 10px; color: #dceaff; background: #26364c; border: 1px #55728e; border-radius: 6px; }
-#title-bar .update-pill { border-radius: 999px; }
+/* The test result sits beside the route name it was measured for: the name
+   takes the width that is left and is cut with an ellipsis, the result keeps
+   its own width and is coloured by its outcome -- green "400ms" when the route
+   answered, red "-1ms" when it did not. It used to sit next to the Test button
+   under the name, in the row's own text colour. */
+#protocol-list .menu-item .protocol-name { flex: 1 1 auto; min-width: 0; }
+#protocol-list .menu-item .protocol-ping { flex: none; margin-left: 10dp; overflow: visible; text-overflow: clip; font-weight: 400; font-size: 13dp; }
+#protocol-list .menu-item .protocol-ping.ok { color: #35d07f; }
+#protocol-list .menu-item .protocol-ping.failed { color: #f2564b; }
+#protocol-list .protocol-test-row { display: flex; align-items: center; padding: 2dp 8dp; }
+#transport-dialog #protocol-list .protocol-test-row button { min-width: 54dp; height: 30dp; min-height: 30dp; max-height: 30dp; box-sizing: border-box; padding: 2dp 10dp; color: #e9eef8; background: #26364c; border: 1dp #55728e; border-radius: 6dp; }
+#protocol-list .protocol-test-row span { color: #c3cddd; margin-left: 8dp; }
+#transport-dialog #protocol-list .protocol-group-toggle { display: block; width: 100%; height: 34dp; min-height: 34dp; text-align: left; padding: 0 10dp; color: #dceaff; background: #26364c; border: 1dp #55728e; border-radius: 6dp; }
+#title-bar .update-pill { border-radius: 999dp; }
 
 #title-bar .update-pill.idle, #title-bar .update-pill.busy { background: #293243; border-color: #576377; }
 #title-bar .update-pill.failed { background: #5c1717; border-color: #e34a4a; }
@@ -2557,7 +2616,7 @@ select selectbox { max-height: 240px; overflow-y: auto; }
 
 /* Keep all three footer actions legible on narrow screens: flex must not
    squeeze their labels into multiple lines. */
-#transport-foot .tool-button { flex-shrink: 0; white-space: nowrap; padding-left: 8px; padding-right: 8px; margin-right: 5px; }
+#transport-foot .tool-button { flex-shrink: 0; white-space: nowrap; padding-left: 8dp; padding-right: 8dp; margin-right: 5dp; }
 #transport-foot .tool-button span { white-space: nowrap; }
 #transport-foot .tool-button.last { margin-right: 0; }
 
@@ -2573,71 +2632,71 @@ select selectbox { max-height: 240px; overflow-y: auto; }
 #title-bar .update-pill.ok .dot { background: #5df4a3; }
 #log-status, #log-actions { display: flex; flex-direction: row; align-items: center; flex-shrink: 0; }
 #log-footer .caption { white-space: nowrap; }
-#log-footer .tool-button { box-sizing: border-box; flex-shrink: 0; white-space: nowrap; padding: 0 10px; margin-right: 5px; height: 34px; line-height: 32px; }
+#log-footer .tool-button { box-sizing: border-box; flex-shrink: 0; white-space: nowrap; padding: 0 10dp; margin-right: 5dp; height: 34dp; line-height: 32dp; }
 #log-footer .tool-button.last { margin-right: 0; }
-#log-footer #log-jump { padding: 0 10px; }
+#log-footer #log-jump { padding: 0 10dp; }
 #settings .row button { max-width: 100%; box-sizing: border-box; }
-.account-dialog button, #ur-dialog button { min-width: 110px; box-sizing: border-box; }
-#ur-login, #ur-code-login { width: 190px; }
+.account-dialog button, #ur-dialog button { min-width: 110dp; box-sizing: border-box; }
+#ur-login, #ur-code-login { width: 190dp; }
 #log-status { width: 100%; }
 #log-status .caption { flex: none; }
-#log-status #log-count { width: 75px; }
-#log-status #log-follow { width: 110px; }
-@media (max-width: 520px) {
-    #app-name { font-size: 11px; }
-    #app-version { font-size: 10px; }
-    #transport-block { padding-left: 10px; padding-right: 10px; box-sizing: border-box; }
-    #transport-block .field-row .info-button { width: 42px; margin-left: 4px; margin-right: 4px; }
-    #transport-block #protocol-button { font-size: 12px; padding-left: 2px; padding-right: 2px; white-space: nowrap; }
-    #transport-block #mode-combo { padding-left: 5px; padding-right: 5px; }
-    #transport-block #mode-combo .value { font-size: 12px; }
-    #transport-block #mode-combo .chevron { width: 12px; height: 12px; margin-left: 2px; }
-    #log-footer { flex-direction: column; align-items: stretch; height: auto; margin-top: 6px; }
-    #log-status { margin-bottom: 4px; }
+#log-status #log-count { width: 75dp; }
+#log-status #log-follow { width: 110dp; }
+@media (max-width: 520dp) {
+    #app-name { font-size: 11dp; }
+    #app-version { font-size: 10dp; }
+    #transport-block { padding-left: 10dp; padding-right: 10dp; box-sizing: border-box; }
+    #transport-block .field-row .info-button { width: 42dp; margin-left: 4dp; margin-right: 4dp; }
+    #transport-block #protocol-button { font-size: 12dp; padding-left: 2dp; padding-right: 2dp; white-space: nowrap; }
+    #transport-block #mode-combo { padding-left: 5dp; padding-right: 5dp; }
+    #transport-block #mode-combo .value { font-size: 12dp; }
+    #transport-block #mode-combo .chevron { width: 12dp; height: 12dp; margin-left: 2dp; }
+    #log-footer { flex-direction: column; align-items: stretch; height: auto; margin-top: 6dp; }
+    #log-status { margin-bottom: 4dp; }
     #log-footer .spacer { display: none; }
     #log-footer #log-follow { margin-left: 0; }
     #log-actions { justify-content: flex-end; }
 }
 
 /* Icon-and-label bottom navigation, with a single rounded track. */
-#main { padding-bottom: 84px; }
-#nav { width: 94%; max-width: 420px; border-radius: 30px; padding: 3px; box-sizing: border-box; }
-.nav-button { height: 48px; flex-direction: column; border-radius: 24px; margin-right: 3px; }
-.nav-button.selected { border-radius: 24px; }
-.nav-icon { display: block; flex: none; width: 20px; height: 20px; margin-top: 2px; margin-bottom: 1px; }
+#main { padding-bottom: 84dp; }
+#nav { width: 94%; max-width: 420dp; border-radius: 30dp; padding: 3dp; box-sizing: border-box; }
+.nav-button { height: 48dp; flex-direction: column; border-radius: 24dp; margin-right: 3dp; }
+.nav-button.selected { border-radius: 24dp; }
+.nav-icon { display: block; flex: none; width: 20dp; height: 20dp; margin-top: 2dp; margin-bottom: 1dp; }
 .nav-icon-logs { decorator: image( fcae://icon/nav-logs ); }
 .nav-icon-home { decorator: image( fcae://icon/nav-home ); }
 .nav-icon-settings { decorator: image( fcae://icon/nav-settings ); }
-.nav-label { display: block; flex: none; font-size: 12px; line-height: 15px; white-space: nowrap; text-align: center; }
+.nav-label { display: block; flex: none; font-size: 12dp; line-height: 15dp; white-space: nowrap; text-align: center; }
 
 /* The visible switch stays compact; its transparent parent is the touch area. */
 .toggle { background: transparent; border-width: 0; }
 .toggle.on { background: transparent; border-width: 0; }
 .toggle .toggle-track { display: block; position: absolute; box-sizing: border-box; left: 0; top: 0;
-    width: 46px; height: 26px; border-radius: 13px; border: 1px rgba(255,255,255,10%); background: #262f42; }
+    width: 46dp; height: 26dp; border-radius: 13dp; border: 1dp rgba(255,255,255,10%); background: #262f42; }
 .toggle.on .toggle-track { background: #2e7dd1; border-color: #609ee8; }
-.toggle .toggle-track .knob { width: 18px; height: 18px; border-radius: 9px; top: 3px; left: 3px; }
-.toggle.on .toggle-track .knob { left: 23px; }
-@media (max-width: 599px) {
-    #settings .row .toggle, #log-toolbar .toggle { width: 50px; height: 44px; background: transparent; border-width: 0; }
-    #settings .row .toggle .toggle-track, #log-toolbar .toggle .toggle-track { left: 2px; top: 9px; }
-    #settings .row .toggle .toggle-track .knob, #log-toolbar .toggle .toggle-track .knob { width: 18px; height: 18px; border-radius: 9px; top: 3px; left: 3px; }
-    #settings .row .toggle.on .toggle-track .knob, #log-toolbar .toggle.on .toggle-track .knob { left: 23px; }
+.toggle .toggle-track .knob { width: 18dp; height: 18dp; border-radius: 9dp; top: 3dp; left: 3dp; }
+.toggle.on .toggle-track .knob { left: 23dp; }
+@media (max-width: 599dp) {
+    #settings .row .toggle, #log-toolbar .toggle { width: 50dp; height: 44dp; background: transparent; border-width: 0; }
+    #settings .row .toggle .toggle-track, #log-toolbar .toggle .toggle-track { left: 2dp; top: 9dp; }
+    #settings .row .toggle .toggle-track .knob, #log-toolbar .toggle .toggle-track .knob { width: 18dp; height: 18dp; border-radius: 9dp; top: 3dp; left: 3dp; }
+    #settings .row .toggle.on .toggle-track .knob, #log-toolbar .toggle.on .toggle-track .knob { left: 23dp; }
 }
 /* Identical, centred, fixed-opacity navigation surfaces in both frontends. */
-#nav { width: 88%; max-width: 340px; background: rgba(8,15,26,96%); }
+#nav { width: 88%; max-width: 340dp; background: rgba(8,15,26,96%); }
 /* Keep count and actions in one compact row and give the log more height. */
-#log-status { width: 190px; flex: none; }
-#log-status #log-count { width: 75px; margin-right: 5px; }
-#log-status #log-follow { width: 100px; margin-left: 5px; margin-right: 5px; }
-@media (max-width: 520px) {
-    #log-footer { flex-direction: row; align-items: center; height: 34px; }
-    #log-status { width: 55px; margin-bottom: 0; }
-    #log-status #log-count { width: 55px; margin-right: 0; }
+#log-status { width: 190dp; flex: none; }
+#log-status #log-count { width: 75dp; margin-right: 5dp; }
+#log-status #log-follow { width: 100dp; margin-left: 5dp; margin-right: 5dp; }
+@media (max-width: 520dp) {
+    #log-footer { flex-direction: row; align-items: center; height: 34dp; }
+    #log-status { width: 55dp; margin-bottom: 0; }
+    #log-status #log-count { width: 55dp; margin-right: 0; }
     #log-status #log-follow { display: none; }
     #log-footer .spacer { display: block; flex: 1; min-width: 0; }
-    #log-footer .caption { font-size: 11px; letter-spacing: 0; }
-    #log-footer .tool-button, #log-footer #log-jump { font-size: 12px; padding: 0 6px; margin-right: 3px; }
+    #log-footer .caption { font-size: 11dp; letter-spacing: 0; }
+    #log-footer .tool-button, #log-footer #log-jump { font-size: 12dp; padding: 0 6dp; margin-right: 3dp; }
     #log-footer .tool-button.last { margin-right: 0; }
 }
 
@@ -2645,7 +2704,7 @@ select selectbox { max-height: 240px; overflow-y: auto; }
    otherwise wrap on top of one another at 280px. */
 #core-config-dialog .core-group-header { min-height: 0; height: auto; }
 #core-config-dialog .core-group-actions { display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; }
-#core-config-dialog .core-group-actions button { flex: none; box-sizing: border-box; min-height: 40px; height: 40px; padding: 4px 7px; font-size: 13px; margin: 2px 4px 2px 0; white-space: nowrap; }
+#core-config-dialog .core-group-actions button { flex: none; box-sizing: border-box; min-height: 40dp; height: 40dp; padding: 4dp 7dp; font-size: 13dp; margin: 2dp 4dp 2dp 0; white-space: nowrap; }
 /* Selected option text must stay inside the closed select's own frame. */
 select selectvalue { white-space: nowrap; overflow: hidden; text-overflow: "..."; }
 
@@ -2661,7 +2720,7 @@ select selectvalue { white-space: nowrap; overflow: hidden; text-overflow: "..."
 
 /* Route choices can be reached and activated without a pointer. */
 #protocol-list .menu-item { tab-index: auto; }
-#protocol-list .menu-item:focus { border: 1px #c6e4ff; border-radius: 4px; }
+#protocol-list .menu-item:focus { border: 1dp #c6e4ff; border-radius: 4dp; }
 
 /* Outline the entire navigation switcher, not only its selected tab. */
 #nav { border-width: 0; }
@@ -2675,38 +2734,38 @@ select selectvalue { white-space: nowrap; overflow: hidden; text-overflow: "..."
 #tunnel-action.stop:hover, #tunnel-action.stop:active { background: #b45309; }
 #tunnel-action.start { background: #1d4ed8; }
 #tunnel-action.start:hover, #tunnel-action.start:active { background: #1d4ed8; }
-.toggle .toggle-track .knob, #settings .row .toggle .toggle-track .knob, #log-toolbar .toggle .toggle-track .knob { box-sizing: border-box; border-width: 0; width: 20px; height: 20px; border-radius: 10px; top: 2px; left: 2px; background: #e7edf6; }
-.toggle.on .toggle-track .knob, #settings .row .toggle.on .toggle-track .knob, #log-toolbar .toggle.on .toggle-track .knob { left: 22px; background: #ffffff; }
+.toggle .toggle-track .knob, #settings .row .toggle .toggle-track .knob, #log-toolbar .toggle .toggle-track .knob { box-sizing: border-box; border-width: 0; width: 20dp; height: 20dp; border-radius: 10dp; top: 2dp; left: 2dp; background: #e7edf6; }
+.toggle.on .toggle-track .knob, #settings .row .toggle.on .toggle-track .knob, #log-toolbar .toggle.on .toggle-track .knob { left: 22dp; background: #ffffff; }
 #settings .row select.text-field { max-width: 100%; box-sizing: border-box; }
 #log-footer .tool-button, #transport-foot .tool-button { text-align: center; }
 #core-config-dialog button, #transport-dialog button { text-align: center; }
 /* The image picker follows the dropdown as a separate touch-sized action. */
-#settings .row #background-add { margin-top: 8px; height: 44px; min-height: 44px; line-height: 42px; text-align: center; }
+#settings .row #background-add { margin-top: 8dp; height: 44dp; min-height: 44dp; line-height: 42dp; text-align: center; }
 #transport-dialog #protocol-list .protocol-group-toggle { text-align: left; }
 
 .validation-error { display: block; color: #ff9389; white-space: normal; word-break: break-word; }
 
 /* Mobile shows an immersive screen; desktop keeps an opaque centered modal. */
-@media (min-width: 600px) {
+@media (min-width: 600dp) {
   #info-overlay, #transport-overlay, #core-config-overlay, #connection-error-overlay,
   #ur-overlay, .account-overlay { align-items: center; justify-content: center; background: rgba(4,6,12,68%); }
-  #info-dialog { width: 520px; height: 70%; max-width: 92%; max-height: 620px; border-radius: 14px; }
-  #transport-dialog { width: 680px; height: 88%; max-width: 92%; max-height: 620px; border-radius: 14px; }
-  #core-config-dialog { width: 760px; height: 88%; max-width: 92%; max-height: 720px; border-radius: 14px; }
-  #connection-error-dialog { width: 460px; height: auto; max-width: 92%; max-height: 80%; border-radius: 12px; }
-  #connection-error-detail { flex: none; max-height: 180px; }
-  #ur-dialog, .account-dialog { width: 640px; height: 82%; max-width: 92%; max-height: 650px; border-radius: 14px; }
+  #info-dialog { width: 520dp; height: 70%; max-width: 92%; max-height: 620dp; border-radius: 14dp; }
+  #transport-dialog { width: 680dp; height: 88%; max-width: 92%; max-height: 620dp; border-radius: 14dp; }
+  #core-config-dialog { width: 760dp; height: 88%; max-width: 92%; max-height: 720dp; border-radius: 14dp; }
+  #connection-error-dialog { width: 460dp; height: auto; max-width: 92%; max-height: 80%; border-radius: 12dp; }
+  #connection-error-detail { flex: none; max-height: 180dp; }
+  #ur-dialog, .account-dialog { width: 640dp; height: 82%; max-width: 92%; max-height: 650dp; border-radius: 14dp; }
 }
 /* Text has a full line box in touch-height buttons, so it stays vertically
    centered instead of sticking to the top when min-height expands the box. */
-@media (max-width: 599px) {
+@media (max-width: 599dp) {
   #core-config-dialog button, #transport-dialog button, .account-dialog button, #ur-dialog button {
-      box-sizing: border-box; line-height: 30px; padding-top: 6px; padding-bottom: 6px;
+      box-sizing: border-box; line-height: 30dp; padding-top: 6dp; padding-bottom: 6dp;
   }
-  #core-config-dialog .core-config-row button { line-height: 20px; padding-top: 4px; padding-bottom: 4px; }
-  #core-config-dialog .core-group-toggle { line-height: 24px; padding: 0; }
-  #transport-dialog #protocol-list .protocol-test-row button { line-height: 24px; padding-top: 2px; padding-bottom: 2px; }
-  #transport-dialog #protocol-list .protocol-group-toggle { line-height: 32px; padding-top: 0; padding-bottom: 0; }
+  #core-config-dialog .core-config-row button { line-height: 20dp; padding-top: 4dp; padding-bottom: 4dp; }
+  #core-config-dialog .core-group-toggle { line-height: 24dp; padding: 0; }
+  #transport-dialog #protocol-list .protocol-test-row button { line-height: 24dp; padding-top: 2dp; padding-bottom: 2dp; }
+  #transport-dialog #protocol-list .protocol-group-toggle { line-height: 32dp; padding-top: 0; padding-bottom: 0; }
 }
 
 /* Content-heavy library and application routing are screens at all sizes. */

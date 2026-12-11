@@ -25,8 +25,9 @@ if [ ! -f "$source/objs/.libs/libfreetype.a" ]; then
       --enable-static --disable-shared \
       --without-zlib --without-bzip2 --without-png --without-harfbuzz --without-brotli
     # FreeType runs one build-machine tool, `apinames`, to write
-    # objs/ftexport.sym. Build it with the native compiler and generate the
-    # list on its own, before the parallel build: CI was killed at that step.
-    make -j 1 symbols_list CCexe=cc
-    make -j "${FCAE_BUILD_JOBS:-2}"
+    # objs/ftexport.sym. With IPHONEOS_DEPLOYMENT_TARGET exported for Xcode,
+    # `cc` builds it for iPhone and macOS kills that binary (Killed: 9), so
+    # compile it without the iOS settings.
+    make -j "${FCAE_BUILD_JOBS:-2}" \
+      "CCexe=env -u IPHONEOS_DEPLOYMENT_TARGET -u MACOSX_DEPLOYMENT_TARGET -u SDKROOT cc"
 fi

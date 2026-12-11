@@ -3,6 +3,7 @@
 #include "ui_media_fit.h"
 #include "ui_render.h"
 #include "fcae_ui/shared/profile_test_ui_state.h"
+#include "fcae_ui/shared/update_status.h"
 #include "fcae_ui/rml/fcae_icons.h"
 #include "fcae_ui/fcae_widgets_extra.h" // fcae::Switch: a switch, on any widget layer
 #include "fcae_ui/fcae_ui_layer.h"       // whether this build can also draw the RmlUi layer
@@ -1010,11 +1011,7 @@ bool ui_should_render(bool interacting) {
     firefox_poll_background();
     firefox_expire_status(now);
     firefox_refresh_usage(now);
-#if defined(ANDROID)
-    s_tun_paused = android_ui_paused();
-#else
-    s_tun_paused = fcae_tun_paused();
-#endif
+    s_tun_paused = ui_tun_paused();
     {
         std::lock_guard<std::mutex> lock(g_app.logs_mutex);
         s_frame_log_revision = g_app.logs_revision;
@@ -2274,6 +2271,81 @@ static bool session_is_tun() {
     return session_live() ? g_app.telem.active_mode == FCAE_MODE_TUN : g_app.mode == 1;
 }
 
+// The tunnel half of the session control, as one state source for both render
+// layers. ui_render.h says why the answer is not read straight from the engine.
+
+// 0 = nothing outstanding, 1 = a pause was asked for, 2 = a resume was asked
+// for. The request outlives the press so that the control can show what was
+// asked for until the engine (or, on Android, the service) has answered.
+static std::atomic<int> s_tun_command{0};
+static std::atomic<double> s_tun_command_until{0.0};
+
+static bool tun_paused_reported() {
+#if defined(ANDROID)
+    return android_ui_paused();
+#else
+    return fcae_tun_paused();
+#endif
+}
+
+bool ui_tun_paused() {
+    const bool reported = tun_paused_reported();
+    const int command = s_tun_command.load(std::memory_order_acquire);
+    bool paused = reported;
+    if (command != 0) {
+        const bool wanted = command == 1;
+        // Settled: the engine agrees, or it never will (the session ended, the
+        // request failed). Either way the control goes back to the engine's word.
+        if (reported == wanted || ui_now_seconds() > s_tun_command_until.load(std::memory_order_acquire)) {
+            s_tun_command.store(0, std::memory_order_release);
+        } else {
+            paused = wanted;
+        }
+    }
+    // The page reads this through the session helpers as well; keep the one
+    // copy they read in step with the answer just given.
+    s_tun_paused = paused;
+    return paused;
+}
+
+void ui_tun_set_paused(bool paused) {
+    if (tun_paused_reported() == paused) {
+        // Already there: drop any request still waiting for an answer that has
+        // evidently arrived.
+        s_tun_command.store(0, std::memory_order_release);
+        ui_request_redraw();
+        return;
+    }
+    s_tun_command.store(paused ? 1 : 2, std::memory_order_release);
+    // Android answers through the service's snapshot, which is polled. A
+    // request that is never answered must not pin the control to a state the
+    // engine does not have.
+    s_tun_command_until.store(ui_now_seconds() + 4.0, std::memory_order_release);
+    s_telemetry_soon_until = ui_now_seconds() + 3.0;
+    ui_request_redraw();
+#if defined(ANDROID)
+    android_ui_command(paused ? "pause" : "resume");
+#else
+    std::thread([paused] {
+        const FcaeStatus result = paused ? fcae_pause_tun() : fcae_resume_tun();
+        if (result != FCAE_OK) {
+            // Nothing is outstanding any more: show the engine's state now
+            // rather than the requested one until the deadline.
+            s_tun_command.store(0, std::memory_order_release);
+            g_app.add_log(FCAE_LOG_WARN, fcae_last_error());
+        }
+        ui_request_redraw();
+    }).detach();
+#endif
+}
+
+bool ui_tun_control_visible() {
+    // A paused tunnel can only be started from here, so the control stays.
+    if (ui_tun_paused()) return true;
+    const FcaeState state = (FcaeState)g_app.telem.state;
+    return session_is_tun() && (state == FCAE_STATE_CONNECTED || state == FCAE_STATE_RECONNECTING);
+}
+
 static const char* state_label(FcaeState s) {
     if (s == FCAE_STATE_CONNECTED)
         return session_is_tun() ? "CONNECTED - TUN" : "CONNECTED - PROXY";
@@ -3066,8 +3138,11 @@ void ui_frame() {
         ImGui::PushStyleColor(ImGuiCol_TitleBgActive, ImVec4(0.08f, 0.10f, 0.16f, 0.68f));
         ImGui::PushStyleColor(ImGuiCol_TitleBgCollapsed, ImVec4(0.06f, 0.08f, 0.12f, 0.52f));
     }
-    ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(17.0f/255, 22.0f/255, 33.0f/255,
-        std::clamp(g_app.ui_background_opacity, 0, 100) / 100.0f));
+    // Popups and modals are opaque whatever the background-opacity setting says.
+    // The setting is about how much of the window's picture shows through the
+    // page; a dialog whose own surface fades with it lets the page's text show
+    // through the dialog's text. The other modal scopes set alpha 1.0 too.
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(17.0f/255, 22.0f/255, 33.0f/255, 1.0f));
     render_ui();
     ImGui::PopStyleColor();
     if (has_background) ImGui::PopStyleColor(5);
@@ -3205,6 +3280,34 @@ void ui_open_sponsor_link(bool policy) {
         ? "https://github.com/FCFlenkchy/FCAE_VPN/blob/main/SPONSOR_POLICY.md"
         : s_sponsor.destination_url;
     if (url && strncmp(url, "https://", 8) == 0) open_link(url);
+}
+
+// The release page of an update: this app's own releases and nothing else. The
+// manifest is fetched over the network, so the URL it names is checked before it
+// is shown as a link or handed to the browser. One rule for both frontends.
+static bool update_download_url_is_safe(const char* url) {
+    static const char kPrefix[] = "https://github.com/FCFlenkchy/FCAE_VPN/releases/tag/";
+    if (strncmp(url, kPrefix, sizeof(kPrefix) - 1) != 0) return false;
+    for (const char* c = url; *c; ++c) {
+        if (*c == '\'' || *c == '"' || *c == '`' || *c == '\\' || *c == '\n' || *c == '\r') return false;
+    }
+    return true;
+}
+
+bool ui_open_update_download() {
+    FcaeUpdateInfo info = {};
+    info.struct_size = sizeof(info);
+    info.abi_version = FCAE_ABI_VERSION;
+    const FcaeStatus status = fcae_poll_update(&info);
+    // Only an answer the indicator is showing as "UPDATE!" is acted on.
+    if (fcae_update::classify(status, info) != fcae_update::State::Available) return false;
+    if (!update_download_url_is_safe(info.download_url)) {
+        g_app.add_log(FCAE_LOG_WARN,
+            "[ui] refusing to open an update URL that is not one of this app's releases");
+        return false;
+    }
+    open_link(info.download_url);
+    return true;
 }
 
 static ImVec2 viewport_center() {
@@ -4037,6 +4140,17 @@ static int core_config_group(const AppState::CoreConfigEntry& entry) {
 static const ImVec4 kCoreTagColor(0.55f, 0.72f, 0.98f, 1.0f);
 /// Space between a saved config's name and its tag.
 static constexpr float kCoreTagGap = 8.0f;
+/// A test result beside the name it was measured for: green when the route
+/// answered, red when it did not. The same two colours the RmlUi layer uses
+/// (#35d07f and #f2564b), so the two lists cannot disagree about what a result
+/// looks like.
+static const ImVec4 kPingOkColor(0.208f, 0.816f, 0.498f, 1.0f);
+static const ImVec4 kPingFailedColor(0.949f, 0.337f, 0.294f, 1.0f);
+/// The result text itself: "400ms" when the route answered, "-1ms" when it
+/// did not. One spelling for every list, in both layers.
+static std::string ping_text(int64_t ms) {
+    return ms < 0 ? std::string("-1ms") : std::to_string(ms) + "ms";
+}
 
 /// The protocol list as the user sees it: the built-in transports followed by
 /// one entry per saved core config, named after it.
@@ -6166,16 +6280,17 @@ static void core_config_row(int i, int& edit_row, int& remove_row) {
     ImGui::BeginChild("##saved_config", ImVec2(0, 0), ImGuiChildFlags_Borders |
         ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_AutoResizeY,
         ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-    const std::string latency = !tested ? std::string() : result.ms < 0 ? "-1ms" : std::to_string(result.ms) + "ms";
+    const std::string latency = !tested ? std::string() : ping_text(result.ms);
     const float tag_width = tag ? ImGui::CalcTextSize(tag).x + kCoreTagGap : 0.0f;
     const float latency_width = tested ? ImGui::CalcTextSize(latency.c_str()).x + kCoreTagGap : 0.0f;
     const std::string name = entry.name.empty() ? "(unnamed)" : entry.name;
     ImGui::TextUnformatted(fit_core_name(name, std::max(0.0f, ImGui::GetContentRegionAvail().x - tag_width - latency_width)).c_str());
     if (tag) { ImGui::SameLine(0, kCoreTagGap); ImGui::TextColored(kCoreTagColor, "%s", tag); }
     if (tested) {
+        // Green when the config answered, red when it did not: a result in the
+        // page's own text colour said nothing about the outcome.
         ImGui::SameLine(0, kCoreTagGap);
-        if (result.ms < 0) ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1), "%s", latency.c_str());
-        else ImGui::TextUnformatted(latency.c_str());
+        ImGui::TextColored(result.ms < 0 ? kPingFailedColor : kPingOkColor, "%s", latency.c_str());
     }
 #if defined(FCAE_UI_TESTING)
     const auto check_action_bounds = [] {
@@ -6629,32 +6744,35 @@ static void render_protocol_editor() {
         // share a name, and a radio button's own id is its label.
         ImGui::PushID(i);
         begin_route_card(s_protocol_draft == i);
+        // The result of a test belongs beside the name it was measured for, in
+        // the colour of its outcome: green "400ms" when the route answered, red
+        // "-1ms" when it did not. It used to sit next to the Test button under
+        // the name, in the page's own text colour, where neither the pairing
+        // nor the outcome was visible.
+        const bool saved = i >= kCoreTransportBase;
+        int64_t ping_ms = -2;
+        const bool tested = ui_protocol_test_result(i, ping_ms);
+        const std::string ping = tested ? ping_text(ping_ms) : std::string();
+        const float ping_width = tested ? ImGui::CalcTextSize(ping.c_str()).x + kCoreTagGap : 0.0f;
         const std::string label = fit_core_name(labels.names[(size_t)i],
-            std::max(1.0f, ImGui::GetContentRegionAvail().x - ImGui::GetFrameHeight() - 10.0f));
+            std::max(1.0f, ImGui::GetContentRegionAvail().x - ImGui::GetFrameHeight() - 10.0f - ping_width));
         changed |= ImGui::RadioButton(label.c_str(), &s_protocol_draft, i);
-        if (i >= kCoreTransportBase) {
-            const auto& entry = g_app.core_configs[(size_t)(i - kCoreTransportBase)];
-            const fcae_core_test::Config config{AppState::core_backend_id(entry.backend), entry.text};
-            fcae_core_test::Result result;
-            ImGui::Indent();
-            ImGui::BeginDisabled(fcae_core_test::busy());
-            if (fcae::SmallButton("Test")) ui_test_protocol(i);
-            ImGui::EndDisabled();
-            bool tested = fcae_core_test::get(config, result);
-            if (!tested && entry.last_test_ms >= -1) { result.ms = entry.last_test_ms; tested = true; }
-            if (tested) {
-                ImGui::SameLine(); ImGui::Text("%lld ms", (long long)result.ms);
-                if (!result.error.empty()) UiText::ItemTooltip("%s", result.error.c_str());
+        if (tested) {
+            ImGui::SameLine(0, kCoreTagGap);
+            ImGui::TextColored(ping_ms < 0 ? kPingFailedColor : kPingOkColor, "%s", ping.c_str());
+            if (saved) {
+                const auto& entry = g_app.core_configs[(size_t)(i - kCoreTransportBase)];
+                fcae_core_test::Result result;
+                if (fcae_core_test::get({AppState::core_backend_id(entry.backend), entry.text}, result)
+                    && !result.error.empty())
+                    UiText::ItemTooltip("%s", result.error.c_str());
             }
-            ImGui::Unindent();
         }
-        if (i < kCoreTransportBase) {
-            ImGui::Indent(); ImGui::BeginDisabled(fcae_core_test::busy());
-            if (fcae::SmallButton("Test")) ui_test_protocol(i);
-            ImGui::EndDisabled();
-            int64_t ms = -2; if (ui_protocol_test_result(i, ms)) { ImGui::SameLine(); ImGui::Text("%lld ms", (long long)ms); }
-            ImGui::Unindent();
-        }
+        ImGui::Indent();
+        ImGui::BeginDisabled(fcae_core_test::busy());
+        if (fcae::SmallButton("Test")) ui_test_protocol(i);
+        ImGui::EndDisabled();
+        ImGui::Unindent();
         end_route_card();
         ImGui::PopID();
     }
@@ -7185,9 +7303,10 @@ float ui_sponsor_card_height(unsigned message_scale) {
 }
 
 static void render_home_summary() {
-    ImGui::Spacing();
-    ImGui::Separator();
-    ImGui::Spacing();
+    // No separator above the panel. The panel is drawn on its own surface, like
+    // the numbers and the transport card above it, and the gap between two
+    // surfaces is the divider. The rule that used to be here was the white
+    // hairline that read as a stray line on top of the sponsors.
     {
         // The sponsor row sits on a panel like the numbers above it, directly
         // under the mode: its heading and its link are text on the picture
@@ -7418,16 +7537,15 @@ static void render_home_summary() {
 ///
 /// `update_w` and `update_h` are the cell it was given; the label is measured
 /// against them, since the strip is narrower than a pinned window edge.
-/// The pill's last state, so a frame with nothing new to report keeps the words
-/// it already had instead of falling back to a blank capsule.
-static int s_update_kind = 0;
-
+///
 /// What the update pill is saying. Polled once per frame by the caller, so that
 /// the header can measure the pill before it places it next to the About button.
+/// The state is the one both frontends classify (fcae_update), so the two
+/// headers cannot disagree about whether a check has run.
 struct UpdatePillState
 {
-    enum Kind { Idle, Busy, New, Failed, Ok } kind = Idle;
-    char label[40] = "UP TO DATE";
+    fcae_update::State state = fcae_update::State::Idle;
+    char label[40] = "CHECK";
     ImVec4 ink = ImVec4(0.86f, 0.90f, 0.97f, 1.0f);
     ImVec4 fill = ImVec4(0.16f, 0.20f, 0.28f, 1.0f);
     ImVec4 edge = ImVec4(1.0f, 1.0f, 1.0f, 0.16f);
@@ -7439,74 +7557,69 @@ static UpdatePillState poll_update_pill()
     FcaeUpdateInfo info = {};
     info.struct_size = sizeof(info);
     info.abi_version = FCAE_ABI_VERSION;
-    const bool done = (fcae_poll_update(&info) == FCAE_OK);
-    s_update_in_progress = info.check_in_progress;
+    const FcaeStatus status = fcae_poll_update(&info);
+    pill.state = fcae_update::classify(status, info);
+    const bool was_in_progress = s_update_in_progress;
+    s_update_in_progress = (pill.state == fcae_update::State::Busy);
 
-    if (info.check_in_progress) {
+    if (pill.state == fcae_update::State::Busy) {
+        // The clock starts when the check does, wherever it was started from.
+        // Only the buttons used to set it, so the check the runtime starts on
+        // its own at startup was timed from process start and could open on
+        // "FAILED" before it had been given its fifteen seconds.
         const auto now = std::chrono::steady_clock::now();
+        if (!was_in_progress) s_check_start_time = now;
         const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - s_check_start_time).count();
         if (elapsed > 15) {
-            pill.kind = UpdatePillState::Failed;
-            snprintf(pill.label, sizeof(pill.label), "CHECK FAILED");
+            pill.state = fcae_update::State::Failed;
             s_update_error_kind = FCAE_UPDATE_ERROR_NETWORK;
-        } else {
-            pill.kind = UpdatePillState::Busy;
-            snprintf(pill.label, sizeof(pill.label), "CHECKING %llds", (long long)elapsed);
+            snprintf(s_update_status, sizeof(s_update_status), "Check timed out (network unreachable?)");
         }
-    } else if (done && info.update_available) {
-        pill.kind = UpdatePillState::New;
-        snprintf(pill.label, sizeof(pill.label), "UPDATE AVAILABLE");
-        snprintf(s_update_latest, sizeof(s_update_latest), "%s", info.latest_version);
-        snprintf(s_update_notes, sizeof(s_update_notes), "%s", info.release_notes);
-        snprintf(s_update_date, sizeof(s_update_date), "%s", info.release_date);
-        snprintf(s_update_dl_url, sizeof(s_update_dl_url), "%s", info.download_url);
-    } else if (done && s_update_checked) {
-        const bool ok = (s_update_error_kind == FCAE_UPDATE_ERROR_NONE);
-        pill.kind = ok ? UpdatePillState::Ok : UpdatePillState::Failed;
-        snprintf(pill.label, sizeof(pill.label), "%s", ok ? "UP TO DATE" : "CHECK FAILED");
-    } else if (s_update_kind != (int)UpdatePillState::Idle) {
-        // Nothing new to say: keep saying the last thing. The first frame of a
-        // session reported "no check yet" and painted the pill as an unlabelled
-        // grey capsule, which read as a broken control rather than as an idle
-        // one; up to date is the state a fresh build is in.
-        pill.kind = (UpdatePillState::Kind)s_update_kind;
-        snprintf(pill.label, sizeof(pill.label), "%s",
-                 pill.kind == UpdatePillState::Ok ? "UP TO DATE"
-                 : pill.kind == UpdatePillState::New ? "UPDATE AVAILABLE"
-                 : pill.kind == UpdatePillState::Failed ? "CHECK FAILED" : "UP TO DATE");
+    } else if (pill.state != fcae_update::State::Idle) {
+        // A finished check, and the pill carries the fields its dialogs print,
+        // so pressing it shows what it is saying. It used to read a flag only
+        // the old full-width button set, so a check that failed was painted as
+        // up to date for as long as that button stayed off screen.
+        snprintf(s_update_status, sizeof(s_update_status), "%s", info.status_message);
+        snprintf(s_update_raw_body, sizeof(s_update_raw_body), "%s", info.raw_body);
+        s_update_error_kind = info.error_kind;
+        if (pill.state == fcae_update::State::Available) {
+            snprintf(s_update_latest, sizeof(s_update_latest), "%s", info.latest_version);
+            snprintf(s_update_notes, sizeof(s_update_notes), "%s", info.release_notes);
+            snprintf(s_update_date, sizeof(s_update_date), "%s", info.release_date);
+            snprintf(s_update_dl_url, sizeof(s_update_dl_url), "%s", info.download_url);
+        }
     }
-    // The pill is read in exactly two states, up to date and a build to fetch.
-    // Everything else that can happen -- a check in flight, a check that failed,
-    // no check yet -- is not news about the build, and painting it left the
-    // header's one coloured thing grey most of the time. Whatever this frame
-    // said is also what the next frame starts from, so a poll with nothing new
-    // cannot blank a pill that already had words.
-    if (pill.kind == UpdatePillState::Idle)
-        pill.kind = UpdatePillState::Ok;
-    s_update_kind = (int)pill.kind;
+    // No check has completed -> Idle, and the pill asks for one. It used to claim
+    // "up to date" there, on the grounds that a fresh build is current; but that
+    // is an answer, and nothing has answered yet. With the automatic check off,
+    // the header said LATEST for the whole session and no check had ever run.
+    snprintf(pill.label, sizeof(pill.label), "%s", fcae_update::pill_label(pill.state));
 
-    switch (pill.kind) {
-    case UpdatePillState::Busy:
+    switch (pill.state) {
+    case fcae_update::State::Busy:
         pill.ink = ImVec4(0.72f, 0.78f, 0.90f, 1.0f);
         break;
-    case UpdatePillState::New:
+    case fcae_update::State::Available:
         pill.ink = ImVec4(1.0f, 0.86f, 0.60f, 1.0f);
         pill.fill = ImVec4(0.35f, 0.24f, 0.06f, 1.0f);
         pill.edge = ImVec4(0.94f, 0.65f, 0.24f, 0.55f);
         break;
-    case UpdatePillState::Failed:
+    case fcae_update::State::Failed:
         pill.ink = ImVec4(1.0f, 0.78f, 0.78f, 1.0f);
         pill.fill = ImVec4(0.36f, 0.09f, 0.09f, 1.0f);
         pill.edge = ImVec4(0.89f, 0.29f, 0.29f, 0.55f);
         break;
-    case UpdatePillState::Ok:
+    case fcae_update::State::Latest:
         // The same green the RmlUi pill fills with, so the two corners are the
         // same corner: one tone for up to date, one amber for a new build, one
-        // red for a failed check, one grey for a check in flight.
+        // red for a failed check, one grey for a check in flight, and the
+        // neutral fill for no check yet.
         pill.ink = ImVec4(0.42f, 0.85f, 0.60f, 1.0f);
         pill.fill = ImVec4(0.055f, 0.36f, 0.22f, 1.0f);
         pill.edge = ImVec4(0.24f, 0.78f, 0.45f, 0.55f);
         break;
+    case fcae_update::State::Idle:
     default:
         break;
     }
@@ -7542,9 +7655,10 @@ static void draw_update_pill(const UpdatePillState& pill)
     ImGui::InvisibleButton("##update_pill", ImVec2(pill_w, pill_h));
     const bool hovered = ImGui::IsItemHovered();
     if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-    UiText::ItemTooltip(pill.kind == UpdatePillState::New ? "A newer build is available -- press to open it"
-                       : pill.kind == UpdatePillState::Failed ? "The last check failed -- press to see why"
-                       : pill.kind == UpdatePillState::Busy ? "Checking for updates"
+    UiText::ItemTooltip(pill.state == fcae_update::State::Available ? "A newer build is available -- press to open it"
+                       : pill.state == fcae_update::State::Failed ? "The last check failed -- press to see why"
+                       : pill.state == fcae_update::State::Busy ? "Checking for updates"
+                       : pill.state == fcae_update::State::Idle ? "No check yet -- press to check for updates"
                        : "Up to date -- press to check again");
 
     ImDrawList* const draw = ImGui::GetWindowDrawList();
@@ -7565,9 +7679,14 @@ static void draw_update_pill(const UpdatePillState& pill)
                   ImGui::GetColorU32(pill.ink), pill.label);
 
     if (ImGui::IsItemClicked()) {
-        if (pill.kind == UpdatePillState::New) s_update_popup_open = true;
-        else if (pill.kind == UpdatePillState::Failed) s_update_error_popup_open = true;
-        else if (pill.kind != UpdatePillState::Busy) {
+        if (pill.state == fcae_update::State::Available) s_update_popup_open = true;
+        else if (pill.state == fcae_update::State::Failed) {
+            // A manifest that could not be decoded gets the dialog that quotes
+            // what the server actually returned; every other failure gets the
+            // one that says why and offers to try again.
+            if (s_update_error_kind == FCAE_UPDATE_ERROR_DECODE) s_update_decode_popup_open = true;
+            else s_update_error_popup_open = true;
+        } else if (pill.state != fcae_update::State::Busy) {
             fcae_check_update_async(FCAE_VERSION, g_app.check_prereleases);
             s_update_checked = false;
             s_update_available = false;
@@ -7835,9 +7954,11 @@ void ui_toggle_connection(double now)
     const bool busy = g_app.start_busy.load() || state == FCAE_STATE_PROVISIONING ||
                       state == FCAE_STATE_SCANNING || state == FCAE_STATE_CONNECTING;
     const bool errored = g_app.ffi_state.load() == FCAE_STATE_ERROR;
-    const bool tun_paused = false;
-    (void)tun_paused;
-    if (!connected && !busy && !errored && g_app.auto_route) {
+    // A paused tunnel is still a live session, so the press means "disconnect"
+    // (the same rule session_live() applies). This was a constant `false`, which
+    // made the press try to start a second session over a paused one.
+    const bool tun_paused = ui_tun_paused();
+    if (!connected && !busy && !errored && !tun_paused && g_app.auto_route) {
 #if !defined(ANDROID) && !defined(FCAE_IOS)
 #ifdef _WIN32
         const bool auto_privileged = fcae_windows_process_admin(GetCurrentProcess());
@@ -8331,9 +8452,6 @@ void render_ui() {
 
         ImVec4 sc(0.76f, 0.82f, 0.91f, 1.0f); // Brand is not a connection-status indicator.
         UpdatePillState pill = poll_update_pill();
-        snprintf(pill.label, sizeof(pill.label), "%s", pill.kind == UpdatePillState::New ? "UPDATE!" :
-            pill.kind == UpdatePillState::Failed ? "FAILED" : pill.kind == UpdatePillState::Busy ? "CHECKING" :
-            pill.kind == UpdatePillState::Ok ? "LATEST" : "CHECK");
         const ImVec2 header_origin = ImGui::GetCursorScreenPos();
         const float header_width = ImGui::GetContentRegionAvail().x;
         char build_text[128];
@@ -8404,14 +8522,7 @@ void render_ui() {
                 ImGui::Spacing();
                 if (s_update_dl_url[0]) {
                     const std::string url = s_update_dl_url;
-                    const bool looks_safe =
-                        url.rfind("https://github.com/FCFlenkchy/FCAE_VPN/releases/tag/", 0) == 0
-                        && url.find('\'') == std::string::npos
-                        && url.find('"') == std::string::npos
-                        && url.find('`') == std::string::npos
-                        && url.find('\\') == std::string::npos
-                        && url.find('\n') == std::string::npos
-                        && url.find('\r') == std::string::npos;
+                    const bool looks_safe = update_download_url_is_safe(url.c_str());
                     if (looks_safe) {
                         ImGui::Text("Download:");
                         // Give a long release URL its own full-width lines.
@@ -8426,7 +8537,7 @@ void render_ui() {
                     if (fcae::Button("Open")) {
                         if (!looks_safe)
                             g_app.add_log(FCAE_LOG_WARN,
-                                "[ui] refusing to open an update URL with unsafe characters");
+                                "[ui] refusing to open an update URL that is not one of this app's releases");
                         else
                             open_link(url.c_str());
                     }
@@ -8555,7 +8666,9 @@ void render_ui() {
         // button above the Settings and Logs pages as well.
         if (s_main_page == 1) {
 
-        const bool tun_paused = s_tun_paused;
+        // Read here, not from the cache the render gate leaves behind: a press
+        // on the tunnel control is answered in the frame that follows it.
+        const bool tun_paused = ui_tun_paused();
         // Height of the control row that holds CONNECT/DISCONNECT, the TUN
         // pause pair and the state label, so all three share one centre line.
         // The row is as tall as the text needs, never less than the 32 px it
@@ -8579,7 +8692,8 @@ void render_ui() {
 #if defined(FCAE_IOS)
         const bool show_tun_control = false;
 #else
-        const bool show_tun_control = session_is_tun() && (connected || tun_paused);
+        // The same rule the RmlUi page asks ui_tun_control_visible() for.
+        const bool show_tun_control = ui_tun_control_visible();
 #endif
         bool show_disconnect = connected || busy || tun_paused;
         bool connect_disabled = startup || ur_account_busy();
@@ -8693,32 +8807,14 @@ void render_ui() {
 #endif
             // The tunnel half of the disc, and the tray's tunnel entries: one
             // action, one place, whether it came from a press or from the menu.
+            // ui_tun_set_paused() is the same call the RmlUi page makes, and it
+            // owns the state the control is drawn from until the engine answers.
             if (show_tun_control && !tun_paused
-                && (clicked_tunnel || (tray_tun_allowed && tray_tun_request == 1))) {
-#if defined(ANDROID)
-                android_ui_command("pause");
-#else
-                std::thread([] {
-                    if (fcae_pause_tun() != FCAE_OK) {
-                        g_app.add_log(FCAE_LOG_WARN, fcae_last_error());
-                    }
-                    ui_request_redraw();
-                }).detach();
-#endif
-            }
+                && (clicked_tunnel || (tray_tun_allowed && tray_tun_request == 1)))
+                ui_tun_set_paused(true);
             if (show_tun_control && tun_paused
-                && (clicked_tunnel || (tray_tun_allowed && tray_tun_request == 2))) {
-#if defined(ANDROID)
-                android_ui_command("resume");
-#else
-                std::thread([] {
-                    if (fcae_resume_tun() != FCAE_OK) {
-                        g_app.add_log(FCAE_LOG_WARN, fcae_last_error());
-                    }
-                    ui_request_redraw();
-                }).detach();
-#endif
-            }
+                && (clicked_tunnel || (tray_tun_allowed && tray_tun_request == 2)))
+                ui_tun_set_paused(false);
         }
 
         // The state word lives in the telemetry strip. Detailed connection
@@ -9220,8 +9316,9 @@ void render_ui() {
                 ImGui::Dummy(ImVec2(0.0f, 0.0f));
             }
 
-            ImGui::Spacing();
-            ImGui::Separator();
+            // No separator between the strip and the card either: both are
+            // panels, and the same hairline between panels is the same stray
+            // line. The gap is the divider.
             ImGui::Spacing();
 
             // The protocol editor and the mode used to sit here as a full-width

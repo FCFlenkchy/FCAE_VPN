@@ -27,9 +27,10 @@ namespace fcae_rmlui {
 bool Initialise(const char* document_directory, int width, int height);
 void Shutdown();
 
-// One frame: update the documents and submit their geometry.
+// One frame: update the documents and submit their geometry. The renderer is
+// the one RmlUi was handed in Initialise(), so Frame() does the whole job --
+// there is no second entry point that would submit the same frame twice.
 void Frame(double delta_time);
-void Render(int width, int height);
 
 const char* LastError();
 bool WantsTextInput();

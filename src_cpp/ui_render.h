@@ -1037,6 +1037,13 @@ void ui_autosave_tick();
 // layer writes the same setting from its own page.
 void ui_save_config();
 void ui_update_channel_changed();
+
+/// Open the release page of the update the last check found. Returns false when
+/// the last check did not find one, or its URL is not one of this app's
+/// releases, in which case the caller should start a check instead. The RmlUi
+/// layer has no update dialog, so its header pill is the whole control: a press
+/// on "UPDATE!" has to lead to the build the pill is announcing.
+bool ui_open_update_download();
 // Shared saved-config operations for non-ImGui frontends; UI thread only.
 bool ui_core_save(int row, const std::string& name, int backend, const std::string& text, std::string& error);
 bool ui_core_remove(int row);
@@ -1062,11 +1069,18 @@ constexpr int kUiAboutIconSlot = 4;
 constexpr int kUiRefreshIconSlot = 5;
 ImTextureID sponsor_texture_update(const uint8_t* rgba, int width, int height, uint64_t generation, int slot);
 
-/// The app's own mark, uploaded once and shared by every consumer that draws
-/// it: the title bar and the About dialog. Both render layers show the same
-/// texture, so they cannot disagree about what the logo looks like. Returns a
-/// null texture if the backend has not created its device yet.
+/// The app's own mark, uploaded once and drawn in the header beside the name,
+/// in both render layers, from the same bytes -- so the two headers cannot
+/// disagree about what the logo looks like. Returns a null texture if the
+/// backend has not created its device yet.
 ImTextureID ui_logo_texture();
+
+/// Drop the mark's texture. A host must call this wherever it drops the other
+/// UI textures (device lost, GL context recreated, window destroyed): a handle
+/// kept across a device loss names nothing, and the next texture the driver
+/// creates can land on the same handle, which would put somebody else's
+/// picture -- a sponsor frame, an app icon -- in the header slot.
+void ui_logo_texture_release();
 
 /// How long (ms) the platform waits before calling ui_should_render() again:
 /// one 30 FPS frame while animating, longer when idle or unfocused.
@@ -1078,6 +1092,26 @@ void ui_request_redraw();
 /// Connect or disconnect, whichever the current state calls for. Both render
 /// layers call this, so the two interfaces perform the same action.
 void ui_toggle_connection(double now);
+
+/// The tunnel half of the session control, as one state source for both render
+/// layers.
+///
+/// `ui_tun_paused()` is what the control shows: what the engine reports, or --
+/// while a pause/resume this UI asked for has not been answered yet -- what was
+/// asked for. A detached worker (or, on Android, the service) can take a moment
+/// to answer, and a control that is read straight from the engine flips back to
+/// the old word for that moment.
+///
+/// `ui_tun_set_paused(true)` stops the tunnel of the running session and
+/// `false` starts it again; both layers call this one function, so the two
+/// interfaces cannot perform different actions for the same press.
+///
+/// `ui_tun_control_visible()` is whether the control belongs on screen at all:
+/// a TUN session that is up, or one whose tunnel is paused and can only be
+/// started from here.
+bool ui_tun_paused();
+void ui_tun_set_paused(bool paused);
+bool ui_tun_control_visible();
 
 /// The age of the current session in seconds: the engine's own count when it
 /// reports one, otherwise how long this process has been showing the session.

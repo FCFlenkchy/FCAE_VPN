@@ -35,6 +35,7 @@ extern "C" void fcae_ui_diagnostic(uint32_t event, uint32_t value);
 #include "fcae_rmlui_host.h"
 #include "fcae_ui_layer.h"
 #include "fcae_rmlui_settings.h"
+#include "fcae_rmlui_update.h"
 #include "fcae_rmlui_bidi.h"
 #include "ui_cjk_font.h"
 #include "fcae_ui/shared/region_labels.h"
@@ -93,6 +94,14 @@ struct UiState
 };
 
 UiState g_state;
+
+// How many physical pixels one design unit is on this display, taken from the
+// context at the top of every frame (the frontend sets it next to the context's
+// dimensions). The stylesheet is written in `dp`, which RmlUi multiplies by
+// this; a length this file measures from the laid-out document is already in
+// physical pixels and is written in `px`. The two must not be confused: a wheel
+// notch travels 120 design units, a slider's width is whatever its track is.
+float g_pixel_ratio = 1.0f;
 
 // Defined with the rest of the page updates below; the click handler needs it.
 void UpdateHomeControls(Rml::ElementDocument* document);
@@ -1442,7 +1451,7 @@ private:
             // rows and shows whole; the route list is twelve and scrolls. Both
             // figures are the content's own height with the list's padding, and
             // both stop short of the card under the fields.
-            menu->SetProperty("height", "94px");
+            menu->SetProperty("height", "94dp");
         }
         menu_open = id;
     }
@@ -1562,9 +1571,16 @@ private:
         // On the document, not on the sheet: the pointer is over the page most
         // of the time, not over the sheet's own dark box, and a wheel listener
         // on an element only fires when the event reaches that element.
-        document->AddEventListener("wheel", this);
-        scroll_sheet->AddEventListener("wheel", this);
-        scroll_viewport->AddEventListener("wheel", this);
+        // Both spellings, because RmlUi 6 sends `mousescroll` -- that is the
+        // event Context::ProcessMouseWheel fires -- while a page-level handler
+        // or an older library sends `wheel`. Listening for `wheel` alone meant
+        // the sheet never moved at all.
+        for (const char* type : { "wheel", "mousescroll" })
+        {
+            document->AddEventListener(type, this);
+            scroll_sheet->AddEventListener(type, this);
+            scroll_viewport->AddEventListener(type, this);
+        }
     }
 
     void UpdateSettingsNavigation()
@@ -1643,7 +1659,7 @@ private:
             }
             return;
         }
-        if (event.GetType() == "wheel")
+        if (event.GetType() == "wheel" || event.GetType() == "mousescroll")
         {
             if (auto* overlay = document->GetElementById("destination-overlay"))
                 if (!overlay->IsClassSet("hidden")) return;
@@ -1653,11 +1669,17 @@ private:
             // under it answers the wrong question.
             if (auto* overlay = document->GetElementById("core-config-overlay"))
                 if (!overlay->IsClassSet("hidden")) return;
-            if (ScrollOpenMenu(-event.GetParameter<float>("wheel_delta", 0.0f) * 34.0f))
+            // RmlUi 6 sends `mousescroll` with wheel_delta_x / wheel_delta_y;
+            // the older `wheel` spelling carried one wheel_delta. Read both, so
+            // the sheet moves whichever event reaches it.
+            float delta = event.GetParameter<float>("wheel_delta_y", 0.0f);
+            if (delta == 0.0f) delta = event.GetParameter<float>("wheel_delta", 0.0f);
+            if (ScrollOpenMenu(-delta * 34.0f))
                 return;
             // One notch is 1.0; about three lines' worth, the distance the Dear
-            // ImGui page moves for one notch.
-            ScrollBy(-event.GetParameter<float>("wheel_delta", 0.0f) * 120.0f);
+            // ImGui page moves for one notch. That is 120 design units, which
+            // the display's pixel ratio turns into physical pixels.
+            ScrollBy(-delta * 120.0f * g_pixel_ratio);
             return;
         }
 
@@ -1827,9 +1849,12 @@ private:
                 continue;
             if (control->GetId() == "sponsor-update" || control->GetId() == "update-pill")
             {
-                // The same check the pill beside the numbers runs: a new build
-                // exists or it does not, and both buttons read one answer.
-                fcae_check_update_async(FCAE_VERSION, g_app.check_prereleases);
+                // What a press means depends on what the pill is saying. With a
+                // newer build there, it opens that build's release page; every
+                // other state asks again. The pill reads the same poll, so the
+                // press can never act on an answer the pill is not showing.
+                if (!ui_open_update_download())
+                    fcae_check_update_async(FCAE_VERSION, g_app.check_prereleases);
                 ui_request_redraw();
             }
             else if (control->GetId() == "sponsor-refresh")
@@ -1882,8 +1907,9 @@ private:
                 // The wheel goes to whatever is under the pointer, and the
                 // pointer is over the open list: the listener has to be on the
                 // fields themselves, the way the settings sheet listens on its
-                // own viewport.
+                // own viewport. Both spellings, for the reason given there.
                 button->AddEventListener("wheel", this);
+                button->AddEventListener("mousescroll", this);
                 Rml::Element* hit = clicked;
                 while (hit && hit != button) hit = hit->GetParentNode();
                 if (hit != button)
@@ -2049,20 +2075,14 @@ private:
             while (hit && hit != bottom) hit = hit->GetParentNode();
             if (hit == bottom)
             {
-                g_state.tun_running = !g_state.tun_running;
                 // The button must act on the tunnel, not only on its own label:
                 // the Dear ImGui page pauses and resumes the session here, so
-                // this did nothing but change the word until now.
-                const bool resume = g_state.tun_running;
-#if defined(ANDROID)
-                android_ui_command(resume ? "resume" : "pause");
-#else
-                std::thread([resume] {
-                    const FcaeStatus result = resume ? fcae_resume_tun() : fcae_pause_tun();
-                    if (result != FCAE_OK) g_app.add_log(FCAE_LOG_WARN, fcae_last_error());
-                    ui_request_redraw();
-                }).detach();
-#endif
+                // this did nothing but change the word until now. The shared
+                // call also owns the state the control is drawn from until the
+                // engine answers -- flipping a local flag here was undone by the
+                // next frame's poll while the pause was still in flight, so the
+                // word changed and changed back.
+                ui_tun_set_paused(g_state.tun_running);
                 UpdateHomeControls(document);
                 return;
             }
@@ -2244,7 +2264,10 @@ public:
                     float span = 0.0f;
                     if (Rml::Element* parent = part->GetParentNode())
                         span = (float)parent->GetOffsetWidth();
-                    if (span <= 0.0f) span = 150.0f;
+                    // `span` is a measurement, so it is already in physical
+                    // pixels and is written in px below; the fallback is a
+                    // design length and is converted here.
+                    if (span <= 0.0f) span = 150.0f * g_pixel_ratio;
                     char width[32];
                     std::snprintf(width, sizeof(width), "%.1fpx", span * fraction);
                     part->SetProperty("width", width);
@@ -2539,13 +2562,6 @@ void UpdateHomeControls(Rml::ElementDocument* document)
     // tunnel's verb, and the state underneath. The buttons say their verbs and
     // nothing else; the colour of a fill is the only thing that changes with
     // the state, which is why there is no shape to decode.
-    FcaeTelemetry telemetry = {};
-    telemetry.struct_size = sizeof(telemetry);
-    telemetry.abi_version = FCAE_ABI_VERSION;
-    const bool have = fcae_get_telemetry(&telemetry) == FCAE_OK;
-#if defined(ANDROID)
-    if (have) android_ui_telemetry(telemetry);
-#endif
     const auto state = g_app.ffi_state.load();
     const bool busy = g_app.start_busy.load() || state == FCAE_STATE_PROVISIONING ||
                       state == FCAE_STATE_SCANNING || state == FCAE_STATE_CONNECTING ||
@@ -2562,19 +2578,22 @@ void UpdateHomeControls(Rml::ElementDocument* document)
 #if defined(FCAE_IOS)
     const bool tunnel = false; // NetworkExtension cannot pause the TUN independently.
 #else
-    const bool tunnel = have && telemetry.active_mode == FCAE_MODE_TUN &&
-                        (telemetry.state == FCAE_STATE_CONNECTED || telemetry.state == FCAE_STATE_RECONNECTING || !g_state.tun_running);
+    // The same rule the Dear ImGui page asks for, from the same state: the two
+    // layers cannot show the control in different states.
+    const bool tunnel = ui_tun_control_visible();
 #endif
 
     if (Rml::Element* tunnel_button = document->GetElementById("tunnel-action"))
     {
         // No tunnel, no tunnel button: a control that cannot be pressed is a
-        // control pretending to be two.
+        // control pretending to be two. The word is read here, not from the
+        // page's cached copy, so a press is answered in the frame it happens.
+        const bool running = !ui_tun_paused();
         tunnel_button->SetClass("hidden", !tunnel);
-        tunnel_button->SetClass("stop", g_state.tun_running);
-        tunnel_button->SetClass("start", !g_state.tun_running);
+        tunnel_button->SetClass("stop", running);
+        tunnel_button->SetClass("start", !running);
         if (Rml::Element* label = tunnel_button->GetFirstChild())
-            label->SetInnerRML(g_state.tun_running ? "STOP" : "START");
+            label->SetInnerRML(running ? "STOP" : "START");
     }
 
     UpdateTransportLine(document);
@@ -2584,26 +2603,18 @@ void UpdateHomeControls(Rml::ElementDocument* document)
 // Every page has the same live, actionable update status, not a static
 // "up to date" claim when no check has actually completed.
 void UpdateHeaderUpdate(Rml::ElementDocument* document) {
-    if (Rml::Element* label = document->GetElementById("update-label")) {
-        FcaeUpdateInfo info = {};
-        info.struct_size = sizeof(info);
-        info.abi_version = FCAE_ABI_VERSION;
-        const bool polled = (fcae_poll_update(&info) == FCAE_OK);
-        const bool busy = polled && info.check_in_progress;
-        const bool failed = (!polled && ui_runtime_ready()) ||
-            (polled && info.error_kind != FCAE_UPDATE_ERROR_NONE);
-        const bool available = polled && info.update_available;
-        const bool checked = polled && info.check_done;
-        const char* text = busy ? "CHECKING" : failed ? "FAILED" : available ? "UPDATE!" : checked ? "LATEST" : "CHECK";
-        if (label->GetInnerRML() != text) label->SetInnerRML(text);
-        if (Rml::Element* pill = document->GetElementById("update-pill")) {
-            pill->SetClass("busy", busy);
-            pill->SetClass("failed", !busy && failed);
-            pill->SetClass("new", !busy && !failed && available);
-            pill->SetClass("ok", !busy && !failed && !available && checked);
-            pill->SetClass("idle", !busy && !failed && !available && !checked);
-        }
-    }
+    Rml::Element* label = document->GetElementById("update-label");
+    Rml::Element* pill = document->GetElementById("update-pill");
+    if (!label && !pill) return;
+    FcaeUpdateInfo info = {};
+    info.struct_size = sizeof(info);
+    info.abi_version = FCAE_ABI_VERSION;
+    // The struct is filled whether or not a check has finished, and the status
+    // says only whether one has: fcae_rmlui_update::Apply() reads the state from
+    // the fields. Reading it from the status is what made this pill say FAILED
+    // on a fresh start, where no check had run, and never say CHECKING at all.
+    const FcaeStatus status = fcae_poll_update(&info);
+    fcae_rmlui_update::Apply(label, pill, status, info);
 }
 
 // Sponsor media is copied once by the shared UI poller, then uploaded only
@@ -2613,7 +2624,9 @@ void UpdateSponsorCard(Rml::ElementDocument* document)
     const UiSponsorSnapshot snapshot = ui_sponsor_snapshot();
     const FcaeSponsorInfo& info = snapshot.info;
     if (Rml::Element* body = document->GetElementById("sponsor-body")) {
-        const std::string height = std::to_string(ui_sponsor_card_height(info.message_scale)) + "px";
+        // A design length, like the stylesheet's: `dp`, so it grows with the
+        // display's pixel ratio the way the card around it does.
+        const std::string height = std::to_string(ui_sponsor_card_height(info.message_scale)) + "dp";
         body->SetProperty("height", height);
     }
     const bool campaign = info.available;
@@ -2632,9 +2645,11 @@ void UpdateSponsorCard(Rml::ElementDocument* document)
                           uint32_t fallback, unsigned opacity, float base) {
         if (Rml::Element* element=document->GetElementById(id)) {
             const unsigned value=campaign ? std::clamp(scale ? scale : 100u,50u,200u) : 100u;
-            const float px=base*(float)value/100.0f;
-            element->SetProperty("font-size",std::to_string(px)+"px");
-            element->SetProperty("line-height",std::to_string(px*1.2f)+"px");
+            // Design lengths: `dp`, so a campaign's type scales with the display
+            // the way the stylesheet's does.
+            const float size=base*(float)value/100.0f;
+            element->SetProperty("font-size",std::to_string(size)+"dp");
+            element->SetProperty("line-height",std::to_string(size*1.2f)+"dp");
             element->SetProperty("color",campaign ? css_color(color,fallback,opacity)
                 : css_color(0,fallback,100));
         }
@@ -2715,14 +2730,20 @@ void BuildProtocolMenu(Rml::ElementDocument* document) {
         markup += Rml::String("<div class=\"protocol-config-card") + (i == current ? " selected" : "") + "\">";
         markup += "<div class=\"menu-item";
         if (i == current) markup += " on";
-        markup += "\" role=\"radio\" aria-checked=\"" + Rml::String(i == current ? "true" : "false") + "\" data-transport=\"" + Rml::String(std::to_string(i)) + "\"><span>";
+        markup += "\" role=\"radio\" aria-checked=\"" + Rml::String(i == current ? "true" : "false") + "\" data-transport=\"" + Rml::String(std::to_string(i)) + "\"><span class=\"protocol-name\">";
         markup += EscapeRouteName(labels.names[(size_t)i]);
-        markup += "</span></div>";
+        markup += "</span>";
+        // The result of a test belongs beside the name it was measured for, in
+        // the colour of its outcome: green "400ms" when the route answered, red
+        // "-1ms" when it did not. It used to sit next to the Test button under
+        // the name, in the row's own text colour, where neither the pairing nor
+        // the outcome was visible.
         int64_t ms = -2;
-        const bool tested = ui_protocol_test_result(i, ms);
-        markup += "<div class=\"protocol-test-row\"><button data-protocol-test=\"" + Rml::String(std::to_string(i)) + "\">Test</button>";
-        if (tested) markup += "<span>" + Rml::String(std::to_string(ms)) + " ms</span>";
+        if (ui_protocol_test_result(i, ms))
+            markup += "<span class=\"protocol-ping " + Rml::String(ms < 0 ? "failed" : "ok") + "\">"
+                + Rml::String(ms < 0 ? "-1ms" : std::to_string(ms) + "ms") + "</span>";
         markup += "</div>";
+        markup += "<div class=\"protocol-test-row\"><button data-protocol-test=\"" + Rml::String(std::to_string(i)) + "\">Test</button></div>";
         markup += "</div>";
     };
     markup += Rml::String("<div class=\"protocol-config-card") + (current == -1 ? " selected" : "") + "\"><div class=\"menu-item" + (current == -1 ? " on" : "") + "\" role=\"radio\" aria-checked=\"" + (current == -1 ? "true" : "false") + "\" data-transport=\"-1\"><span>Auto</span></div></div>";
@@ -2830,7 +2851,7 @@ void BuildTransportDialog(Rml::ElementDocument* document)
 // a chip that selects it, with an x inside that forgets it.
 void UpdateBackgroundPicker(Rml::ElementDocument* document)
 {
-    if (auto* preset = dynamic_cast<Rml::ElementFormControl*>(document->GetElementById("background-preset"))) {
+    if (auto* preset = dynamic_cast<Rml::ElementFormControlSelect*>(document->GetElementById("background-preset"))) {
         Rml::String markup = "<option value=\"p0\">Mountain</option><option value=\"p1\">None</option>";
         Rml::String current = ui_background_mode() == 1 ? "p1" : "p0";
         for (int i=0; i<ui_background_image_count(); ++i) {
@@ -2844,6 +2865,11 @@ void UpdateBackgroundPicker(Rml::ElementDocument* document)
             if (ui_background_image_active(i)) current = key;
         }
         if (preset->GetAttribute<Rml::String>("data-options", "") != markup) {
+            // Clear the old options first. A select moves every child it is
+            // given into its drop-down box, so writing new markup over the old
+            // children appended a second copy of each option: the list grew
+            // from two entries to five on the first rebuild.
+            preset->RemoveAll();
             preset->SetInnerRML(markup);
             preset->SetAttribute("data-options", markup);
         }
@@ -3065,20 +3091,27 @@ void UpdateHome(Rml::ElementDocument* document)
     FcaeTelemetry telemetry = {};
     telemetry.struct_size = sizeof(telemetry);
     telemetry.abi_version = FCAE_ABI_VERSION;
-    if (fcae_get_telemetry(&telemetry) != FCAE_OK)
-        return;
+    const bool have = fcae_get_telemetry(&telemetry) == FCAE_OK;
 #if defined(ANDROID)
-    android_ui_telemetry(telemetry);
-    g_state.tun_running = !android_ui_paused();
-#else
-    g_state.tun_running = !fcae_tun_paused();
+    if (have) android_ui_telemetry(telemetry);
 #endif
-    g_state.connected = telemetry.state == FCAE_STATE_CONNECTED;
+    // The tunnel's state comes from the shared control, not from a read of its
+    // own: the same answer the Dear ImGui page draws from, including while a
+    // pause or resume is still on its way to the engine.
+    g_state.tun_running = !ui_tun_paused();
+    g_state.connected = have && telemetry.state == FCAE_STATE_CONNECTED;
 
     char text[160];
-    const bool tun = telemetry.active_mode == FCAE_MODE_TUN;
+    const bool tun = have && telemetry.active_mode == FCAE_MODE_TUN;
 
+    // Written before the numbers, and written whether or not the engine
+    // answered: a telemetry read that fails (the runtime is still starting)
+    // used to return from here first, which left the two buttons showing the
+    // document's placeholder words -- DISCONNECT and STOP -- with no session
+    // behind them.
     UpdateHomeControls(document);
+    if (!have)
+        return;
 
     // Headline state, and the one line that says which transport it is on.
     if (Rml::Element* element = document->GetElementById("state-label"))
@@ -3663,6 +3696,9 @@ void Frame(double delta_time)
 {
     if (!g_host.context)
         return;
+    g_pixel_ratio = g_host.context->GetDensityIndependentPixelRatio();
+    if (!(g_pixel_ratio > 0.0f))
+        g_pixel_ratio = 1.0f;
     // These main-thread tasks must run in either UI, not only ui_frame().
     if (ui_runtime_ready()) {
         ui_handoff_tick();
@@ -3808,17 +3844,6 @@ bool ShowPage(int page)
 Rml::Context* Context()
 {
     return g_host.context;
-}
-
-// Submits the frame the previous Update()/Render() built. The renderer is the
-// one RmlUi was handed in Initialise(), so this is only the Begin/End pair
-// around Rml::Context::Render().
-void Render(int width, int height)
-{
-    if (!g_host.context) return;
-    RendererBeginFrame(width, height);
-    g_host.context->Render();
-    RendererEndFrame();
 }
 
 } // namespace fcae_rmlui
