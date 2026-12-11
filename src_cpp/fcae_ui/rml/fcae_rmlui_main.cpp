@@ -2706,16 +2706,15 @@ void UpdateHomeControls(Rml::ElementDocument* document)
     const bool busy = g_app.start_busy.load() || state == FCAE_STATE_PROVISIONING ||
                       state == FCAE_STATE_SCANNING || state == FCAE_STATE_CONNECTING ||
                       state == FCAE_STATE_RECONNECTING || state == FCAE_STATE_CONNECTED;
-    // Coming up, as opposed to up: the one state the row is larger for. A
-    // session that is already connected has nothing to wait for, so the row
-    // goes back to its ordinary size the moment it is through.
+    // Coming up, as opposed to up: the one state the ring is shown for. A
+    // session that is already connected has nothing to wait for, so the ring
+    // goes away the moment it is through.
     const bool working = g_app.start_busy.load() || state == FCAE_STATE_PROVISIONING ||
                          state == FCAE_STATE_SCANNING || state == FCAE_STATE_CONNECTING ||
                          state == FCAE_STATE_RECONNECTING;
     const bool error = state == FCAE_STATE_ERROR && !busy;
-    // The whole row grows, not only the button that was pressed: the tunnel's
-    // button beside it shares the centre line, and a row whose two buttons
-    // disagree about their height is two rows.
+    // The class turns the ring on and nothing else: the row keeps its height
+    // in every state, so nothing below it moves while a session comes up.
     if (Rml::Element* row = document->GetElementById("action-row"))
         row->SetClass("working", working);
     if (Rml::Element* primary = document->GetElementById("connect-action"))

@@ -8721,36 +8721,19 @@ void render_ui() {
             const float column_w = ImGui::GetContentRegionAvail().x;
             const float widget_gap = 14.0f;
 
-            // The row is as tall as its buttons, and a button is as tall as
-            // what it holds. Idle that is one line of type on the 62 px the
-            // RmlUi row uses; while a session is coming up it is a larger word
-            // and a larger ring, and the button grows to hold them. Nothing in
-            // the working size is a literal of its own -- the ring is a
-            // fraction of the button it is drawn in, and the button is the
-            // height of its content -- so the two resize together, at any text
-            // scale.
+            // The row is as tall as its buttons, and it is that tall in every
+            // state. It used to grow while a session came up -- a larger word
+            // and a larger ring in a taller button, eased over a fifth of a
+            // second -- and everything below the row went down with it. The
+            // row is the first thing on the page, so a press on it moved the
+            // whole page under the finger, and a button that changes size when
+            // it is pressed is a button that moves while it is being used.
+            // "Coming up" is carried by the ring and the word inside the
+            // button now, at the size the button already has.
             //
-            // The growth is eased over a fifth of a second rather than a jump:
-            // the button was pressed to get here, and a row that snaps under
-            // the finger reads as a glitch.
-            static bool   s_working_shown = false;
-            static double s_working_since = 0.0;
-            if (busy != s_working_shown) { s_working_shown = busy; s_working_since = now; }
-            const float grow_t = std::clamp(static_cast<float>((now - s_working_since) / 0.2), 0.0f, 1.0f);
-            const float grow = busy ? grow_t : 1.0f - grow_t;
-            const float eased = grow * grow * (3.0f - 2.0f * grow);
-
             // Match RmlUi's 62px action controls; grow for larger text.
-            const float idle_h = std::floor(std::max(62.0f, ImGui::GetFrameHeight() + 16.0f));
-            // The working word is the idle one at 1.3x, and the ring takes
-            // about a fifth of the button's height beside it: the height has
-            // to clear both.
-            const float working_h = std::round(std::max(idle_h * 1.45f,
-                ImGui::GetStyle().FontSizeBase * 1.30f + idle_h * 0.38f + 16.0f));
-            const float widget_h = idle_h + (working_h - idle_h) * eased;
-            // The word scales with the button, so the two never disagree about
-            // how large "connecting" is.
-            const float label_scale = 1.02f + 0.28f * eased;
+            const float widget_h = std::floor(std::max(62.0f, ImGui::GetFrameHeight() + 16.0f));
+            const float label_scale = 1.02f;
             // No tunnel to stop or start, no tunnel button: the connect button
             // takes the whole row, and gives the tunnel's share back when a
             // session that has one comes up.
@@ -8793,10 +8776,10 @@ void render_ui() {
                 ImGui::PushFont(nullptr, base_font);
                 ImVec2 text = ImGui::CalcTextSize(label);
                 // The ring is a fraction of the button it is drawn in, not a
-                // size of its own: a 62 px button gets a 12 px ring and a 90 px
-                // one a 17 px ring. The ring and the word are one thing and are
-                // centred as one -- a ring parked on the button's left edge, a
-                // word-width away from the label, is two things.
+                // size of its own: a 62 px button gets a 12 px ring. The ring
+                // and the word are one thing and are centred as one -- a ring
+                // parked on the button's left edge, a word-width away from the
+                // label, is two things.
                 const float ring_r = std::clamp(size.y * 0.19f, 7.0f, 30.0f);
                 const float ring_w = spinner ? ring_r * 2.0f + std::max(12.0f, ring_r * 0.8f) : 0.0f;
                 const float available = std::max(1.0f, size.x - 24.0f - ring_w);
@@ -9195,7 +9178,20 @@ void render_ui() {
         ImGui::EndPopup();
     }
 
-    ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
+    // The hairline divides the header from a page that starts straight under
+    // it. On Home the action row is what sits there instead, and a line between
+    // the row and the numbers below it is a stray line: both are panels, and
+    // the gap is the divider, the same as between the strip and the card under
+    // it. The space the line took stays, so nothing below moves.
+    ImGui::Spacing();
+    if (s_main_page == 1) {
+        // The height of the line itself. The spacing that follows an item is
+        // the same either way, so the gap keeps the size it had.
+        ImGui::Dummy(ImVec2(0.0f, 1.0f));
+    } else {
+        ImGui::Separator();
+    }
+    ImGui::Spacing();
 
     // Compact icon-and-label navigation: Settings, Home, Logs.
     int& main_page = s_main_page;

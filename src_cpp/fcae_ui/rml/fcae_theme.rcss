@@ -1953,7 +1953,7 @@ scrollbarhorizontal sliderbar:active { background: #4b9fe8; }
    an inherited font-size when the parent's changes, so a button that carried
    the size would leave its word behind at the page's 16dp. The ring beside the
    word is measured in em, and em is the element's own type size, so it is
-   written here too and the two states below resize it with the word. */
+   written here too: the two are sized against each other, in every state. */
 .action-button span {
 	font-size: 17dp;
 	font-weight: 600;
@@ -1962,9 +1962,8 @@ scrollbarhorizontal sliderbar:active { background: #4b9fe8; }
 }
 
 /* The working ring, shown while a session is coming up. Every part of it is
-   in em -- the box, the border, the gap -- so it resizes with the button's
-   type size rather than being a size of its own, and the one rule below that
-   grows the button is all that has to be written down to grow the ring. */
+   in em -- the box, the border, the gap -- so it is measured against the word
+   beside it and fits inside a button that does not change size. */
 .action-button .working-ring {
 	display: none;
 	box-sizing: border-box;
@@ -1978,18 +1977,13 @@ scrollbarhorizontal sliderbar:active { background: #4b9fe8; }
 	animation: spin 0.9s linear-in infinite;
 }
 
-/* While a session is coming up the row is larger: the buttons grow, the word
-   grows with them, and the ring appears beside it. The same sizes the Dear
-   ImGui row computes, so the two layers agree about how large "connecting"
-   is. */
-#action-row.working .action-button {
-	height: 90dp;
-}
-
-#action-row.working .action-button span {
-	font-size: 23dp;
-}
-
+/* While a session is coming up the ring appears beside the word, and that is
+   all: the row keeps the height and the type size it has. It used to grow --
+   90dp buttons and a 23dp word -- and everything below it went down with it.
+   The row is the first thing on the page, so pressing it moved the page under
+   the finger, and a button that changes size when it is pressed is a button
+   that moves while it is being used. The Dear ImGui row is the same: fixed
+   height, the ring inside it. */
 #action-row.working .working-ring { display: block; }
 
 @keyframes spin {
@@ -2277,7 +2271,13 @@ scrollbarhorizontal sliderbar:active { background: #4b9fe8; }
 #sponsor-media-foreground { decorator: image( fcae://sponsor/foreground fill ); }
 #sponsor-art { position: relative; }
 
-#wedge { background: rgba(14, 22, 35, 94%); border-color: rgba(137, 174, 218, 18%); }
+/* The numbers are the panel the Dear ImGui strip draws, and that strip has no
+   outline: the fill is the panel and the gap around it is the divider. The
+   outline here also read as a stray line under the action row -- the row's own
+   bottom edge and the panel's top edge were two horizontals ten pixels apart,
+   and the fainter of the two looked like an artefact. The cells are still
+   divided by their own hairline. */
+#wedge { background: rgba(14, 22, 35, 94%); border-width: 0; }
 .third { padding-top: 13dp; padding-bottom: 13dp; }
 .third .value { letter-spacing: 0; }
 #action-row .action-button { border-radius: 12dp; }
