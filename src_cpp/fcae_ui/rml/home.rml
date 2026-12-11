@@ -63,7 +63,11 @@
 		<div id="control">
 			<div id="action-row">
 				<div id="connect-action" class="action-button danger">
-					<span>DISCONNECT</span>
+					<!-- The working ring, shown only while a session is coming
+					     up. It is sized in em, so it resizes with the button
+					     instead of being a size of its own. -->
+					<span class="working-ring"></span>
+					<span id="connect-label">DISCONNECT</span>
 				</div>
 				<div id="tunnel-action" class="action-button stop">
 					<span>STOP</span>

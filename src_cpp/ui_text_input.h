@@ -2,6 +2,7 @@
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "ui_bidi.h"
+#include "fcae_ui/fcae_paint.h"
 #include <cstdarg>
 #include <algorithm>
 #include <bitset>
@@ -713,10 +714,44 @@ inline void rtl_field_end(const RtlField& field, const char* label, const char* 
 }
 }
 
+/// The look of a field, for the duration of one widget.
+///
+/// Stock Dear ImGui draws every frame -- a text input, a combo box, a check
+/// box, a slider, a number box -- from the FrameBg colours, which the theme
+/// sets, and from ImGuiCol_Border at FrameBorderSize, which it does not: that
+/// border colour is shared with windows, child windows, tabs, images and radio
+/// buttons, and the theme keeps its size at zero so that none of them is
+/// outlined. The hairline a field needs is therefore pushed around the widget
+/// itself: a search box is a box, and nothing else in the window changes.
+struct FieldStyle {
+    FieldStyle() {
+        ImGui::PushStyleColor(ImGuiCol_Border, ImGui::ColorConvertU32ToFloat4(fcae_paint::col_field_edge()));
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+    }
+    ~FieldStyle() { ImGui::PopStyleVar(); ImGui::PopStyleColor(); }
+    FieldStyle(const FieldStyle&) = delete;
+    FieldStyle& operator=(const FieldStyle&) = delete;
+};
+
+/// A field that can hold a hint. The hint is drawn in ImGuiCol_TextDisabled,
+/// which is the caption colour everywhere else and too dim to be an invitation
+/// to type; for the field the hint gets the muted ink instead. Nothing else
+/// inside one of these widgets reads that colour.
+struct TextFieldStyle : FieldStyle {
+    TextFieldStyle() {
+        ImGui::PushStyleColor(ImGuiCol_TextDisabled, ImGui::ColorConvertU32ToFloat4(fcae_paint::col_ink_muted()));
+    }
+    ~TextFieldStyle() { ImGui::PopStyleColor(); }
+};
+
 inline bool InputText(const char* label, char* buf, size_t size, ImGuiInputTextFlags flags = 0) {
     prepare(label);
     const Detail::RtlField rtl_field = Detail::rtl_field_begin(label, buf, flags);
-    bool changed = ImGui::InputText(label, buf, size, flags);
+    bool changed;
+    {
+        const TextFieldStyle field;
+        changed = ImGui::InputText(label, buf, size, flags);
+    }
     Detail::rtl_field_end(rtl_field, label, buf);
     finish(flags, buf);
     return changed;
@@ -724,7 +759,11 @@ inline bool InputText(const char* label, char* buf, size_t size, ImGuiInputTextF
 inline bool InputTextWithHint(const char* label, const char* hint, char* buf, size_t size, ImGuiInputTextFlags flags = 0) {
     prepare(label);
     const Detail::RtlField rtl_field = Detail::rtl_field_begin(label, buf, flags);
-    bool changed = ImGui::InputTextWithHint(label, hint, buf, size, flags);
+    bool changed;
+    {
+        const TextFieldStyle field;
+        changed = ImGui::InputTextWithHint(label, hint, buf, size, flags);
+    }
     Detail::rtl_field_end(rtl_field, label, buf);
     finish(flags, buf);
     return changed;
@@ -739,33 +778,43 @@ inline ImFont* code_font() {
 }
 inline bool InputTextMultiline(const char* label, char* buf, size_t size, const ImVec2& dimensions = ImVec2(), ImGuiInputTextFlags flags = 0) {
     prepare(label);
-    ImFont* const code = code_font();
-    if (code) ImGui::PushFont(code, 0.0f);
-    bool changed = ImGui::InputTextMultiline(label, buf, size, dimensions, flags);
-    if (code) ImGui::PopFont();
+    bool changed;
+    {
+        const TextFieldStyle field;
+        ImFont* const code = code_font();
+        if (code) ImGui::PushFont(code, 0.0f);
+        changed = ImGui::InputTextMultiline(label, buf, size, dimensions, flags);
+        if (code) ImGui::PopFont();
+    }
     finish(flags, buf);
     return changed;
 }
 inline bool InputTextMultilineWithHint(const char* label, const char* hint, char* buf, size_t size,
                                        const ImVec2& dimensions, ImGuiInputTextFlags flags = 0) {
     prepare(label);
-    ImFont* const code = code_font();
-    if (code) ImGui::PushFont(code, 0.0f);
-    const bool changed = ImGui::InputTextMultiline(label, buf, size, dimensions, flags);
-    if (code) ImGui::PopFont();
-    if (!buf[0] && !ImGui::IsItemActive() && ImGui::IsItemVisible()) {
-        const auto& children = ImGui::GetCurrentWindow()->DC.ChildWindows;
-        ImGuiWindow* child = children.empty() ? nullptr : children.back();
-        if (child && child->ChildId == ImGui::GetItemID()) {
-            const ImVec2 padding = ImGui::GetStyle().FramePadding;
-            const ImVec2 start(child->InnerRect.Min.x + padding.x, child->InnerRect.Min.y + padding.y);
-            const ImVec2 end(child->InnerRect.Max.x - padding.x, child->InnerRect.Max.y - padding.y);
-            if (end.x > start.x && end.y > start.y) {
-                ImDrawList* draw = child->DrawList;
-                draw->PushClipRect(start, end, true);
-                draw->AddText(ImGui::GetFont(), ImGui::GetFontSize() * 0.85f, start,
-                              ImGui::GetColorU32(ImGuiCol_TextDisabled), hint, nullptr, end.x - start.x);
-                draw->PopClipRect();
+    bool changed;
+    {
+        // The hint below is drawn by hand, so it has to be inside the field's
+        // own colours as well.
+        const TextFieldStyle field;
+        ImFont* const code = code_font();
+        if (code) ImGui::PushFont(code, 0.0f);
+        changed = ImGui::InputTextMultiline(label, buf, size, dimensions, flags);
+        if (code) ImGui::PopFont();
+        if (!buf[0] && !ImGui::IsItemActive() && ImGui::IsItemVisible()) {
+            const auto& children = ImGui::GetCurrentWindow()->DC.ChildWindows;
+            ImGuiWindow* child = children.empty() ? nullptr : children.back();
+            if (child && child->ChildId == ImGui::GetItemID()) {
+                const ImVec2 padding = ImGui::GetStyle().FramePadding;
+                const ImVec2 start(child->InnerRect.Min.x + padding.x, child->InnerRect.Min.y + padding.y);
+                const ImVec2 end(child->InnerRect.Max.x - padding.x, child->InnerRect.Max.y - padding.y);
+                if (end.x > start.x && end.y > start.y) {
+                    ImDrawList* draw = child->DrawList;
+                    draw->PushClipRect(start, end, true);
+                    draw->AddText(ImGui::GetFont(), ImGui::GetFontSize() * 0.85f, start,
+                                  ImGui::GetColorU32(ImGuiCol_TextDisabled), hint, nullptr, end.x - start.x);
+                    draw->PopClipRect();
+                }
             }
         }
     }

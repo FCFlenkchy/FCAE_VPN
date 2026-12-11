@@ -49,7 +49,7 @@ static bool account_region_combo(const char* id, std::string& selected,
     ImGui::TextUnformatted("Region");
     ImGui::SetNextItemWidth(-FLT_MIN);
     bool changed = false;
-    const bool open = ImGui::BeginCombo("##region", preview.c_str());
+    const bool open = fcae::BeginCombo("##region", preview.c_str());
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", preview.c_str());
     if (open) {
         auto choice = [&](const std::string& value, const std::string& label) {
@@ -77,7 +77,7 @@ static void backend_log_combo(const char* label, uint32_t backend, int& level) {
     ImGui::TextUnformatted(label);
     ImGui::PushID(label);
     ImGui::SetNextItemWidth(-FLT_MIN);
-    if (ImGui::Combo("##log_level", &level, levels, 5))
+    if (fcae::Combo("##log_level", &level, levels, 5))
         fcae_backend_set_log_level(backend, (uint32_t)level);
     ImGui::PopID();
 }

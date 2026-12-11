@@ -211,7 +211,7 @@ static void render_urnetwork_settings() {
     if (account_region_combo("urnetwork", s_ur_region, s_ur_regions)) { s_ur_dirty = true; s_ur_save_failed = false; }
     ImGui::TextUnformatted("Transport"); ImGui::SetNextItemWidth(-FLT_MIN);
     const char* labels[] = {"Auto", "HTTP/1.1 (H1)", "HTTP/3 (H3)", "DNS", "DNS pump"};
-    if (ImGui::Combo("##ur_transport", &s_ur_transport, labels, 5)) { s_ur_dirty = true; s_ur_save_failed = false; }
+    if (fcae::Combo("##ur_transport", &s_ur_transport, labels, 5)) { s_ur_dirty = true; s_ur_save_failed = false; }
     ImGui::SeparatorText("Accounts");
     if (s_ur_accounts.empty()) {
         ImGui::TextUnformatted("Don't have an account?");

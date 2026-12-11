@@ -2214,9 +2214,6 @@ private:
             while (hit && hit != bottom) hit = hit->GetParentNode();
             if (hit == bottom)
             {
-                // The placeholder that holds the tunnel's place has nothing to
-                // stop or start.
-                if (!ui_tun_control_visible()) return;
                 // The button must act on the tunnel, not only on its own label:
                 // the Dear ImGui page pauses and resumes the session here, so
                 // this did nothing but change the word until now. The shared
@@ -2709,12 +2706,25 @@ void UpdateHomeControls(Rml::ElementDocument* document)
     const bool busy = g_app.start_busy.load() || state == FCAE_STATE_PROVISIONING ||
                       state == FCAE_STATE_SCANNING || state == FCAE_STATE_CONNECTING ||
                       state == FCAE_STATE_RECONNECTING || state == FCAE_STATE_CONNECTED;
+    // Coming up, as opposed to up: the one state the row is larger for. A
+    // session that is already connected has nothing to wait for, so the row
+    // goes back to its ordinary size the moment it is through.
+    const bool working = g_app.start_busy.load() || state == FCAE_STATE_PROVISIONING ||
+                         state == FCAE_STATE_SCANNING || state == FCAE_STATE_CONNECTING ||
+                         state == FCAE_STATE_RECONNECTING;
     const bool error = state == FCAE_STATE_ERROR && !busy;
+    // The whole row grows, not only the button that was pressed: the tunnel's
+    // button beside it shares the centre line, and a row whose two buttons
+    // disagree about their height is two rows.
+    if (Rml::Element* row = document->GetElementById("action-row"))
+        row->SetClass("working", working);
     if (Rml::Element* primary = document->GetElementById("connect-action"))
     {
         primary->SetClass("danger", busy || error);
         primary->SetClass("go", !busy && !error);
-        if (Rml::Element* label = primary->GetFirstChild())
+        // The word is found by id, not as the first child: the ring beside it
+        // is the first child now.
+        if (Rml::Element* label = document->GetElementById("connect-label"))
         {
             // Written only when it changes: SetInnerRML replaces the child, and
             // doing that every frame rebuilds the label sixty times a second
@@ -2726,34 +2736,29 @@ void UpdateHomeControls(Rml::ElementDocument* document)
 
 #if defined(FCAE_IOS)
     const bool tunnel = false; // NetworkExtension cannot pause the TUN independently.
-    const bool tunnel_slot = false;
 #else
     // The same rule the Dear ImGui page asks for, from the same state: the two
     // layers cannot show the control in different states.
     const bool tunnel = ui_tun_control_visible();
-    // The tunnel's place is kept whenever the next session will have a tunnel,
-    // whether or not there is one to stop yet: bringing a tunnel up used to
-    // take a quarter of the row away from the connect button at the moment the
-    // session came up, and give it back when it went down. The same rule the
-    // Dear ImGui row applies, so the two rows change shape together, which is
-    // to say not at all.
-    const bool tunnel_slot = tunnel || g_app.mode == 1;
 #endif
 
     if (Rml::Element* tunnel_button = document->GetElementById("tunnel-action"))
     {
-        // The word is read here, not from the page's cached copy, so a press is
-        // answered in the frame it happens. With no tunnel to stop yet the
-        // place is held by a muted block that names what will live there, and
-        // presses do nothing.
+        // No tunnel, no tunnel button: a control that cannot be pressed is a
+        // control pretending to be two, and the connect button takes the whole
+        // row until a session with a tunnel comes up. The word is read here,
+        // not from the page's cached copy, so a press is answered in the frame
+        // it happens.
         const bool running = !ui_tun_paused();
-        tunnel_button->SetClass("hidden", !tunnel_slot);
-        tunnel_button->SetClass("placeholder", !tunnel);
-        tunnel_button->SetClass("stop", tunnel && running);
-        tunnel_button->SetClass("start", tunnel && !running);
+        tunnel_button->SetClass("hidden", !tunnel);
+        tunnel_button->SetClass("stop", running);
+        tunnel_button->SetClass("start", !running);
         if (Rml::Element* label = tunnel_button->GetFirstChild())
         {
-            const Rml::String text = tunnel ? (running ? "STOP" : "START") : "TUN";
+            // Written only when it changes: SetInnerRML replaces the child, and
+            // doing that every frame rebuilds the label sixty times a second
+            // for nothing.
+            const Rml::String text = running ? "STOP" : "START";
             if (label->GetInnerRML() != text) label->SetInnerRML(text);
         }
     }

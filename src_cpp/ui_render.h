@@ -1118,8 +1118,9 @@ void ui_toggle_connection(double now);
 /// interfaces cannot perform different actions for the same press.
 ///
 /// `ui_tun_control_visible()` is whether the control belongs on screen at all:
-/// a TUN session that is up, or one whose tunnel is paused and can only be
-/// started from here.
+/// a TUN session that is up or coming up, or one whose tunnel is paused and
+/// can only be started from here. With nothing running there is nothing to
+/// stop, and the control is not drawn.
 bool ui_tun_paused();
 void ui_tun_set_paused(bool paused);
 bool ui_tun_control_visible();

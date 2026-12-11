@@ -123,6 +123,45 @@ inline bool PaintedButton(const char* label, const ImVec2& size = ImVec2(0,0), b
 inline bool Button(const char* label, const ImVec2& size=ImVec2(0,0)) { return PaintedButton(label,size); }
 inline bool SmallButton(const char* label) { return PaintedButton(label,ImVec2(0,0),true); }
 
+/// The stock controls that take a value, with the field look a text input
+/// gets from UiText::FieldStyle. A combo box, a check box, a radio button, a
+/// slider and a number box are fields too: each is drawn as a frame from the
+/// same colours, so each needs the same hairline, or a dialog's search box is
+/// a box and the combo beside it is not. Only the widget's own frame is
+/// affected -- the border colour is pushed for the duration of the call.
+inline bool Combo(const char* label, int* current_item, const char* const items[], int items_count,
+                  int popup_max_height_in_items = -1) {
+    const UiText::FieldStyle field;
+    return ImGui::Combo(label, current_item, items, items_count, popup_max_height_in_items);
+}
+inline bool BeginCombo(const char* label, const char* preview_value, ImGuiComboFlags flags = 0) {
+    const UiText::FieldStyle field;
+    return ImGui::BeginCombo(label, preview_value, flags);
+}
+inline bool Checkbox(const char* label, bool* v) {
+    const UiText::FieldStyle field;
+    return ImGui::Checkbox(label, v);
+}
+inline bool RadioButton(const char* label, bool active) {
+    const UiText::FieldStyle field;
+    return ImGui::RadioButton(label, active);
+}
+inline bool RadioButton(const char* label, int* v, int v_button) {
+    const UiText::FieldStyle field;
+    return ImGui::RadioButton(label, v, v_button);
+}
+inline bool SliderInt(const char* label, int* v, int v_min, int v_max, const char* format = "%d",
+                      ImGuiSliderFlags flags = 0) {
+    const UiText::FieldStyle field;
+    return ImGui::SliderInt(label, v, v_min, v_max, format, flags);
+}
+inline bool InputScalar(const char* label, ImGuiDataType data_type, void* p_data, const void* p_step = nullptr,
+                        const void* p_step_fast = nullptr, const char* format = nullptr,
+                        ImGuiInputTextFlags flags = 0) {
+    const UiText::FieldStyle field;
+    return ImGui::InputScalar(label, data_type, p_data, p_step, p_step_fast, format, flags);
+}
+
 /// Switch: an on/off control whose state is the position of a knob.
 ///
 /// Dear ImGui has no switch; its Checkbox() is a ticked box. The two are not

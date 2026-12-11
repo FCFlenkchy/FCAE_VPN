@@ -77,6 +77,17 @@ namespace fcae_paint
     inline ImU32 col_outline()       { return Cv(255, 255, 255, 20); }
     inline ImU32 col_outline_soft()  { return Cv(255, 255, 255, 12); }
     inline ImU32 col_outline_strong() { return Cv(255, 255, 255, 34); }
+
+    // The body of a field: a text input, a combo box, a check box, a radio
+    // button, a slider, a number box. It has to be findable on every surface a
+    // field can land on -- the canvas, a card, a dialog, which is the lightest
+    // of them -- so it is a clear step above that dialog rather than a tone
+    // that only reads against the canvas, and it carries the same hairline a
+    // button does. A control that cannot be found cannot be used.
+    inline ImU32 col_field()        { return Cv(32, 44, 66); }
+    inline ImU32 col_field_hover()  { return Cv(42, 57, 83); }
+    inline ImU32 col_field_active() { return Cv(50, 68, 98); }
+    inline ImU32 col_field_edge()   { return Cv(135, 174, 211, 155); }
     inline ImU32 col_highlight()     { return Cv(255, 255, 255, 26); }
     inline ImU32 col_shadow()        { return Cv(0, 0, 0, 90); }
 
@@ -183,9 +194,9 @@ namespace fcae_paint
     inline void Recessed(ImDrawList* dl, const Rect& r, float rounding, const Interaction& s,
                          ImU32 outline_col = 0)
     {
-        const ImU32 fill = s.held ? Cv(28, 46, 66) : (s.hovered ? Cv(30, 47, 67) : Cv(17, 28, 44));
+        const ImU32 fill = s.held ? col_field_active() : (s.hovered ? col_field_hover() : col_field());
         Fill(dl, r, fill, rounding, true, outline_col ? outline_col :
-             (s.hovered ? Cv(125, 191, 248, 220) : Cv(135, 174, 211, 155)));
+             (s.hovered || s.held ? Cv(125, 191, 248, 220) : col_field_edge()));
     }
 
     // Accent ring drawn outside the item so it never covers the widget content.

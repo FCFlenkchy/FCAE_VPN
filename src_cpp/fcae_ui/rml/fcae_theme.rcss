@@ -1949,6 +1949,11 @@ scrollbarhorizontal sliderbar:active { background: #4b9fe8; }
 	background: #15803d;
 }
 
+/* The type size is set on the word, not on the button: RmlUi does not re-read
+   an inherited font-size when the parent's changes, so a button that carried
+   the size would leave its word behind at the page's 16dp. The ring beside the
+   word is measured in em, and em is the element's own type size, so it is
+   written here too and the two states below resize it with the word. */
 .action-button span {
 	font-size: 17dp;
 	font-weight: 600;
@@ -1956,25 +1961,52 @@ scrollbarhorizontal sliderbar:active { background: #4b9fe8; }
 	color: #ffffff;
 }
 
-/* The tunnel's button is the narrower of the two. In Proxy mode there is no
-   tunnel to stop and it is not drawn at all: a control that cannot be pressed
-   is a control pretending to be two. In TUN mode it is always drawn, as a
-   muted placeholder while there is no tunnel yet, so the row never changes
-   shape when a session comes up. */
+/* The working ring, shown while a session is coming up. Every part of it is
+   in em -- the box, the border, the gap -- so it resizes with the button's
+   type size rather than being a size of its own, and the one rule below that
+   grows the button is all that has to be written down to grow the ring. */
+.action-button .working-ring {
+	display: none;
+	box-sizing: border-box;
+	width: 1.25em;
+	height: 1.25em;
+	margin-right: 0.7em;
+	border-width: 0.2em;
+	border-color: rgba(255, 255, 255, 26%);
+	border-top-color: #ffffff;
+	border-radius: 0.625em;
+	animation: spin 0.9s linear-in infinite;
+}
+
+/* While a session is coming up the row is larger: the buttons grow, the word
+   grows with them, and the ring appears beside it. The same sizes the Dear
+   ImGui row computes, so the two layers agree about how large "connecting"
+   is. */
+#action-row.working .action-button {
+	height: 90dp;
+}
+
+#action-row.working .action-button span {
+	font-size: 23dp;
+}
+
+#action-row.working .working-ring { display: block; }
+
+@keyframes spin {
+	0%   { transform: rotate(0deg); }
+	100% { transform: rotate(360deg); }
+}
+
+/* The tunnel's button is the narrower of the two, and it is not drawn at all
+   until there is a tunnel to stop or start: a control that cannot be pressed
+   is a control pretending to be two. Until then the connect button has the
+   whole row. */
 #tunnel-action {
 	flex: 0 0 190dp;
 	margin-left: 14dp;
 }
 
 #tunnel-action.hidden { display: none; }
-
-/* With no tunnel to stop yet, the button's place is held by a muted block that
-   names what will live there. The row keeps its shape when a session comes up,
-   instead of taking a quarter of the connect button away at that moment and
-   giving it back when the session goes down. It is not a control: it takes no
-   pointer. */
-#tunnel-action.placeholder { background: #1b2434; cursor: default; pointer-events: none; }
-#tunnel-action.placeholder span { color: #6f7c93; }
 
 /* Four actions, four colours: green brings the session up, red takes it down,
    amber stops the tunnel, blue starts it. The same four the Dear ImGui row
@@ -2280,6 +2312,26 @@ select selectbox option:hover, select selectbox option:checked { background: #31
     border-color: #7cbcf4;
 }
 .combo .chevron { opacity: 0.9; }
+
+/* A field has to be findable before it can be typed into. Its body was four
+   percent white over whatever it sat on, which over a dialog is the dialog,
+   so a search box was a hairline around nothing. It is an opaque surface a
+   clear step above the dialog now, with a hover and a focus tone, and the
+   hint in an empty field is the muted ink instead of the caption grey. These
+   are the Dear ImGui layer's field tokens, so a field is the same field in
+   either interface. */
+.text-field, input.text-field, select.text-field, textarea.text-field {
+    background: #202c42;
+}
+.text-field:hover, input.text-field:hover, select.text-field:hover, textarea.text-field:hover {
+    background: #2a3953;
+}
+.text-field:focus, input.text-field:focus, select.text-field:focus, textarea.text-field:focus {
+    background: #324462;
+}
+input.text-field:placeholder-shown, textarea.text-field:placeholder-shown {
+    color: #96a3ba;
+}
 
 #transport-block .protocol-field { justify-content: flex-end; }
 #protocol-button { flex: none; width: 100%; height: 34dp; line-height: 32dp; margin: 0; }

@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include "imgui.h"
 #include "fcae_paint.h"
 
@@ -20,7 +21,14 @@ inline void ui_apply_style(float base_font_size) {
     style.WindowRounding   = 10.0f;
     style.FrameRounding    = fcae_paint::radius::kControl;
     style.GrabRounding     = 4.0f;
-    style.ScrollbarRounding = 6.0f;
+    // A scrollbar grab is a pill: its ends are semicircles, which means the
+    // radius is exactly half the grab's thickness (ScrollbarSize less the
+    // padding on both sides). It has to be exact, not "large": Dear ImGui
+    // clamps a rounding to the side length less one pixel, not to half of it,
+    // so a bigger number does not round the end further -- it makes the two
+    // corner arcs of one end overlap. Deriving it keeps it a pill if the size
+    // is ever changed.
+    style.ScrollbarRounding = std::max(1.0f, (style.ScrollbarSize - 2.0f * style.ScrollbarPadding) * 0.5f);
     // Corners only. None of these changes what an item measures, so nothing
     // that was laid out around the old style moves.
     style.ChildRounding    = 8.0f;
@@ -50,10 +58,14 @@ inline void ui_apply_style(float base_font_size) {
     colors[ImGuiCol_TitleBgCollapsed]= c(fcae_paint::col_canvas());
     colors[ImGuiCol_MenuBarBg]       = c(fcae_paint::col_surface());
 
-    // Frames and inputs.
-    colors[ImGuiCol_FrameBg]         = c(fcae_paint::col_surface_lo());
-    colors[ImGuiCol_FrameBgHovered]  = c(fcae_paint::col_surface());
-    colors[ImGuiCol_FrameBgActive]   = c(fcae_paint::col_surface_hi());
+    // Frames and inputs. A frame's fill is a field body: a clear step above
+    // the canvas and above a dialog, so a search box or a combo does not sink
+    // into the surface behind it. The hairline around it is not set here --
+    // ImGuiCol_Border is shared with windows, child windows, tabs, images and
+    // radio buttons -- but scoped to each field, by UiText::FieldStyle.
+    colors[ImGuiCol_FrameBg]         = c(fcae_paint::col_field());
+    colors[ImGuiCol_FrameBgHovered]  = c(fcae_paint::col_field_hover());
+    colors[ImGuiCol_FrameBgActive]   = c(fcae_paint::col_field_active());
 
     // Buttons and headers.
     colors[ImGuiCol_Button]          = c(fcae_paint::col_surface());
@@ -81,8 +93,14 @@ inline void ui_apply_style(float base_font_size) {
     colors[ImGuiCol_TabSelectedOverline] = c(fcae_paint::col_accent_rail());
     colors[ImGuiCol_TabDimmedSelectedOverline] = c(fcae_paint::col_accent_lo());
 
-    // Scrollbar colors for stock Dear ImGui windows.
-    colors[ImGuiCol_ScrollbarBg]          = c(fcae_paint::col_surface_lo());
+    // Scrollbar colors for stock Dear ImGui windows. The grab is the whole
+    // control: the track behind it is not drawn at all. The window is
+    // transparent whenever the background picture is on, so an opaque track
+    // was the only thing that showed -- a dark strip with square corners down
+    // the side of the page, with the rounded grab inside it, which read as a
+    // scrollbar that was not rounded. The RmlUi theme leaves the track
+    // transparent for the same reason.
+    colors[ImGuiCol_ScrollbarBg]          = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
     colors[ImGuiCol_ScrollbarGrab]        = c(fcae_paint::Cv(255, 255, 255, 72));
     colors[ImGuiCol_ScrollbarGrabHovered] = c(fcae_paint::Cv(255, 255, 255, 120));
     colors[ImGuiCol_ScrollbarGrabActive]  = c(fcae_paint::col_accent());

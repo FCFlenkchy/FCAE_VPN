@@ -320,7 +320,7 @@ static std::string join_path(const std::string& dir, const char* name);
 /// scrolls, and the only way to move the value is to tap the track, one tap per
 /// step. See ui_touch_horizontal_drag_item() in ui_render.h.
 static bool touch_slider_int(const char* label, int* v, int v_min, int v_max, const char* format = "%d") {
-    const bool changed = ImGui::SliderInt(label, v, v_min, v_max, format);
+    const bool changed = fcae::SliderInt(label, v, v_min, v_max, format);
     ui_touch_horizontal_drag_item();
     return changed;
 }
@@ -2364,8 +2364,17 @@ void ui_tun_set_paused(bool paused) {
 bool ui_tun_control_visible() {
     // A paused tunnel can only be started from here, so the control stays.
     if (ui_tun_paused()) return true;
-    const FcaeState state = (FcaeState)g_app.telem.state;
-    return session_is_tun() && (state == FCAE_STATE_CONNECTED || state == FCAE_STATE_RECONNECTING);
+    // From the moment a session with a tunnel starts coming up until it goes
+    // down: there is a tunnel to stop the whole time, and once it is stopped
+    // there is one to start. While nothing is running there is nothing to
+    // stop, so there is no control on screen at all -- the connect button has
+    // the whole row, and a placeholder that only says "TUN" is a control
+    // pretending to be two.
+    //
+    // The engine reports the mode of the session it began (begin_session sets
+    // it before the first state), so this is the mode of the session that is
+    // coming up, not the one the next session would use.
+    return session_live() && session_is_tun();
 }
 
 static const char* state_label(FcaeState s) {
@@ -2418,7 +2427,7 @@ static bool listener_row(const char* label, bool* enabled, ImU16* port,
     // touches the frame edge; 90 px was sized for the old font.
     const float port_w = ImGui::CalcTextSize("65535").x + ImGui::GetStyle().FramePadding.x * 2.0f + 8.0f;
     ImGui::PushItemWidth(port_w);
-    ImGui::InputScalar("##port", ImGuiDataType_U16, port, nullptr, nullptr, "%u");
+    fcae::InputScalar("##port", ImGuiDataType_U16, port, nullptr, nullptr, "%u");
     ImGui::PopItemWidth();
     ImGui::EndDisabled();
     // Clamp once the field has lost focus, so typing "18" on the way to "1819"
@@ -2436,6 +2445,11 @@ static bool listener_row(const char* label, bool* enabled, ImU16* port,
 /// anything: the connect row used to put the ring on a line of its own under
 /// the buttons, and that line pushed the whole page down for as long as a
 /// session took to come up or go down, then let it spring back.
+///
+/// Every part of it follows `radius` -- the dots' size and how many of them
+/// there are -- so the caller sizes it from the control it is in and it stays
+/// the same ring at any size, instead of the same dozen dots spread thin over
+/// a bigger circle.
 static void draw_spinner_at(const ImVec2& centre, float radius, float speed) {
     const float t = (float)ImGui::GetTime() * speed;
     ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -2444,8 +2458,8 @@ static void draw_spinner_at(const ImVec2& centre, float radius, float speed) {
     // length, so it reads as a ring turning in place. The old version varied
     // the radius with the same parameter as the angle, which drew a spiral
     // and made the "ring" look lopsided and off-centre rather than orbiting.
-    const float thickness = 2.0f;
-    const int   arc_segments = 12;
+    const float thickness = std::max(2.0f, radius * 0.28f);
+    const int   arc_segments = radius > 12.0f ? 20 : 12;
     for (int i = 0; i < arc_segments; i++) {
         const float phase = (float)i / (float)arc_segments;
         const float a = phase * 4.7124f + t;      // three quarters of a turn
@@ -6071,17 +6085,17 @@ static void render_core_editor() {
         // The circles take the colour the saved-configs list gives the same
         // core, so the row being saved already looks like the row it becomes.
         ImGui::PushStyleColor(ImGuiCol_CheckMark, kCoreTagColor);
-        if (ImGui::RadioButton("xray", s_core_backend_buf == 0)) {
+        if (fcae::RadioButton("xray", s_core_backend_buf == 0)) {
             s_core_backend_buf = 0;
             changed = true;
         }
         ImGui::SameLine();
-        if (ImGui::RadioButton("sing-box", s_core_backend_buf == 1)) {
+        if (fcae::RadioButton("sing-box", s_core_backend_buf == 1)) {
             s_core_backend_buf = 1;
             changed = true;
         }
         ImGui::SameLine();
-        if (ImGui::RadioButton("Mihomo", s_core_backend_buf == 2)) {
+        if (fcae::RadioButton("Mihomo", s_core_backend_buf == 2)) {
             s_core_backend_buf = 2;
             changed = true;
         }
@@ -6643,7 +6657,7 @@ static void render_core_configs() {
                              + ImGui::GetFrameHeight() * 0.9f;   // room for the arrow
                 ImGui::TextWrapped("Xray / sing-box / Mihomo log level");
                 ImGui::SetNextItemWidth(std::min(log_combo_w, std::max(1.0f, ImGui::GetContentRegionAvail().x)));
-                ImGui::Combo("##core_log_level", &g_app.core_log, kCoreLogs, 6);
+                fcae::Combo("##core_log_level", &g_app.core_log, kCoreLogs, 6);
                 if (ImGui::IsItemHovered())
                     UiText::Tooltip("Applies on the next connection. Mihomo maps Trace to Debug.");
             }
@@ -6661,9 +6675,6 @@ static void render_core_configs() {
     ImGui::EndPopup();
     ImGui::PopStyleColor(2);
 }
-
-static void PushDarkCombo();
-static void PopDarkCombo();
 
 static void render_protocol_editor() {
     if (s_protocol_editor_popup_open) {
@@ -6710,7 +6721,7 @@ static void render_protocol_editor() {
     };
     auto end_route_card = [] { ImGui::EndChild(); ImGui::PopStyleColor(2); ImGui::PopStyleVar(3); };
     ImGui::PushID(-1); begin_route_card(s_protocol_draft == -1);
-    changed |= ImGui::RadioButton("Auto", &s_protocol_draft, -1);
+    changed |= fcae::RadioButton("Auto", &s_protocol_draft, -1);
     end_route_card(); ImGui::PopID();
     ImGui::Spacing();
     // Saved configs read the way the settings list shows them: the ones added
@@ -6760,7 +6771,7 @@ static void render_protocol_editor() {
         const float ping_width = tested ? ImGui::CalcTextSize(ping.c_str()).x + kCoreTagGap : 0.0f;
         const std::string label = fit_core_name(labels.names[(size_t)i],
             std::max(1.0f, ImGui::GetContentRegionAvail().x - ImGui::GetFrameHeight() - 10.0f - ping_width));
-        changed |= ImGui::RadioButton(label.c_str(), &s_protocol_draft, i);
+        changed |= fcae::RadioButton(label.c_str(), &s_protocol_draft, i);
         if (tested) {
             ImGui::SameLine(0, kCoreTagGap);
             ImGui::TextColored(ping_ms < 0 ? kPingFailedColor : kPingOkColor, "%s", ping.c_str());
@@ -6791,7 +6802,7 @@ static void render_protocol_editor() {
         ImGui::Text("Exit %d", (int)i + 1);
         const float remove_width = ImGui::CalcTextSize("Remove").x + 2.0f * ImGui::GetStyle().FramePadding.x;
         ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - remove_width - ImGui::GetStyle().ItemSpacing.x));
-        changed |= ImGui::Combo("##transport", &s_chain_draft[i], names, transport_choices);
+        changed |= fcae::Combo("##transport", &s_chain_draft[i], names, transport_choices);
         ImGui::SameLine();
         if (fcae::Button("Remove")) remove_index = (int)i;
         ImGui::PopID();
@@ -7022,7 +7033,7 @@ static void render_firefox_settings() {
     listener_row("Firefox HTTP", &g_app.firefox_http_enabled, &g_app.firefox_http_port, 1, 65535);
     UiText::InputTextWithHint("Server override", "Optional proxy host[:port]", g_app.firefox_server, sizeof(g_app.firefox_server));
     static const char* const firefox_transports[] = {"Auto (H3 > H2 > H1)", "HTTP/2", "HTTP/1.1", "HTTP/3"};
-    ImGui::Combo("Firefox transport", &g_app.firefox_transport, firefox_transports, 4);
+    fcae::Combo("Firefox transport", &g_app.firefox_transport, firefox_transports, 4);
     backend_log_combo("Firefox log level", 2, g_app.firefox_log);
     ImGui::EndChild();
     if (fcae::Button("Close")) {
@@ -7830,22 +7841,6 @@ static void draw_update_button(float update_w, float update_h)
         }
 }
 
-/// A combo box drawn on the app's dark control surface: the same tone as the
-/// fields beside it, so a row of controls reads as one row instead of as a field
-/// and a lighter grey box. Pushed here rather than set in the theme, because the
-/// theme's frame colour is what every other kind of input shares.
-static void PushDarkCombo()
-{
-    ImGui::PushStyleColor(ImGuiCol_FrameBg, ImGui::ColorConvertU32ToFloat4(fcae_paint::col_surface_lo()));
-    ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImGui::ColorConvertU32ToFloat4(fcae_paint::col_surface()));
-    ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImGui::ColorConvertU32ToFloat4(fcae_paint::col_surface_hi()));
-}
-
-static void PopDarkCombo()
-{
-    ImGui::PopStyleColor(3);
-}
-
 static void render_home_transport_card()
 {
     // FCAE transport controls share one row.
@@ -7885,11 +7880,10 @@ static void render_home_transport_card()
     if (ImGui::IsItemHovered()) UiText::Tooltip("Choose the route and the exits it chains through");
     ImGui::SetCursorScreenPos(ImVec2(right_min.x, right_min.y));
     ImGui::SetNextItemWidth(field_w);
-    PushDarkCombo();
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(style.FramePadding.x,
         std::max(0.0f, (combo_h - ImGui::GetFontSize()) * 0.5f)));
     int mode = tun ? 1 : 0;
-    if (ImGui::BeginCombo("##mode", modes[mode])) {
+    if (fcae::BeginCombo("##mode", modes[mode])) {
         for (int i = 0; i < 2; i++) {
             if (ImGui::Selectable(modes[i], i == mode) && i != mode) {
                 g_app.mode = i;
@@ -7902,7 +7896,6 @@ static void render_home_transport_card()
     }
     if (ImGui::IsItemHovered()) UiText::Tooltip("Connection mode");
     ImGui::PopStyleVar();
-    PopDarkCombo();
     ImGui::PopStyleVar();
 
     ImGui::SetCursorScreenPos(ImVec2(left_min.x + field_w + gap, left_min.y));
@@ -8703,19 +8696,9 @@ void render_ui() {
 
 #if defined(FCAE_IOS)
         const bool show_tun_control = false;
-        // NetworkExtension cannot pause the TUN independently, so the tunnel
-        // has no place in this row at all.
-        const bool reserve_tun_control = false;
 #else
         // The same rule the RmlUi page asks ui_tun_control_visible() for.
         const bool show_tun_control = ui_tun_control_visible();
-        // The tunnel's place is kept whenever the next session will have a
-        // tunnel, whether or not there is one to stop yet. Bringing a tunnel
-        // up used to take a quarter of the row away from the connect button at
-        // the moment the session came up, and give it back when it went down:
-        // the row changed shape under the finger. A placeholder that says what
-        // the space is for costs nothing and the row never moves.
-        const bool reserve_tun_control = show_tun_control || g_app.mode == 1;
 #endif
         bool show_disconnect = connected || busy || tun_paused;
         bool connect_disabled = startup || ur_account_busy();
@@ -8736,12 +8719,44 @@ void render_ui() {
             // work out which half was which before pressing it. A button says
             // its own verb and nothing else.
             const float column_w = ImGui::GetContentRegionAvail().x;
-            // Match RmlUi's 62px action controls; grow for larger text.
-            const float widget_h = std::floor(std::max(62.0f, ImGui::GetFrameHeight() + 16.0f));
             const float widget_gap = 14.0f;
-            const float tunnel_w = reserve_tun_control
+
+            // The row is as tall as its buttons, and a button is as tall as
+            // what it holds. Idle that is one line of type on the 62 px the
+            // RmlUi row uses; while a session is coming up it is a larger word
+            // and a larger ring, and the button grows to hold them. Nothing in
+            // the working size is a literal of its own -- the ring is a
+            // fraction of the button it is drawn in, and the button is the
+            // height of its content -- so the two resize together, at any text
+            // scale.
+            //
+            // The growth is eased over a fifth of a second rather than a jump:
+            // the button was pressed to get here, and a row that snaps under
+            // the finger reads as a glitch.
+            static bool   s_working_shown = false;
+            static double s_working_since = 0.0;
+            if (busy != s_working_shown) { s_working_shown = busy; s_working_since = now; }
+            const float grow_t = std::clamp(static_cast<float>((now - s_working_since) / 0.2), 0.0f, 1.0f);
+            const float grow = busy ? grow_t : 1.0f - grow_t;
+            const float eased = grow * grow * (3.0f - 2.0f * grow);
+
+            // Match RmlUi's 62px action controls; grow for larger text.
+            const float idle_h = std::floor(std::max(62.0f, ImGui::GetFrameHeight() + 16.0f));
+            // The working word is the idle one at 1.3x, and the ring takes
+            // about a fifth of the button's height beside it: the height has
+            // to clear both.
+            const float working_h = std::round(std::max(idle_h * 1.45f,
+                ImGui::GetStyle().FontSizeBase * 1.30f + idle_h * 0.38f + 16.0f));
+            const float widget_h = idle_h + (working_h - idle_h) * eased;
+            // The word scales with the button, so the two never disagree about
+            // how large "connecting" is.
+            const float label_scale = 1.02f + 0.28f * eased;
+            // No tunnel to stop or start, no tunnel button: the connect button
+            // takes the whole row, and gives the tunnel's share back when a
+            // session that has one comes up.
+            const float tunnel_w = show_tun_control
                 ? std::floor(std::min(column_w * 0.26f, 190.0f)) : 0.0f;
-            const float primary_w = std::floor(column_w - (reserve_tun_control ? tunnel_w + widget_gap : 0.0f));
+            const float primary_w = std::floor(column_w - (show_tun_control ? tunnel_w + widget_gap : 0.0f));
             ImGui::SetCursorPosX(row_start_x);
 
             const ImVec4 primary_colour = (show_disconnect || errored)
@@ -8750,17 +8765,15 @@ void render_ui() {
             const ImVec4 tunnel_colour = tun_paused
                 ? ImVec4(29.0f/255, 78.0f/255, 216.0f/255, 1.0f) // Android widget: #1d4ed8
                 : ImVec4(180.0f/255, 83.0f/255, 9.0f/255, 1.0f); // Android widget: #b45309
-            // No tunnel to stop yet: the place is held by a muted block that
-            // names what will live there, and presses do nothing.
-            const ImVec4 placeholder_colour(27.0f/255, 36.0f/255, 52.0f/255, 1.0f);
             const char* primary_label = show_disconnect ? "DISCONNECT" : errored ? "RESET" : "CONNECT";
-            const char* tunnel_label = show_tun_control ? (tun_paused ? "START" : "STOP") : "TUN";
+            const char* tunnel_label = tun_paused ? "START" : "STOP";
 
             // One flat, opaque body instead of the general-purpose widget's
             // bevel, double outlines and dark tint. Keep normal ImGui hit testing,
             // keyboard navigation and disabled behaviour; only the paint differs.
             auto fill_button = [](const char* id, const char* label, const ImVec2& size,
-                                  const ImVec4& colour, bool enabled, bool spinner) {
+                                  const ImVec4& colour, bool enabled, bool spinner,
+                                  float label_scale) {
                 if (!enabled) ImGui::BeginDisabled();
                 const bool pressed = ImGui::InvisibleButton(id, size, ImGuiButtonFlags_EnableNav);
                 const bool hovered = enabled && ImGui::IsItemHovered();
@@ -8776,22 +8789,26 @@ void render_ui() {
                 draw->AddRectFilled(lo, hi, IM_COL32(byte(colour.x), byte(colour.y), byte(colour.z), 255), 12.0f);
                 if (focused || hovered || held)
                     draw->AddRect(lo, hi, IM_COL32(255, 255, 255, held ? 255 : 190), 12.0f, 0, focused ? 2.0f : 1.0f);
-                const float base_font = ImGui::GetStyle().FontSizeBase * 1.02f;
+                const float base_font = ImGui::GetStyle().FontSizeBase * label_scale;
                 ImGui::PushFont(nullptr, base_font);
                 ImVec2 text = ImGui::CalcTextSize(label);
-                // While the ring is showing it owns the left edge, and the
-                // label is centred in what is left of the button, so a long
-                // word at a large text scale cannot run underneath it.
-                const float inset = spinner ? 34.0f : 0.0f;
-                const float available = std::max(1.0f, size.x - 12.0f - inset);
+                // The ring is a fraction of the button it is drawn in, not a
+                // size of its own: a 62 px button gets a 12 px ring and a 90 px
+                // one a 17 px ring. The ring and the word are one thing and are
+                // centred as one -- a ring parked on the button's left edge, a
+                // word-width away from the label, is two things.
+                const float ring_r = std::clamp(size.y * 0.19f, 7.0f, 30.0f);
+                const float ring_w = spinner ? ring_r * 2.0f + std::max(12.0f, ring_r * 0.8f) : 0.0f;
+                const float available = std::max(1.0f, size.x - 24.0f - ring_w);
                 const bool smaller = text.x > available;
                 if (smaller) {
                     ImGui::PushFont(nullptr, base_font * std::max(0.65f, available / text.x));
                     text = ImGui::CalcTextSize(label);
                 }
+                const float group_x = lo.x + std::max(12.0f, (size.x - (ring_w + text.x)) * 0.5f);
                 const ImVec4 clip(lo.x, lo.y, hi.x, hi.y);
                 draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
-                    ImVec2(std::floor(lo.x + inset + (size.x - inset - text.x) * 0.5f),
+                    ImVec2(std::floor(group_x + ring_w),
                            std::floor((lo.y + hi.y - text.y) * 0.5f)),
                     ImGui::GetColorU32(ImVec4(1, 1, 1, enabled ? 1.0f : 0.65f)), label, nullptr, 0.0f, &clip);
                 if (smaller) ImGui::PopFont();
@@ -8800,22 +8817,21 @@ void render_ui() {
                 // and reserves nothing: on a line of its own it moved the whole
                 // page down for as long as the session took to come up.
                 if (spinner)
-                    draw_spinner_at(ImVec2(lo.x + 20.0f, (lo.y + hi.y) * 0.5f), 7.0f, 7.0f);
+                    draw_spinner_at(ImVec2(group_x + ring_r, (lo.y + hi.y) * 0.5f), ring_r, 7.0f);
                 return pressed;
             };
 
             clicked_connect = fill_button("##connect_action", primary_label,
                                           ImVec2(primary_w, widget_h), primary_colour,
-                                          !connect_disabled, busy);
-            // Do not leave an unfinished SameLine when the tunnel has no place:
-            // that phantom width creates a horizontal scrollbar in Proxy and
-            // disconnected layouts on narrow screens.
-            if (reserve_tun_control) ImGui::SameLine(0.0f, widget_gap);
-            const bool clicked_tunnel = reserve_tun_control
+                                          !connect_disabled, busy, label_scale);
+            // Do not leave an unfinished SameLine when no tunnel control is
+            // shown: that phantom width creates a horizontal scrollbar in
+            // Proxy and disconnected layouts on narrow screens.
+            if (show_tun_control) ImGui::SameLine(0.0f, widget_gap);
+            const bool clicked_tunnel = show_tun_control
                 && fill_button("##tunnel_action", tunnel_label,
-                               ImVec2(tunnel_w, widget_h),
-                               show_tun_control ? tunnel_colour : placeholder_colour,
-                               show_tun_control && !startup, false);
+                               ImVec2(tunnel_w, widget_h), tunnel_colour, !startup, false,
+                               label_scale);
 
 
 #ifdef _WIN32
@@ -9383,7 +9399,7 @@ void render_ui() {
                 settings_category = 0;
             ImGui::Spacing();
             ImGui::SetNextItemWidth(-FLT_MIN);
-            ImGui::Combo("##settings_category", &settings_category, settings_categories,
+            fcae::Combo("##settings_category", &settings_category, settings_categories,
                          IM_ARRAYSIZE(settings_categories));
             ImGui::Spacing();
             ImGui::Separator();
@@ -9423,7 +9439,7 @@ void render_ui() {
                         + ImGui::GetFrameHeight() + bg_style.FramePadding.x * 2.0f, 160.0f, 360.0f);
                     if (compact_app_settings) bg_width = ImGui::GetContentRegionAvail().x;
                     ImGui::SetNextItemWidth(bg_width);
-                    if (ImGui::BeginCombo(compact_app_settings ? "##Background" : "Background", UiText::rtl(bg_preview))) {
+                    if (fcae::BeginCombo(compact_app_settings ? "##Background" : "Background", UiText::rtl(bg_preview))) {
                         if (ImGui::Selectable("Mountain", !bg_custom && !bg_none)) bg_choose("mountain", {});
                         if (ImGui::Selectable("None", bg_none)) bg_choose("none", {});
                         for (size_t i = 0; i < g_app.background_images.size(); ++i) {
@@ -9484,7 +9500,7 @@ void render_ui() {
                     int layer = g_app.ui_layer == 1 ? 1 : 0;
                     ImGui::BeginDisabled(!fcae_ui_layer::CanSwitch());
                     ImGui::SetNextItemWidth(compact_app_settings ? ImGui::GetContentRegionAvail().x : ImGui::CalcTextSize("Dear ImGui").x + 56.0f);
-                    const bool changed = ImGui::Combo("##ui_layer", &layer, layers, 2);
+                    const bool changed = fcae::Combo("##ui_layer", &layer, layers, 2);
                     ImGui::EndDisabled();
                     if (changed) { g_app.ui_layer = layer; save_config(); ui_request_redraw(); }
                 }
@@ -9506,11 +9522,11 @@ void render_ui() {
                     g_app.logging_enabled.store(logging_enabled, std::memory_order_relaxed);
                 ImGui::Spacing();
                 ImGui::TextWrapped("Outbound IP version (Aether / Firefox)");
-                ImGui::RadioButton("IPv4", &g_app.ip_version, 4);
+                fcae::RadioButton("IPv4", &g_app.ip_version, 4);
                 if (!compact_app_settings) ImGui::SameLine();
-                ImGui::RadioButton("IPv6", &g_app.ip_version, 6);
+                fcae::RadioButton("IPv6", &g_app.ip_version, 6);
                 if (!compact_app_settings) ImGui::SameLine();
-                ImGui::RadioButton("Dual-Stack", &g_app.ip_version, 10);
+                fcae::RadioButton("Dual-Stack", &g_app.ip_version, 10);
                 ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
                 ImGui::Text("Upstream Proxy");
                 ImGui::PushItemWidth(-FLT_MIN);
@@ -9571,7 +9587,7 @@ void render_ui() {
                     if (te_width > te_room) te_width = te_room;
                     ImGui::PushItemWidth(te_width);
                     int te_sel = (g_app.tun_engine >= 0 && g_app.tun_engine < (int)te_n) ? g_app.tun_engine : 0;
-                    if (ImGui::Combo("##tun_engine", &te_sel, te_names.data(), (int)te_n)) {
+                    if (fcae::Combo("##tun_engine", &te_sel, te_names.data(), (int)te_n)) {
                         g_app.tun_engine = te_sel;
                         fcae_ui_diagnostic(0, uint32_t(te_sel));
                     }
@@ -9593,7 +9609,7 @@ void render_ui() {
                     const char* t2s_logs[] = { "Silent", "Error", "Warn", "Info", "Debug" };
                     int t2s_pos = g_app.t2s_log > 0 ? g_app.t2s_log - 1 : 0;
                     if (t2s_pos > 4) t2s_pos = 4;
-                    if (ImGui::Combo("TUN engine log", &t2s_pos, t2s_logs, 5))
+                    if (fcae::Combo("TUN engine log", &t2s_pos, t2s_logs, 5))
                         g_app.t2s_log = t2s_pos + 1;
                     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
                         ImGui::SetTooltip("Independent of proxy-core logging. A native TUN engine that attaches to the same already-running core may still share that core's logger.");
@@ -9629,7 +9645,7 @@ void render_ui() {
             if (settings_category == 2) {
                 settings_section_title("Aether settings");
                 ImGui::SetNextItemWidth(-FLT_MIN);
-                ImGui::Combo("Section", &aether_settings_section, aether_settings_sections,
+                fcae::Combo("Section", &aether_settings_section, aether_settings_sections,
                              IM_ARRAYSIZE(aether_settings_sections));
                 ImGui::Spacing();
                 if (aether_settings_section == 0) {
@@ -9658,14 +9674,14 @@ void render_ui() {
                                              g_app.force_peer, sizeof(g_app.force_peer));
                     ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
                     const char* sysprofiles[] = { "Auto", "Low", "Medium", "High" };
-                    ImGui::Combo("Performance profile", &g_app.sys_profile, sysprofiles, 4);
+                    fcae::Combo("Performance profile", &g_app.sys_profile, sysprofiles, 4);
 
                     ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
                     // Verbosity of the Aether engine, not the UI log pane.
                     const char* engine_logs[] = {
                         "Off", "Error", "Warn", "Info", "Debug", "Trace",
                     };
-                    ImGui::Combo("Aether engine log level", &g_app.engine_log, engine_logs, 6);
+                    fcae::Combo("Aether engine log level", &g_app.engine_log, engine_logs, 6);
                     ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
                 }
             }
@@ -9695,7 +9711,7 @@ void render_ui() {
                         labels.push_back(s.c_str());
                     }
 
-                    if (ImGui::Combo("Psiphon region", &sel, labels.data(), (int)labels.size())) {
+                    if (fcae::Combo("Psiphon region", &sel, labels.data(), (int)labels.size())) {
                         snprintf(g_app.psiphon_region, sizeof(g_app.psiphon_region),
                                  "%s", codes[(size_t)sel].c_str());
                         save_config();
@@ -9724,7 +9740,7 @@ void render_ui() {
                         "INPROXY-FRONTED-HTTP",
                         "INPROXY-FRONTED-QUIC",
                     };
-                    ImGui::Combo("Psiphon transport", &g_app.psiphon_transport,
+                    fcae::Combo("Psiphon transport", &g_app.psiphon_transport,
                                  kTransports, IM_ARRAYSIZE(kTransports));
                 }
 
@@ -9760,7 +9776,7 @@ void render_ui() {
                     if (g_app.tor_http_enabled && g_app.tor_http_port == 0) g_app.tor_http_port = 1822;
                 }
                 const char* tor_bridges[] = { "No bridges", "obfs4", "snowflake", "Custom lines" };
-                ImGui::Combo("Bridges", &g_app.tor_bridges, tor_bridges, 4);
+                fcae::Combo("Bridges", &g_app.tor_bridges, tor_bridges, 4);
                 // Writable even with "No bridges": pasted lines override the
                 // built-in set once a bridge family is picked; empty = "auto".
                 UiText::InputTextMultiline("##tor_bridge_lines", g_app.tor_bridge_lines,
@@ -9811,7 +9827,7 @@ void render_ui() {
                 int idx = 2; // balanced
                 for (int i = 0; i < kNoizeCount; i++)
                     if (strcmp(g_app.noize_profile, profiles[i]) == 0) { idx = i; break; }
-                if (ImGui::Combo("Profile", &idx, profiles, kNoizeCount))
+                if (fcae::Combo("Profile", &idx, profiles, kNoizeCount))
                     snprintf(g_app.noize_profile, sizeof(g_app.noize_profile), "%s", profiles[idx]);
                 ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
                 ImGui::Text("TLS Fragmentation");
@@ -9852,7 +9868,7 @@ void render_ui() {
                 ImGui::Spacing();
                 const char* modes[] = { "Turbo", "Balanced", "Thorough", "Verified", "Ironclad" };
                 if (g_app.scan_mode > 4) g_app.scan_mode = 1;
-                ImGui::Combo("Scan mode", &g_app.scan_mode, modes, 5);
+                fcae::Combo("Scan mode", &g_app.scan_mode, modes, 5);
                 ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
                 ImGui::Text("MASQUE SNI");
                 UiText::InputText("##sni", g_app.sni, sizeof(g_app.sni));

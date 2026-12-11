@@ -45,8 +45,8 @@ public:
     void controls() {
         routing_.ensure_loaded();
         ImGui::BeginDisabled(!routing_.loaded());
-        if (ImGui::Checkbox("Quick Settings tile", &tile_)) routing_.commit();
-        if (ImGui::Checkbox("Home-screen widgets", &widgets_)) routing_.commit();
+        if (fcae::Checkbox("Quick Settings tile", &tile_)) routing_.commit();
+        if (fcae::Checkbox("Home-screen widgets", &widgets_)) routing_.commit();
         ImGui::EndDisabled();
     }
 private:

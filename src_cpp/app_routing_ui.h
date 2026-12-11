@@ -113,8 +113,8 @@ public:
         const char* const* modes = draft_only_ ? draft_modes : live_modes;
         ImGui::SetNextItemWidth(-FLT_MIN);
         if (allowed_modes_ == 7u) {
-            if (ImGui::Combo("##split_tunnel_mode", &mode_, modes, 3)) save();
-        } else if (ImGui::BeginCombo("##split_tunnel_mode", modes[mode_])) {
+            if (fcae::Combo("##split_tunnel_mode", &mode_, modes, 3)) save();
+        } else if (fcae::BeginCombo("##split_tunnel_mode", modes[mode_])) {
             for (int mode = 0; mode < 3; ++mode) {
                 ImGui::BeginDisabled((allowed_modes_ & (1u << mode)) == 0);
                 if (ImGui::Selectable(modes[mode], mode_ == mode)) { mode_ = mode; save(); }
@@ -212,7 +212,10 @@ public:
                 const float check_size = ImGui::GetFontSize();
                 const ImVec2 check(start.x + width - check_size - 6, start.y + (row_height - check_size) * 0.5f);
                 if (editable_) {
-                    draw->AddRect(check, ImVec2(check.x + check_size, check.y + check_size), ImGui::GetColorU32(ImGuiCol_Border), 3);
+                    // The same edge a field has: the window border colour this
+                    // used to take is the faintest line in the theme, and a
+                    // box drawn in it is not a box you can see.
+                    draw->AddRect(check, ImVec2(check.x + check_size, check.y + check_size), fcae_paint::col_field_edge(), 3);
                     if (selected) ImGui::RenderCheckMark(draw, check, ImGui::GetColorU32(ImGuiCol_CheckMark), check_size);
                 }
                 draw->PushClipRect(ImVec2(start.x + 48, start.y), ImVec2(check.x - 6, start.y + row_height), true);

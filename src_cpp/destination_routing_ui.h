@@ -29,7 +29,7 @@ inline void destination_routing_ui() {
     ImGui::TextUnformatted("Destination split tunneling");
     ImGui::SetNextItemWidth(-1);
     int mode=g_app.destination_mode;
-    if(ImGui::Combo("##destination_mode",&mode,modes,3)) {
+    if(fcae::Combo("##destination_mode",&mode,modes,3)) {
         int previous=g_app.destination_mode;g_app.destination_mode=mode;
         if(mode!=0 && !available){g_app.destination_mode=previous;snprintf(error,sizeof(error),"Destination routing is unavailable; Off remains available.");}
         else if(mode!=0 && fcae_destination_rules_validate(g_app.destination_policy_json().c_str(),error,sizeof(error))!=FCAE_OK)g_app.destination_mode=previous;
@@ -38,10 +38,10 @@ inline void destination_routing_ui() {
     }
     ImGui::Separator();
     ImGui::BeginDisabled(!available);
-    ImGui::Combo("Rule type",&kind,kinds,3);
+    fcae::Combo("Rule type",&kind,kinds,3);
     if(kind!=2)UiText::InputTextWithHint("Target",kind==0?"192.0.2.1 or 192.0.2.0/24":"example.com (with its subdomains) or *.example.com",target,sizeof(target));
     UiText::InputTextWithHint("Ports","Empty = all ports; e.g. 443,8000-8080",ports,sizeof(ports));
-    ImGui::Combo("Protocol",&protocol,protocols,3);
+    fcae::Combo("Protocol",&protocol,protocols,3);
     if(fcae::Button(editing<0?"Add rule":"Save rule")) {
         auto safe=[](const char* text){for(const unsigned char* p=(const unsigned char*)text;*p;++p)if(*p<' '||*p=='|'||*p==127)return false;return true;};
         std::string previous=g_app.destination_rows,next;
