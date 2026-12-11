@@ -372,11 +372,18 @@ void android_ui_telemetry(FcaeTelemetry& telemetry) {
 }
 bool android_ui_paused() { return paused; }
 
+// The app's mark, as one GL texture. It is a named object, so it has to be
+// dropped wherever the other UI textures are: a GL context that goes away
+// takes the name with it, and the next context hands the same name to the
+// first texture it creates. Kept across that, the header drew whatever had
+// landed on the name -- a sponsor's picture, an app icon -- and until
+// something did, it drew nothing at all.
+static GLuint g_logo_texture = 0;
+
 ImTextureID ui_logo_texture() {
-    static GLuint texture = 0;
-    if (!texture) {
-        glGenTextures(1, &texture);
-        glBindTexture(GL_TEXTURE_2D, texture);
+    if (!g_logo_texture) {
+        glGenTextures(1, &g_logo_texture);
+        glBindTexture(GL_TEXTURE_2D, g_logo_texture);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -385,7 +392,12 @@ ImTextureID ui_logo_texture() {
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, fcae_logo::kSize, fcae_logo::kSize, 0,
                      GL_RGBA, GL_UNSIGNED_BYTE, fcae_logo::kRgba);
     }
-    return static_cast<ImTextureID>(texture);
+    return static_cast<ImTextureID>(g_logo_texture);
+}
+
+void ui_logo_texture_release() {
+    if (g_logo_texture) glDeleteTextures(1, &g_logo_texture);
+    g_logo_texture = 0;
 }
 
 ImTextureID sponsor_texture_update(const uint8_t* rgba, int width, int height, uint64_t generation, int slot) {
@@ -465,6 +477,9 @@ Java_com_fc_fcaevpn_ImGuiBridge_nativeSurface(JNIEnv* env, jclass type, jstring 
     input->set_touch_slop(touch_slop / density);
     if (renderer_initialized) ImGui_ImplOpenGL3_Shutdown();
     for (Texture& texture : textures) texture = {};
+    // Every texture this view owns is dropped here, the mark with them: the
+    // context this runs in may be a new one, where the old name means nothing.
+    ui_logo_texture_release();
     for (auto it = app_icons.begin(); it != app_icons.end();) {
         if (it->second.rgba.empty()) it = app_icons.erase(it);
         else { it->second.texture = 0; ++it; }
@@ -489,6 +504,7 @@ static void release_view_gpu() {
         if (texture.id) glDeleteTextures(1, &texture.id);
         texture = {};
     }
+    ui_logo_texture_release();
     if (renderer_initialized) ImGui_ImplOpenGL3_Shutdown();
     renderer_initialized = false;
 }
@@ -538,6 +554,7 @@ Java_com_fc_fcaevpn_ImGuiBridge_nativeResize(JNIEnv*, jclass, jint width, jint h
     ui_request_redraw();
 }
 void android_ui_horizontal_drag_item() { if (input) input->horizontal_drag_item(); }
+void ui_touch_horizontal_drag_item() { android_ui_horizontal_drag_item(); }
 bool android_ui_is_scrolling() { return input && input->scrolling_window(ImGui::GetCurrentWindow()->ID); }
 
 extern "C" JNIEXPORT jint JNICALL

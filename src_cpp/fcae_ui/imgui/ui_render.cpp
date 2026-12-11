@@ -165,7 +165,18 @@ static bool s_about_popup_open = false;
 static bool s_connection_info_popup_open = false;
 static char s_update_date[32] = {};
 static std::chrono::steady_clock::time_point s_check_start_time = std::chrono::steady_clock::now();
+// Whether the last poll saw a check running. Only a poll writes it, so it
+// survives the frames that return before the UI is drawn: it is what tells the
+// pill's clock a check that is still running from one it has just seen start.
+// (Clearing it once per frame, as ui_frame() used to, made every frame look
+// like a new check, so the clock restarted on each one and its fifteen-second
+// override could never arrive.)
 static bool s_update_in_progress = false;
+// Set when a person asks for a check (the pill, or Retry in the error dialog),
+// cleared by the first answer that check gives. Only a check somebody asked
+// for opens its dialog by itself: the check the runtime starts on its own at
+// startup must not greet a fresh window with a dialog.
+static bool s_update_check_requested = false;
 
 // Both frontends must discard the old channel result and trigger the same
 // refresh when the pre-release preference changes.
@@ -302,6 +313,17 @@ static bool s_log_follow_tail = true;
 
 static const std::string& data_dir();
 static std::string join_path(const std::string& dir, const char* name);
+
+/// A slider, with the one thing a touch screen needs to make it movable: the
+/// host is told that a sideways drag starting on it belongs to the slider and
+/// not to the page's scroll. Without that a finger on the track only ever
+/// scrolls, and the only way to move the value is to tap the track, one tap per
+/// step. See ui_touch_horizontal_drag_item() in ui_render.h.
+static bool touch_slider_int(const char* label, int* v, int v_min, int v_max, const char* format = "%d") {
+    const bool changed = ImGui::SliderInt(label, v, v_min, v_max, format);
+    ui_touch_horizontal_drag_item();
+    return changed;
+}
 
 static void poll_sponsor() {
     const auto now = std::chrono::steady_clock::now();
@@ -2409,28 +2431,14 @@ static bool listener_row(const char* label, bool* enabled, ImU16* port,
     return row_toggled;
 }
 
-/// A ring of dots that spins: the "something is happening" indicator beside the
-/// CONNECT button and the scan/save status line.
-///
-/// It reserves a square as tall as the current text line and centres the ring
-/// in it, so it shares a baseline with the label next to it whatever the font
-/// size is. The previous version centred on (x + radius + 2, y + radius) while
-/// reserving a box of (radius * 2 + 4) on both axes: the ring sat 2 px high
-/// inside its own box, and since it was drawn from the top of a 32 px action
-/// row the whole thing rode above the button it was meant to sit beside.
-static void draw_spinner(float radius, float speed) {
+/// The ring alone, centred where the caller says. It reserves nothing, so it
+/// can be drawn over a control that is already laid out without moving
+/// anything: the connect row used to put the ring on a line of its own under
+/// the buttons, and that line pushed the whole page down for as long as a
+/// session took to come up or go down, then let it spring back.
+static void draw_spinner_at(const ImVec2& centre, float radius, float speed) {
     const float t = (float)ImGui::GetTime() * speed;
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    const ImVec2 p = ImGui::GetCursorScreenPos();
-
-    // The box this widget reserves is line-height tall, so the ring has to be
-    // centred inside that box -- not on the text baseline, which is what put it
-    // above the middle of its row before. (The previous version centred on
-    // p.y + line_h / 2 while reserving an `extent`-tall box, so the ring rode
-    // high by (extent - line_h) / 2 whenever the two differed.)
-    const float line_h = ImGui::GetTextLineHeight();
-    const float extent = (radius * 2.0f + 4.0f) > line_h ? (radius * 2.0f + 4.0f) : line_h;
-    const ImVec2 c(p.x + extent * 0.5f, p.y + extent * 0.5f);
 
     // One arc on a fixed radius, fading from transparent to bright along its
     // length, so it reads as a ring turning in place. The old version varied
@@ -2444,10 +2452,9 @@ static void draw_spinner(float radius, float speed) {
         // Alpha ramps up along the arc: the head is solid, the tail fades out.
         const float alpha = 0.15f + 0.85f * phase;
         const ImVec4 col(0.35f + 0.15f * phase, 0.65f + 0.15f * phase, 1.0f, alpha);
-        dl->AddCircleFilled(ImVec2(c.x + cosf(a) * radius, c.y + sinf(a) * radius),
+        dl->AddCircleFilled(ImVec2(centre.x + cosf(a) * radius, centre.y + sinf(a) * radius),
                             thickness, ImGui::ColorConvertFloat4ToU32(col), 8);
     }
-    ImGui::Dummy(ImVec2(extent, extent));
 }
 
 void ui_init() {
@@ -3110,9 +3117,6 @@ void ui_frame() {
     // Consume the request before drawing so a request arriving during this
     // frame (including initialization completing) remains pending.
     g_app.redraw_requested.exchange(false);
-    // The update panel sets this again below when a check is running; resetting
-    // it first keeps the flag honest on frames that return early.
-    s_update_in_progress = false;
 
     const RuntimeInitState init = s_runtime_init.load(std::memory_order_acquire);
     if (!s_config_loaded.load()) {
@@ -7452,9 +7456,9 @@ static void render_home_summary() {
             }
             ImGui::SetCursorScreenPos(media_origin);
             ImGui::InvisibleButton("##sponsor_card_touch", media_area);
-#if defined(ANDROID)
-            android_ui_horizontal_drag_item();
-#endif
+            // A sideways swipe on the card changes the sponsor: it is a drag,
+            // not a scroll, on every touch host.
+            ui_touch_horizontal_drag_item();
             static bool sponsor_dragged = false;
             if (ImGui::IsItemActivated()) sponsor_dragged = false;
             if (ImGui::IsItemActive() && s_sponsor.campaign_count > 1
@@ -7623,6 +7627,27 @@ static UpdatePillState poll_update_pill()
     default:
         break;
     }
+
+    // The answer to a check somebody asked for is not something to make them go
+    // looking for: a newer build and a failed check both open their dialog the
+    // moment the check comes back, and a clean "up to date" says so on the
+    // pill and nothing more. fcae_check_update_async() clears the previous
+    // answer before it returns, so the first finished state seen after the
+    // request is this check's own, never the one it replaced.
+    if (s_update_check_requested && pill.state != fcae_update::State::Busy
+        && pill.state != fcae_update::State::Idle) {
+        s_update_check_requested = false;
+        if (pill.state == fcae_update::State::Available) {
+            s_update_popup_open = true;
+        } else if (pill.state == fcae_update::State::Failed) {
+            // A manifest that could not be decoded gets the dialog that quotes
+            // what the server actually returned; every other failure gets the
+            // one that says why and offers to try again.
+            if (s_update_error_kind == FCAE_UPDATE_ERROR_DECODE) s_update_decode_popup_open = true;
+            else s_update_error_popup_open = true;
+        }
+        ui_request_redraw();
+    }
     return pill;
 }
 
@@ -7691,6 +7716,8 @@ static void draw_update_pill(const UpdatePillState& pill)
             s_update_checked = false;
             s_update_available = false;
             s_check_start_time = std::chrono::steady_clock::now();
+            // Somebody asked for this one, so its answer opens its own dialog.
+            s_update_check_requested = true;
         }
         ui_request_redraw();
     }
@@ -8605,6 +8632,10 @@ void render_ui() {
                     s_update_checked = false;
                     s_update_available = false;
                     s_check_start_time = std::chrono::steady_clock::now();
+                    // Retry is a check somebody asked for: whatever it answers
+                    // opens its own dialog, so a second failure does not leave
+                    // the reader staring at a pill that says FAILED.
+                    s_update_check_requested = true;
                 }
                 ImGui::SameLine();
                 if (fcae::Button("Close"))
@@ -8669,31 +8700,22 @@ void render_ui() {
         // Read here, not from the cache the render gate leaves behind: a press
         // on the tunnel control is answered in the frame that follows it.
         const bool tun_paused = ui_tun_paused();
-        // Height of the control row that holds CONNECT/DISCONNECT, the TUN
-        // pause pair and the state label, so all three share one centre line.
-        // The row is as tall as the text needs, never less than the 32 px it
-        // is designed at: a raised text scale has to grow the button rather
-        // than let the label run past its edge.
-        const float kActionRowHeight = (ImGui::GetFrameHeight() > 32.0f)
-                                     ? ImGui::GetFrameHeight() : 32.0f;
-        // The connect diamond. Its size follows the text scale so the labels
-        // inside it stay proportional, and it is measured from the row height
-        // rather than from a literal so a raised scale grows it too.
-        //
-        // A rhombus needs less room for the same amount of reading than a disc
-        // does: it has no empty corners, and the two labels sit on the shape
-        // rather than inside a circle that has to be wide enough for both. 5.2
-        // rows instead of 5.5 is the same legibility in less area -- and it
-        // leaves room for "Disconnect" to be drawn at full size on the upper
-        // face instead of being shrunk to its slope.
-        // (The disc's size went with the disc. The Android row is as tall as two
-        // rows of type and as wide as the page.)
 
 #if defined(FCAE_IOS)
         const bool show_tun_control = false;
+        // NetworkExtension cannot pause the TUN independently, so the tunnel
+        // has no place in this row at all.
+        const bool reserve_tun_control = false;
 #else
         // The same rule the RmlUi page asks ui_tun_control_visible() for.
         const bool show_tun_control = ui_tun_control_visible();
+        // The tunnel's place is kept whenever the next session will have a
+        // tunnel, whether or not there is one to stop yet. Bringing a tunnel
+        // up used to take a quarter of the row away from the connect button at
+        // the moment the session came up, and give it back when it went down:
+        // the row changed shape under the finger. A placeholder that says what
+        // the space is for costs nothing and the row never moves.
+        const bool reserve_tun_control = show_tun_control || g_app.mode == 1;
 #endif
         bool show_disconnect = connected || busy || tun_paused;
         bool connect_disabled = startup || ur_account_busy();
@@ -8717,9 +8739,9 @@ void render_ui() {
             // Match RmlUi's 62px action controls; grow for larger text.
             const float widget_h = std::floor(std::max(62.0f, ImGui::GetFrameHeight() + 16.0f));
             const float widget_gap = 14.0f;
-            const float tunnel_w = show_tun_control
+            const float tunnel_w = reserve_tun_control
                 ? std::floor(std::min(column_w * 0.26f, 190.0f)) : 0.0f;
-            const float primary_w = std::floor(column_w - (show_tun_control ? tunnel_w + widget_gap : 0.0f));
+            const float primary_w = std::floor(column_w - (reserve_tun_control ? tunnel_w + widget_gap : 0.0f));
             ImGui::SetCursorPosX(row_start_x);
 
             const ImVec4 primary_colour = (show_disconnect || errored)
@@ -8728,14 +8750,17 @@ void render_ui() {
             const ImVec4 tunnel_colour = tun_paused
                 ? ImVec4(29.0f/255, 78.0f/255, 216.0f/255, 1.0f) // Android widget: #1d4ed8
                 : ImVec4(180.0f/255, 83.0f/255, 9.0f/255, 1.0f); // Android widget: #b45309
+            // No tunnel to stop yet: the place is held by a muted block that
+            // names what will live there, and presses do nothing.
+            const ImVec4 placeholder_colour(27.0f/255, 36.0f/255, 52.0f/255, 1.0f);
             const char* primary_label = show_disconnect ? "DISCONNECT" : errored ? "RESET" : "CONNECT";
-            const char* tunnel_label = tun_paused ? "START" : "STOP";
+            const char* tunnel_label = show_tun_control ? (tun_paused ? "START" : "STOP") : "TUN";
 
             // One flat, opaque body instead of the general-purpose widget's
             // bevel, double outlines and dark tint. Keep normal ImGui hit testing,
             // keyboard navigation and disabled behaviour; only the paint differs.
             auto fill_button = [](const char* id, const char* label, const ImVec2& size,
-                                  const ImVec4& colour, bool enabled) {
+                                  const ImVec4& colour, bool enabled, bool spinner) {
                 if (!enabled) ImGui::BeginDisabled();
                 const bool pressed = ImGui::InvisibleButton(id, size, ImGuiButtonFlags_EnableNav);
                 const bool hovered = enabled && ImGui::IsItemHovered();
@@ -8754,7 +8779,11 @@ void render_ui() {
                 const float base_font = ImGui::GetStyle().FontSizeBase * 1.02f;
                 ImGui::PushFont(nullptr, base_font);
                 ImVec2 text = ImGui::CalcTextSize(label);
-                const float available = std::max(1.0f, size.x - 12.0f);
+                // While the ring is showing it owns the left edge, and the
+                // label is centred in what is left of the button, so a long
+                // word at a large text scale cannot run underneath it.
+                const float inset = spinner ? 34.0f : 0.0f;
+                const float available = std::max(1.0f, size.x - 12.0f - inset);
                 const bool smaller = text.x > available;
                 if (smaller) {
                     ImGui::PushFont(nullptr, base_font * std::max(0.65f, available / text.x));
@@ -8762,24 +8791,31 @@ void render_ui() {
                 }
                 const ImVec4 clip(lo.x, lo.y, hi.x, hi.y);
                 draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
-                    ImVec2(std::floor((lo.x + hi.x - text.x) * 0.5f),
+                    ImVec2(std::floor(lo.x + inset + (size.x - inset - text.x) * 0.5f),
                            std::floor((lo.y + hi.y - text.y) * 0.5f)),
                     ImGui::GetColorU32(ImVec4(1, 1, 1, enabled ? 1.0f : 0.65f)), label, nullptr, 0.0f, &clip);
                 if (smaller) ImGui::PopFont();
                 ImGui::PopFont();
+                // The "working" ring is drawn inside the button it belongs to,
+                // and reserves nothing: on a line of its own it moved the whole
+                // page down for as long as the session took to come up.
+                if (spinner)
+                    draw_spinner_at(ImVec2(lo.x + 20.0f, (lo.y + hi.y) * 0.5f), 7.0f, 7.0f);
                 return pressed;
             };
 
             clicked_connect = fill_button("##connect_action", primary_label,
                                           ImVec2(primary_w, widget_h), primary_colour,
-                                          !connect_disabled);
-            // Do not leave an unfinished SameLine when no tunnel control is
-            // shown: that phantom width creates a horizontal scrollbar in
-            // Proxy and disconnected layouts on narrow screens.
-            if (show_tun_control) ImGui::SameLine(0.0f, widget_gap);
-            const bool clicked_tunnel = show_tun_control
+                                          !connect_disabled, busy);
+            // Do not leave an unfinished SameLine when the tunnel has no place:
+            // that phantom width creates a horizontal scrollbar in Proxy and
+            // disconnected layouts on narrow screens.
+            if (reserve_tun_control) ImGui::SameLine(0.0f, widget_gap);
+            const bool clicked_tunnel = reserve_tun_control
                 && fill_button("##tunnel_action", tunnel_label,
-                               ImVec2(tunnel_w, widget_h), tunnel_colour, !startup);
+                               ImVec2(tunnel_w, widget_h),
+                               show_tun_control ? tunnel_colour : placeholder_colour,
+                               show_tun_control && !startup, false);
 
 
 #ifdef _WIN32
@@ -8817,19 +8853,11 @@ void render_ui() {
                 ui_tun_set_paused(false);
         }
 
-        // The state word lives in the telemetry strip. Detailed connection
-        // errors are shown by the shared dialog above.
-        const float status_y = ImGui::GetCursorPosY();
-
-
-        if (busy) {
-            ImGui::SameLine(0, 8);
-            constexpr float kRingRadius = 7.0f;
-            const float ring_box = (kRingRadius * 2.0f + 4.0f) > ImGui::GetTextLineHeight()
-                                 ? (kRingRadius * 2.0f + 4.0f) : ImGui::GetTextLineHeight();
-            ImGui::SetCursorPosY(status_y + (kActionRowHeight - ring_box) * 0.5f);
-            draw_spinner(kRingRadius, 7.0f);
-        }
+        // The state word lives in the telemetry strip, and the "working" ring
+        // is drawn inside the connect button. Neither adds a line here: the
+        // row's height is the buttons' height and nothing else, so nothing
+        // below it moves while a session comes up or goes down. Detailed
+        // connection errors are shown by the shared dialog above.
 
         if (g_app.save_status[0]) {
             ImGui::BeginGroup();
@@ -9441,11 +9469,11 @@ void render_ui() {
                 }
                 if (compact_app_settings) ImGui::TextUnformatted("Image darkness");
                 ImGui::SetNextItemWidth(std::min(320.0f, ImGui::GetContentRegionAvail().x));
-                if (ImGui::SliderInt(compact_app_settings ? "##Image darkness" : "Image darkness", &g_app.background_dim, 0, 100, "%d%%"))
+                if (touch_slider_int(compact_app_settings ? "##Image darkness" : "Image darkness", &g_app.background_dim, 0, 100, "%d%%"))
                     save_config();
                 if (compact_app_settings) ImGui::TextUnformatted("UI background opacity");
                 ImGui::SetNextItemWidth(std::min(320.0f, ImGui::GetContentRegionAvail().x));
-                if (ImGui::SliderInt(compact_app_settings ? "##UI background opacity" : "UI background opacity", &g_app.ui_background_opacity, 0, 100, "%d%%"))
+                if (touch_slider_int(compact_app_settings ? "##UI background opacity" : "UI background opacity", &g_app.ui_background_opacity, 0, 100, "%d%%"))
                     save_config();
                 ImGui::Spacing();
                 // The host applies the selected layer at a frame boundary.
@@ -9790,22 +9818,10 @@ void render_ui() {
                 fcae::Switch("Enable", &g_app.fragment_enabled);
                 if (g_app.fragment_enabled) {
                     ImGui::PushItemWidth(180);
-                    ImGui::SliderInt("Chunk Min (B)", &g_app.frag_min_size, 8, 64);
-    #if defined(ANDROID)
-                    android_ui_horizontal_drag_item();
-    #endif
-                    ImGui::SliderInt("Chunk Max (B)", &g_app.frag_max_size, 16, 128);
-    #if defined(ANDROID)
-                    android_ui_horizontal_drag_item();
-    #endif
-                    ImGui::SliderInt("Delay Min (ms)", &g_app.frag_min_delay, 0, 20);
-    #if defined(ANDROID)
-                    android_ui_horizontal_drag_item();
-    #endif
-                    ImGui::SliderInt("Delay Max (ms)", &g_app.frag_max_delay, 1, 50);
-    #if defined(ANDROID)
-                    android_ui_horizontal_drag_item();
-    #endif
+                    touch_slider_int("Chunk Min (B)", &g_app.frag_min_size, 8, 64);
+                    touch_slider_int("Chunk Max (B)", &g_app.frag_max_size, 16, 128);
+                    touch_slider_int("Delay Min (ms)", &g_app.frag_min_delay, 0, 20);
+                    touch_slider_int("Delay Max (ms)", &g_app.frag_max_delay, 1, 50);
                     ImGui::PopItemWidth();
                     fcae::Switch("Split inside SNI", &g_app.fragment_sni);
                 }
@@ -9912,6 +9928,32 @@ void render_ui() {
             // it has to be measured from the same snapshot the rows come from.
             const size_t log_total = logs_snapshot.size();
 
+            // The widest line in the buffer. Every row is made that wide, so
+            // the panel has something to scroll to sideways and shows the
+            // scrollbar that goes with it: ImGui sizes a child's content from
+            // the items submitted to it, and rows that spanned only the visible
+            // width left a long line running off the edge with no bar and no
+            // way to reach its end. Measured once per change of the buffer or
+            // of the font, not once per frame -- the buffer is a couple of
+            // hundred lines and the answer only moves when a line does.
+            static uint64_t wide_revision = ~0ULL;
+            static ImFont* wide_font = nullptr;
+            static float wide_size = 0.0f;
+            static float wide_px = 0.0f;
+            ImFont* const wide_font_now = ImGui::GetFont();
+            const float wide_size_now = ImGui::GetFontSize();
+            if (revision != wide_revision || wide_font_now != wide_font || wide_size_now != wide_size) {
+                wide_revision = revision;
+                wide_font = wide_font_now;
+                wide_size = wide_size_now;
+                wide_px = 0.0f;
+                for (const auto& entry : logs_snapshot) {
+                    const std::string shown = entry.second.empty() ? std::string(" ") : UiText::rtl(entry.second);
+                    wide_px = ImMax(wide_px,
+                        wide_font_now->CalcTextSizeA(wide_size_now, FLT_MAX, 0.0f, shown.c_str()).x);
+                }
+            }
+
             // Clicking the panel where a row is not (below the last line, or
             // to the right of a short one, outside the text) drops the
             // selection, as a text control does. Inside the rows the press
@@ -9999,8 +10041,10 @@ void render_ui() {
                     const ImVec2 row_min = ImGui::GetCursorScreenPos();
                     // The selectable has to span the panel's width, not just
                     // the text's: a drag that starts to the right of a short
-                    // line and moves up still has to extend the selection.
-                    const float row_span = ImMax(ImGui::GetContentRegionAvail().x, 1.0f);
+                    // line and moves up still has to extend the selection. It
+                    // spans the widest line as well, which is what gives the
+                    // panel its sideways scroll.
+                    const float row_span = ImMax(ImMax(ImGui::GetContentRegionAvail().x, 1.0f), wide_px);
                     ImGui::PushStyleColor(ImGuiCol_Header, IM_COL32(0, 0, 0, 0));
                     ImGui::PushStyleColor(ImGuiCol_HeaderHovered, IM_COL32(255, 255, 255, 10));
                     ImGui::PushStyleColor(ImGuiCol_HeaderActive, IM_COL32(255, 255, 255, 16));

@@ -777,6 +777,139 @@ private:
     bool visible = false;
 };
 
+// The update dialog: what a check somebody asked for came back with. It opens
+// by itself on the first answer such a check gives, so a newer build and a
+// failed check are both shown rather than left for the reader to find on the
+// pill. The Dear ImGui page opens its own modal from the same two states; the
+// check the runtime starts on its own at startup opens nothing.
+class UpdateDialog : public Rml::EventListener {
+public:
+    void Wire(Rml::ElementDocument* document) {
+        overlay = document->GetElementById("update-overlay");
+        dialog = document->GetElementById("update-dialog");
+        title = document->GetElementById("update-dialog-title");
+        detail = document->GetElementById("update-dialog-detail");
+        raw = document->GetElementById("update-dialog-raw");
+        open_button = document->GetElementById("update-dialog-open");
+        retry_button = document->GetElementById("update-dialog-retry");
+        close_button = document->GetElementById("update-dialog-close");
+        visible = false;
+        if (overlay) {
+            overlay->AddEventListener("click", this);
+            overlay->AddEventListener("keydown", this);
+        }
+    }
+
+    // A check somebody asked for is in flight (or about to be): the pill and
+    // Retry both say so, and the first finished answer clears it.
+    void Request() { requested = true; }
+    bool Requested() const { return requested; }
+    void Answered() { requested = false; }
+
+    void Show(fcae_update::State state, const FcaeUpdateInfo& info) {
+        if (!overlay || !title || !detail) return;
+        const bool available = state == fcae_update::State::Available;
+        const bool failed = state == fcae_update::State::Failed;
+        if (!available && !failed) return;
+        title->SetClass("failed", failed);
+        SetText(title, available ? "Update Available" : "Update Check Failed");
+        SetText(detail, Detail(available, info));
+        // A manifest that could not be decoded gets the response the server
+        // actually sent; every other failure gets the sentence alone.
+        const bool decode = failed && info.error_kind == FCAE_UPDATE_ERROR_DECODE && info.raw_body[0];
+        if (raw) {
+            raw->SetClass("hidden", !decode);
+            if (decode) SetText(raw, info.raw_body);
+        }
+        if (open_button) open_button->SetClass("hidden", !available);
+        if (retry_button) retry_button->SetClass("hidden", !failed);
+        visible = true;
+        overlay->SetClass("hidden", false);
+        if (close_button) close_button->Focus(true);
+    }
+
+    void Hide() {
+        visible = false;
+        if (overlay) overlay->SetClass("hidden", true);
+    }
+
+    void ProcessEvent(Rml::Event& event) override {
+        if (event.GetType() == "keydown") {
+            const int key = event.GetParameter<int>("key_identifier", 0);
+            if (key == Rml::Input::KI_ESCAPE) Hide();
+            else if (key == Rml::Input::KI_TAB && close_button) close_button->Focus(true);
+            else return;
+        } else {
+            Rml::Element* clicked = event.GetTargetElement();
+            Rml::Element* hit = clicked;
+            while (hit && hit != close_button && hit != open_button && hit != retry_button && hit != overlay)
+                hit = hit->GetParentNode();
+            if (hit == close_button) {
+                Hide();
+            } else if (hit == open_button) {
+                Hide();
+                ui_open_update_download();
+                ui_request_redraw();
+            } else if (hit == retry_button) {
+                Hide();
+                fcae_check_update_async(FCAE_VERSION, g_app.check_prereleases);
+                // Retry is a check somebody asked for: whatever it answers
+                // opens this dialog again, so a second failure does not leave
+                // the reader looking at a pill that says FAILED.
+                requested = true;
+                ui_request_redraw();
+            } else if (hit == overlay) {
+                // A press on the panel's own body is not a press on the scrim.
+                for (Rml::Element* walk = clicked; walk && walk != overlay; walk = walk->GetParentNode())
+                    if (walk == dialog) return;
+                Hide();
+            } else {
+                return;
+            }
+        }
+        event.StopPropagation();
+    }
+
+private:
+    // RML text: the three characters that mean something to the parser are
+    // escaped, and a newline becomes a line break.
+    static void SetText(Rml::Element* element, const std::string& text) {
+        Rml::String escaped;
+        for (char ch : text) {
+            if (ch == '&') escaped += "&amp;";
+            else if (ch == '<') escaped += "&lt;";
+            else if (ch == '>') escaped += "&gt;";
+            else if (ch == '\n') escaped += "<br/>";
+            else if (ch != '\r') escaped += ch;
+        }
+        if (element->GetInnerRML() != escaped) element->SetInnerRML(escaped);
+    }
+
+    static std::string Detail(bool available, const FcaeUpdateInfo& info) {
+        std::string text;
+        if (available) {
+            text += std::string("Current: ") + fcae_display_version();
+            text += std::string("\nLatest: ") + info.latest_version;
+            if (info.release_date[0]) text += std::string("\nDate: ") + info.release_date;
+            if (info.status_message[0]) text += std::string("\n\n") + info.status_message;
+            if (info.release_notes[0]) text += std::string("\n\nNotes:\n") + info.release_notes;
+        } else if (info.error_kind == FCAE_UPDATE_ERROR_DECODE) {
+            text = "The update manifest could not be decoded, so no version could be compared.";
+            if (info.status_message[0]) text += std::string("\n") + info.status_message;
+            text += "\n\nRaw response:";
+        } else {
+            text = info.status_message[0] ? info.status_message
+                                          : "The update check could not be completed.";
+        }
+        return text;
+    }
+
+    Rml::Element *overlay = nullptr, *dialog = nullptr, *title = nullptr, *detail = nullptr,
+                *raw = nullptr, *open_button = nullptr, *retry_button = nullptr, *close_button = nullptr;
+    bool visible = false;
+    bool requested = false;
+};
+
 void UpdateBrandColour(Rml::ElementDocument* document) {
     Rml::Element* brand = document->GetElementById("app-name");
     if (!brand) return;
@@ -1036,6 +1169,7 @@ public:
         WireSponsorControls();
         WireConnectionInfo();
         error_dialog.Wire(document);
+        update_dialog.Wire(document);
         WireLogFooter();
         background_picker.Collect(document);
         // Every page is bound the same way: the documents say what they edit,
@@ -1221,6 +1355,7 @@ public:
     /// here instead of keeping a second copy of the flag.
     bool InfoOpen() const { return info_open; }
     void SyncErrorDialog() { error_dialog.Sync(); }
+    UpdateDialog& UpdateDialogHost() { return update_dialog; }
 
     void SyncAppRouting() {
         if(!document)return; auto* overlay=document->GetElementById("app-route-overlay");if(!overlay||overlay->IsClassSet("hidden"))return;
@@ -1853,8 +1988,12 @@ private:
                 // newer build there, it opens that build's release page; every
                 // other state asks again. The pill reads the same poll, so the
                 // press can never act on an answer the pill is not showing.
-                if (!ui_open_update_download())
+                if (!ui_open_update_download()) {
                     fcae_check_update_async(FCAE_VERSION, g_app.check_prereleases);
+                    // A check somebody asked for: its answer opens the dialog by
+                    // itself when it is "a newer build" or "the check failed".
+                    update_dialog.Request();
+                }
                 ui_request_redraw();
             }
             else if (control->GetId() == "sponsor-refresh")
@@ -2075,6 +2214,9 @@ private:
             while (hit && hit != bottom) hit = hit->GetParentNode();
             if (hit == bottom)
             {
+                // The placeholder that holds the tunnel's place has nothing to
+                // stop or start.
+                if (!ui_tun_control_visible()) return;
                 // The button must act on the tunnel, not only on its own label:
                 // the Dear ImGui page pauses and resumes the session here, so
                 // this did nothing but change the word until now. The shared
@@ -2134,6 +2276,7 @@ private:
     Rml::Element* transport_overlay = nullptr;
     bool transport_open = false;
     ConnectionErrorDialog error_dialog;
+    UpdateDialog update_dialog;
     BackgroundPicker background_picker;
     LogJump log_jump;
     LogActions log_action;
@@ -2572,28 +2715,47 @@ void UpdateHomeControls(Rml::ElementDocument* document)
         primary->SetClass("danger", busy || error);
         primary->SetClass("go", !busy && !error);
         if (Rml::Element* label = primary->GetFirstChild())
-            label->SetInnerRML(busy ? "DISCONNECT" : error ? "RESET" : "CONNECT");
+        {
+            // Written only when it changes: SetInnerRML replaces the child, and
+            // doing that every frame rebuilds the label sixty times a second
+            // for nothing.
+            const Rml::String text = busy ? "DISCONNECT" : error ? "RESET" : "CONNECT";
+            if (label->GetInnerRML() != text) label->SetInnerRML(text);
+        }
     }
 
 #if defined(FCAE_IOS)
     const bool tunnel = false; // NetworkExtension cannot pause the TUN independently.
+    const bool tunnel_slot = false;
 #else
     // The same rule the Dear ImGui page asks for, from the same state: the two
     // layers cannot show the control in different states.
     const bool tunnel = ui_tun_control_visible();
+    // The tunnel's place is kept whenever the next session will have a tunnel,
+    // whether or not there is one to stop yet: bringing a tunnel up used to
+    // take a quarter of the row away from the connect button at the moment the
+    // session came up, and give it back when it went down. The same rule the
+    // Dear ImGui row applies, so the two rows change shape together, which is
+    // to say not at all.
+    const bool tunnel_slot = tunnel || g_app.mode == 1;
 #endif
 
     if (Rml::Element* tunnel_button = document->GetElementById("tunnel-action"))
     {
-        // No tunnel, no tunnel button: a control that cannot be pressed is a
-        // control pretending to be two. The word is read here, not from the
-        // page's cached copy, so a press is answered in the frame it happens.
+        // The word is read here, not from the page's cached copy, so a press is
+        // answered in the frame it happens. With no tunnel to stop yet the
+        // place is held by a muted block that names what will live there, and
+        // presses do nothing.
         const bool running = !ui_tun_paused();
-        tunnel_button->SetClass("hidden", !tunnel);
-        tunnel_button->SetClass("stop", running);
-        tunnel_button->SetClass("start", !running);
+        tunnel_button->SetClass("hidden", !tunnel_slot);
+        tunnel_button->SetClass("placeholder", !tunnel);
+        tunnel_button->SetClass("stop", tunnel && running);
+        tunnel_button->SetClass("start", tunnel && !running);
         if (Rml::Element* label = tunnel_button->GetFirstChild())
-            label->SetInnerRML(running ? "STOP" : "START");
+        {
+            const Rml::String text = tunnel ? (running ? "STOP" : "START") : "TUN";
+            if (label->GetInnerRML() != text) label->SetInnerRML(text);
+        }
     }
 
     UpdateTransportLine(document);
@@ -2602,7 +2764,7 @@ void UpdateHomeControls(Rml::ElementDocument* document)
 
 // Every page has the same live, actionable update status, not a static
 // "up to date" claim when no check has actually completed.
-void UpdateHeaderUpdate(Rml::ElementDocument* document) {
+void UpdateHeaderUpdate(Rml::ElementDocument* document, UpdateDialog& dialog) {
     Rml::Element* label = document->GetElementById("update-label");
     Rml::Element* pill = document->GetElementById("update-pill");
     if (!label && !pill) return;
@@ -2615,6 +2777,20 @@ void UpdateHeaderUpdate(Rml::ElementDocument* document) {
     // on a fresh start, where no check had run, and never say CHECKING at all.
     const FcaeStatus status = fcae_poll_update(&info);
     fcae_rmlui_update::Apply(label, pill, status, info);
+
+    // A check somebody asked for (the pill, or Retry) opens the dialog on its
+    // first finished answer, and only then: an update being there and a failed
+    // check are both things the reader has to be told, not left for them to
+    // find on the pill. The check the runtime starts on its own at startup asks
+    // for nothing, so nothing opens on a launch.
+    if (dialog.Requested()) {
+        const fcae_update::State state = fcae_update::classify(status, info);
+        if (state != fcae_update::State::Busy && state != fcae_update::State::Idle) {
+            dialog.Answered();
+            dialog.Show(state, info);
+            ui_request_redraw();
+        }
+    }
 }
 
 // Sponsor media is copied once by the shared UI poller, then uploaded only
@@ -3725,7 +3901,7 @@ void Frame(double delta_time)
     if (Rml::ElementDocument* document = g_host.pages.Get())
     {
         UpdateBrandColour(document);
-        UpdateHeaderUpdate(document);
+        UpdateHeaderUpdate(document, g_host.pages.UpdateDialogHost());
         g_host.pages.SyncErrorDialog();
         if (ui_runtime_ready()) ui_sync_core_test_results();
         g_host.pages.SyncCoreTests();

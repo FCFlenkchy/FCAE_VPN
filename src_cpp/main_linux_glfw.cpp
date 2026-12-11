@@ -143,13 +143,19 @@ static void release_cached_visuals() {
         sponsor_loaded[i] = 0;
         sponsor_width[i] = sponsor_height[i] = 0;
     }
+    // The mark is a named object like the rest, so it goes with them: a name
+    // kept across a context that is recreated names nothing until the next
+    // texture the driver creates lands on it.
+    ui_logo_texture_release();
 }
 
+// The app's mark, as one GL texture, created on first use.
+static GLuint g_logo_texture = 0;
+
 ImTextureID ui_logo_texture() {
-    static GLuint texture = 0;
-    if (!texture) {
-        glGenTextures(1, &texture);
-        glBindTexture(GL_TEXTURE_2D, texture);
+    if (!g_logo_texture) {
+        glGenTextures(1, &g_logo_texture);
+        glBindTexture(GL_TEXTURE_2D, g_logo_texture);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -158,8 +164,16 @@ ImTextureID ui_logo_texture() {
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, fcae_logo::kSize, fcae_logo::kSize, 0,
                      GL_RGBA, GL_UNSIGNED_BYTE, fcae_logo::kRgba);
     }
-    return (ImTextureID)(intptr_t)texture;
+    return (ImTextureID)(intptr_t)g_logo_texture;
 }
+
+void ui_logo_texture_release() {
+    if (g_logo_texture) glDeleteTextures(1, &g_logo_texture);
+    g_logo_texture = 0;
+}
+
+// A mouse drags sliders by itself; there is no touch adapter to tell.
+void ui_touch_horizontal_drag_item() {}
 
 ImTextureID sponsor_texture_update(const uint8_t* rgba, int width, int height, uint64_t generation, int slot) {
     const int index = slot >= 0 && slot < kUiTextureSlotCount ? slot : 0;

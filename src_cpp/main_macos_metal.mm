@@ -163,6 +163,17 @@ ImTextureID ui_logo_texture() {
     return (ImTextureID)(intptr_t)(__bridge void*)g_logo_texture;
 }
 
+// Dropped wherever the other UI textures are: a handle kept across a device
+// that was destroyed names nothing, and the next texture the driver creates
+// can land on the same handle.
+void ui_logo_texture_release() {
+    [g_logo_texture release];
+    g_logo_texture = nil;
+}
+
+// A mouse drags sliders by itself; there is no touch adapter to tell.
+void ui_touch_horizontal_drag_item() {}
+
 // "+ Add image..." in the Background setting: the system's open panel, for one
 // image. It is opened from the main queue, not from inside the frame that asked
 // for it, and answers once the user has chosen.
@@ -248,8 +259,7 @@ ImTextureID sponsor_texture_update(const uint8_t* rgba, int width, int height, u
 }
 
 static void release_sponsor_textures(void) {
-    [g_logo_texture release];
-    g_logo_texture = nil;
+    ui_logo_texture_release();
     release_app_icons();
     for (int i = 0; i < kUiTextureSlotCount; ++i) {
         [g_slots[i].texture release];

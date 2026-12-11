@@ -18,6 +18,10 @@ settings:
       - $(SRCROOT)
       - $(DERIVED_FILE_DIR)
       - $(SRCROOT)/../src_cpp
+      # The UI headers include each other by bare name (fcae_ui_layer.h,
+      # fcae_paint.h); CMake lists this directory as FCAE_UI_DIR, and without
+      # it here App.mm and the RmlUi host fail with "file not found".
+      - $(SRCROOT)/../src_cpp/fcae_ui
       - $(SRCROOT)/../src_cpp/imgui
       - $(SRCROOT)/../src_cpp/imgui/backends
       - $(SRCROOT)/../src_cpp/third_party/sheenbidi/Headers

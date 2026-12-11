@@ -125,9 +125,10 @@ ImTextureID app_routing_icon(const std::string& executable) {
 }
 
 // The mark, as a DX11 texture. Same bytes, same pixels as the OpenGL one.
+static ID3D11ShaderResourceView* g_logo_view = nullptr;
+
 ImTextureID ui_logo_texture() {
-    static ID3D11ShaderResourceView* view = nullptr;
-    if (!view && g_pd3dDevice) {
+    if (!g_logo_view && g_pd3dDevice) {
         D3D11_TEXTURE2D_DESC desc = {};
         desc.Width = (UINT)fcae_logo::kSize;
         desc.Height = (UINT)fcae_logo::kSize;
@@ -142,14 +143,24 @@ ImTextureID ui_logo_texture() {
         data.SysMemPitch = (UINT)(fcae_logo::kSize * 4);
         ID3D11Texture2D* texture = nullptr;
         if (SUCCEEDED(g_pd3dDevice->CreateTexture2D(&desc, &data, &texture)) && texture) {
-            if (FAILED(g_pd3dDevice->CreateShaderResourceView(texture, nullptr, &view))) {
-                view = nullptr;
+            if (FAILED(g_pd3dDevice->CreateShaderResourceView(texture, nullptr, &g_logo_view))) {
+                g_logo_view = nullptr;
             }
             texture->Release();
         }
     }
-    return (ImTextureID)(intptr_t)view;
+    return (ImTextureID)(intptr_t)g_logo_view;
 }
+
+// A view kept across a device that was destroyed and made again names nothing,
+// and the next view the new device creates can land on the same address: the
+// header would then draw somebody else's picture. Dropped with the rest.
+void ui_logo_texture_release() {
+    if (g_logo_view) { g_logo_view->Release(); g_logo_view = nullptr; }
+}
+
+// A mouse drags sliders by itself; there is no touch adapter to tell.
+void ui_touch_horizontal_drag_item() {}
 
 ImTextureID sponsor_texture_update(const uint8_t* rgba, int width, int height, uint64_t generation, int slot) {
     const int index = slot >= 0 && slot < kUiTextureSlotCount ? slot : 0;
@@ -197,6 +208,7 @@ static void release_sponsor_textures() {
         g_sponsor_texture_width[i] = 0;
         g_sponsor_texture_height[i] = 0;
     }
+    ui_logo_texture_release();
 }
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);

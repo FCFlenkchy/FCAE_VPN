@@ -1082,6 +1082,17 @@ ImTextureID ui_logo_texture();
 /// picture -- a sponsor frame, an app icon -- in the header slot.
 void ui_logo_texture_release();
 
+/// Mark the item that was just submitted as one a sideways drag belongs to.
+///
+/// A touch screen has no hover and no mouse button: the hosts turn a finger
+/// into a click only once it has come up, so that a swipe scrolls instead of
+/// pressing whatever it started on. A slider is the exception -- a finger that
+/// goes down on one and slides sideways is dragging the slider, not the page.
+/// Calling this right after the item is submitted tells the host's touch
+/// adapter to forward such a drag as a press and a drag. Hosts without touch
+/// input implement it as nothing.
+void ui_touch_horizontal_drag_item();
+
 /// How long (ms) the platform waits before calling ui_should_render() again:
 /// one 30 FPS frame while animating, longer when idle or unfocused.
 unsigned ui_sleep_ms();

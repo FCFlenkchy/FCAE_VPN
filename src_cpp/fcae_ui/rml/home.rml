@@ -243,5 +243,22 @@
         <button id="connection-error-close" tab-index="auto">Close</button>
     </div>
 </div>
+
+<!-- The update dialog, over the page. It opens by itself when a check the
+     person asked for comes back "a newer build" or "the check failed", the way
+     the Dear ImGui page opens its own modal from the same states. Its contents
+     are written by the host from the same poll the pill reads. -->
+<div id="update-overlay" class="hidden">
+    <div id="update-dialog" role="dialog" aria-modal="true" aria-labelledby="update-dialog-title">
+        <div id="update-dialog-title">Update</div>
+        <div id="update-dialog-detail"></div>
+        <div id="update-dialog-raw" class="hidden"></div>
+        <div id="update-dialog-buttons">
+            <button id="update-dialog-open" class="hidden" tab-index="auto">Open</button>
+            <button id="update-dialog-retry" class="hidden" tab-index="auto">Retry</button>
+            <button id="update-dialog-close" tab-index="auto">Close</button>
+        </div>
+    </div>
+</div>
 </body>
 </rml>

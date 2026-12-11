@@ -20,22 +20,28 @@ static id<MTLDevice> metal;
 static AndroidImGuiInput* text_input = nullptr;
 struct Texture { id<MTLTexture> image; uint64_t generation=0; int width=0,height=0; };
 static Texture textures[kUiTextureSlotCount];
+static id<MTLTexture> g_logo_texture = nil;
 ImTextureID ui_logo_texture() {
     // This frontend is Metal, not OpenGL. Upload the shared mark through the
     // same device as the other UI textures.
-    static id<MTLTexture> texture = nil;
-    if (!texture && metal) {
+    if (!g_logo_texture && metal) {
         MTLTextureDescriptor* descriptor = [MTLTextureDescriptor
             texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
             width:fcae_logo::kSize height:fcae_logo::kSize mipmapped:NO];
         descriptor.storageMode = MTLStorageModeShared;
         descriptor.usage = MTLTextureUsageShaderRead;
-        texture = [metal newTextureWithDescriptor:descriptor];
-        [texture replaceRegion:MTLRegionMake2D(0, 0, fcae_logo::kSize, fcae_logo::kSize)
+        g_logo_texture = [metal newTextureWithDescriptor:descriptor];
+        [g_logo_texture replaceRegion:MTLRegionMake2D(0, 0, fcae_logo::kSize, fcae_logo::kSize)
                    mipmapLevel:0 withBytes:fcae_logo::kRgba bytesPerRow:fcae_logo::kSize * 4];
     }
-    return (ImTextureID)(intptr_t)(__bridge void*)texture;
+    return (ImTextureID)(intptr_t)(__bridge void*)g_logo_texture;
 }
+// Dropped wherever the other UI textures are, so the mark is never a handle
+// that outlives the device it was made on.
+void ui_logo_texture_release() { g_logo_texture = nil; }
+// A finger that slides sideways on a slider is dragging the slider, not the
+// page: the touch adapter has to be told, or it only ever scrolls.
+void ui_touch_horizontal_drag_item() { if (text_input) text_input->horizontal_drag_item(); }
 
 ImTextureID sponsor_texture_update(const uint8_t* rgba,int width,int height,uint64_t generation,int slot) {
     if (!rgba || width<=0 || height<=0 || slot<0 || slot>=kUiTextureSlotCount) return 0;
@@ -230,7 +236,7 @@ ImTextureID sponsor_texture_update(const uint8_t* rgba,int width,int height,uint
     _rmlTouch=false;
 #endif
     _input.reset();_pointer=nil;_lastFrame=_lastTick=0;_settleFrames=paused?0:2;
-    if (paused) {UiText::reset();ios_flush_settings();for (auto& texture:textures)texture={};[self resignFirstResponder];}
+    if (paused) {UiText::reset();ios_flush_settings();for (auto& texture:textures)texture={};ui_logo_texture_release();[self resignFirstResponder];}
 }
 @end
 @interface FCAEController : UIViewController
