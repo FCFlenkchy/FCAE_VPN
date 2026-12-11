@@ -1784,8 +1784,13 @@ private:
                 if (target && target->HasAttribute("data-transport")) {
                     const int value = target->GetAttribute<int>("data-transport", -1);
                     event.StopPropagation();
+                    // The keyboard presses the name, where a pointer press has
+                    // to land as well: the empty part of the row is not a
+                    // choice, and the click handler takes no press on the row.
+                    Rml::Element* name = target->QuerySelector(".protocol-name");
+                    if (!name) return;
                     Rml::Dictionary params;
-                    target->DispatchEvent("click", params);
+                    name->DispatchEvent("click", params);
                     if (auto* list = document->GetElementById("protocol-list")) {
                         const Rml::String selector = "[data-transport='" + Rml::String(std::to_string(value)) + "']";
                         if (auto* updated = list->QuerySelector(selector)) updated->Focus();
@@ -1914,7 +1919,7 @@ private:
             if (id == "core-test-all") {
                 std::vector<fcae_core_test::Config> tests;
                 for (const auto& entry : g_app.core_configs) tests.push_back({AppState::core_backend_id(entry.backend), entry.text});
-                fcae_core_test::start(std::move(tests)); event.StopPropagation(); return;
+                fcae_core_test::start(std::move(tests), (uint32_t)std::clamp(g_app.test_workers, 0, 32)); event.StopPropagation(); return;
             }
             for (auto* walk=clicked; walk && walk->GetId()!="core-config-list"; walk=walk->GetParentNode()) {
                 if (walk->HasAttribute("data-group-toggle")) {
@@ -1957,7 +1962,7 @@ private:
                     int index=walk->GetAttribute<int>("data-core-test", -1);
                     if (index>=0 && (size_t)index<g_app.core_configs.size()) {
                         const auto& entry=g_app.core_configs[(size_t)index];
-                        fcae_core_test::start({{AppState::core_backend_id(entry.backend),entry.text}});
+                        fcae_core_test::start({{AppState::core_backend_id(entry.backend),entry.text}}, (uint32_t)std::clamp(g_app.test_workers, 0, 32));
                     }
                     event.StopPropagation(); return;
                 }
@@ -2101,6 +2106,12 @@ private:
                 row = row->GetParentNode();
             if (row && row->HasAttribute("data-transport"))
             {
+                // Only the name chooses the route. The row is as wide as the
+                // list and the name does not stretch across it, so a press on
+                // the empty part of the row -- or on the result printed at its
+                // far end -- is not a choice and leaves everything as it was.
+                // The keyboard path presses the name too: one rule for both.
+                if (!clicked || !clicked->IsClassSet("protocol-name")) return;
                 apply_transport(std::atoi(row->GetAttribute<Rml::String>("data-transport", "0").c_str()));
                 ui_save_config();
                 menu_open.clear();
@@ -2413,7 +2424,8 @@ public:
                     part->SetProperty("width", width);
                 }
                 if (Rml::Element* readout = binding.element->QuerySelector(".slider-value"))
-                    readout->SetInnerRML(Rml::String(std::to_string(current)) + "%");
+                    readout->SetInnerRML(Rml::String(std::to_string(current))
+                                         + binding.element->GetAttribute<Rml::String>("data-unit", "%"));
                 continue;
             }
 
@@ -2926,7 +2938,7 @@ void BuildProtocolMenu(Rml::ElementDocument* document) {
         markup += "<div class=\"protocol-test-row\"><button data-protocol-test=\"" + Rml::String(std::to_string(i)) + "\">Test</button></div>";
         markup += "</div>";
     };
-    markup += Rml::String("<div class=\"protocol-config-card") + (current == -1 ? " selected" : "") + "\"><div class=\"menu-item" + (current == -1 ? " on" : "") + "\" role=\"radio\" aria-checked=\"" + (current == -1 ? "true" : "false") + "\" data-transport=\"-1\"><span>Auto</span></div></div>";
+    markup += Rml::String("<div class=\"protocol-config-card") + (current == -1 ? " selected" : "") + "\"><div class=\"menu-item" + (current == -1 ? " on" : "") + "\" role=\"radio\" aria-checked=\"" + (current == -1 ? "true" : "false") + "\" data-transport=\"-1\"><span class=\"protocol-name\">Auto</span></div></div>";
 
     for (int i = 0; i < kCoreTransportBase; ++i) row(i);
     for (size_t i = 0; i < g_app.core_configs.size(); ++i) {

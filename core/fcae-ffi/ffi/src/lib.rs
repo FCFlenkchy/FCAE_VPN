@@ -1635,14 +1635,67 @@ pub unsafe extern "C" fn fcae_probe_loopback_socks(port: u16, out_ms: *mut u32) 
         *out_ms = u32::MAX;
         if port == 0 { return Err(CoreError::InvalidConfig("SOCKS port must not be zero".into())); }
         let address = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port));
-        if let Some(ms) = fcae_runtime::proxy_cores::measure_socks_request_rtt(address) {
+        if let Some(ms) = fcae_runtime::proxy_cores::measure_request_rtt(
+            address,
+            true,
+            fcae_runtime::proxy_cores::TEST_PROBE_BUDGET,
+        ) {
             *out_ms = ms;
         }
         Ok(())
     })
 }
 
-/// Start and probe a complete temporary route while the primary session is idle.
+/// How long a connected route may go without publishing a local listener for a
+/// test to go through. A chain that is rebuilding its exit passes through that
+/// state for a moment; a route that never leaves it has nothing to measure.
+const TEST_LISTENER_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// One gate per backend: an isolated route test owns its engines exclusively.
+///
+/// The engines are process-global -- one Aether engine, one Psiphon controller,
+/// and per core an instance registry whose reclaim closes every instance of
+/// that core -- and a session's teardown reclaims the backends it used, so two
+/// tests on one engine would stop each other. Tests on different engines are
+/// independent and run side by side; a test that needs an engine another one is
+/// using waits for it. One slot per [`FcaeBackend`]: a new backend needs a new
+/// slot.
+static ENGINE_GATES: [std::sync::OnceLock<Mutex<()>>; 7] = [const { std::sync::OnceLock::new() }; 7];
+
+/// Every backend a route test starts, in a fixed order so two tests that share
+/// an engine can never wait on each other.
+fn route_engines(candidate: &config::SessionConfig) -> Vec<FcaeBackend> {
+    let mut engines = vec![candidate.backend];
+    engines.extend(candidate.chain.iter().map(|hop| hop.backend));
+    if candidate.chain.is_empty() && candidate.psiphon.through_tunnel && candidate.backend != FcaeBackend::Psiphon {
+        engines.push(FcaeBackend::Psiphon);
+    }
+    engines.sort_by_key(|backend| *backend as u32);
+    engines.dedup();
+    engines
+}
+
+/// The gates a route test holds from its first start until its temporary
+/// session has fully stopped -- teardown included, since that is where an
+/// engine closes every instance it has.
+struct EngineGates { _held: Vec<parking_lot::MutexGuard<'static, ()>> }
+
+impl EngineGates {
+    fn hold(candidate: &config::SessionConfig) -> Self {
+        Self { _held: route_engines(candidate)
+            .into_iter()
+            .map(|backend| ENGINE_GATES[backend as usize].get_or_init(|| Mutex::new(())).lock())
+            .collect() }
+    }
+}
+
+/// Start and probe a complete temporary route.
+///
+/// The caller owns the engine barrier: this takes it for granted and only
+/// serializes itself against the other tests of its batch, one per engine. The
+/// test is the whole sequence the app's own buttons run: start the route's core,
+/// wait for it to connect, then send one generate-204 request through its SOCKS5
+/// or HTTP proxy and wait for the answer with a timeout.
 fn test_route_config(mut candidate: config::SessionConfig) -> Result<Option<u32>, CoreError> {
     // No TUN/routes are installed by an isolated check. Native core
     // documents may contain other services or fixed listeners, so refuse
@@ -1658,43 +1711,61 @@ fn test_route_config(mut candidate: config::SessionConfig) -> Result<Option<u32>
     candidate.lan_sharing = false;
     candidate.http_port = 0;
     if candidate.socks_port == 0 { candidate.internal_socks = true; }
-    runtime()?.supervisor.with_idle_engines(|| {
-        let telemetry = std::sync::Arc::new(fcae_runtime::telemetry::TelemetryCell::new());
-        let mut supervisor_config = fcae_runtime::session::SupervisorConfig::default();
-        supervisor_config.auto_reconnect = false;
-        let temporary = fcae_runtime::session::Supervisor::new(telemetry.clone(), supervisor_config);
-        temporary.start(candidate)?;
-        struct TemporaryGuard<'a>(&'a fcae_runtime::session::Supervisor);
-        impl Drop for TemporaryGuard<'_> {
-        fn drop(&mut self) {
-            let _ = self.0.stop();
-            // The primary engine barrier remains held until cleanup
-            // finishes, including during panic unwinding.
-            while !self.0.wait_stopped(std::time::Duration::from_secs(1)) {}
-        }
-        }
-        let _cleanup = TemporaryGuard(&temporary);
-        let start = std::time::Instant::now();
-        let result = loop {
-        let snapshot = telemetry.snapshot();
-        if snapshot.state == FcaeState::Connected {
-            // A carrier can report Connected before its downstream
-            // chain has published the final endpoint.
-            if let Some(endpoint) = temporary.final_socks_endpoint() {
-            break Ok(fcae_runtime::proxy_cores::measure_socks_request_rtt(endpoint));
+    let _engines = EngineGates::hold(&candidate);
+    let telemetry = std::sync::Arc::new(fcae_runtime::telemetry::TelemetryCell::new());
+    let mut supervisor_config = fcae_runtime::session::SupervisorConfig::default();
+    supervisor_config.auto_reconnect = false;
+    // Other tests of the same batch may be measuring through the engines this
+    // route does not use, so its teardown must leave those alone.
+    supervisor_config.isolated = true;
+    let temporary = fcae_runtime::session::Supervisor::new(telemetry.clone(), supervisor_config);
+    temporary.start(candidate)?;
+    struct TemporaryGuard<'a>(&'a fcae_runtime::session::Supervisor);
+    impl Drop for TemporaryGuard<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.stop();
+        // The engine gates remain held until cleanup finishes, including
+        // during panic unwinding.
+        while !self.0.wait_stopped(std::time::Duration::from_secs(1)) {}
+    }
+    }
+    let _cleanup = TemporaryGuard(&temporary);
+    let start = std::time::Instant::now();
+    let mut connected_at: Option<std::time::Instant> = None;
+    let result = loop {
+    let snapshot = telemetry.snapshot();
+    if snapshot.state == FcaeState::Connected {
+        // The core is up and answering. What is measured is the request sent
+        // through its listener now -- and the wait for the answer.
+        let since = *connected_at.get_or_insert_with(std::time::Instant::now);
+        match temporary.final_listener() {
+            Some((listener, socks)) => {
+            break Ok(fcae_runtime::proxy_cores::measure_request_rtt(listener, socks, fcae_runtime::proxy_cores::TEST_PROBE_BUDGET));
             }
+            None if since.elapsed() >= TEST_LISTENER_GRACE => {
+            break Err(CoreError::StartFailed("The route opened no local SOCKS5 or HTTP listener to test through".into()));
+            }
+            // A carrier can report Connected before its downstream chain has
+            // published the final endpoint.
+            None => {}
         }
-        if snapshot.state == FcaeState::Error || !temporary.is_running() {
-            let message = if snapshot.last_error.is_empty() { "The route failed to start".to_string() } else { snapshot.last_error };
-            break Err(CoreError::StartFailed(message));
-        }
-        if start.elapsed() >= timeout {
-            break Err(CoreError::Timeout(timeout));
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        };
-        result
-    })
+    }
+    if snapshot.state == FcaeState::Error || !temporary.is_running() {
+        let message = if snapshot.last_error.is_empty() { "The route failed to start".to_string() } else { snapshot.last_error };
+        break Err(CoreError::StartFailed(message));
+    }
+    if start.elapsed() >= timeout {
+        break Err(CoreError::Timeout(timeout));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    result
+}
+
+/// Run one isolated route test behind the engine barrier, so it cannot race a
+/// real session's start or stop.
+fn idle_route_test(candidate: config::SessionConfig) -> Result<Option<u32>, CoreError> {
+    runtime()?.supervisor.with_idle_engines(|| test_route_config(candidate))
 }
 
 /// Blocking complete-route test. The input storage must stay live for this call.
@@ -1706,7 +1777,7 @@ pub unsafe extern "C" fn fcae_test_route(cfg: *const FcaeConfig, out_ms: *mut u3
         if out_ms.is_null() { return Err(CoreError::NullArgument("out_ms")); }
         *out_ms = u32::MAX;
         let candidate = config::parse(cfg)?;
-        if let Some(ms) = test_route_config(candidate)? { *out_ms = ms; }
+        if let Some(ms) = idle_route_test(candidate)? { *out_ms = ms; }
         Ok(())
     })
 }
@@ -1747,8 +1818,12 @@ pub unsafe extern "C" fn fcae_auto_route_run(
         loop {
             let snapshot = rt.telemetry.snapshot();
             if snapshot.state == FcaeState::Connected {
-                if let Some(endpoint) = rt.supervisor.final_socks_endpoint() {
-                    if let Some(ms) = fcae_runtime::proxy_cores::measure_socks_request_rtt(endpoint) {
+                // The session is up: what decides is one generate-204 request
+                // through its final SOCKS5 or HTTP proxy, and the answer
+                // waited for. The round trip is the number, never the time the
+                // route took to connect.
+                if let Some((listener, socks)) = rt.supervisor.final_listener() {
+                    if let Some(ms) = fcae_runtime::proxy_cores::measure_request_rtt(listener, socks, fcae_runtime::proxy_cores::TEST_PROBE_BUDGET) {
                         // A stop concurrent with the probe cannot be promoted.
                         if rt.supervisor.is_running() && rt.telemetry.snapshot().state == FcaeState::Connected {
                             *out_ms = ms; cleanup.keep = true;
@@ -1788,7 +1863,7 @@ pub unsafe extern "C" fn fcae_test_route_run(handle: *mut std::ffi::c_void, out_
         let candidate = *Box::from_raw(handle.cast::<config::SessionConfig>());
         if out_ms.is_null() { return Err(CoreError::NullArgument("out_ms")); }
         *out_ms = u32::MAX;
-        if let Some(ms) = test_route_config(candidate)? { *out_ms = ms; }
+        if let Some(ms) = idle_route_test(candidate)? { *out_ms = ms; }
         Ok(())
     })
 }
@@ -1801,12 +1876,89 @@ pub unsafe extern "C" fn fcae_test_route_discard(handle: *mut std::ffi::c_void) 
     if !handle.is_null() { drop(Box::from_raw(handle.cast::<config::SessionConfig>())); }
 }
 
-/// Blocking test of a saved share-link profile. Call from a worker thread.
-/// On a successful call UINT32_MAX means the request did not succeed.
+/// One prepared route test submitted to the background pool.
+type FcaeRouteTestCallback = unsafe extern "C" fn(u32, u32, *const c_char, *mut c_void);
+
+/// Run prepared route snapshots on a Rust-owned pool and consume every handle.
+///
+/// This is what the app's own Test buttons run. Each route starts its core,
+/// waits for it to connect, then sends one generate-204 request through its
+/// SOCKS5 or HTTP proxy and waits for the answer with a timeout; the number
+/// is the round trip itself, never the time the core took to connect. Up to
+/// `workers` routes run at a time (0 = one per route, capped); routes that
+/// share an engine take turns, routes on different engines run side by side.
+///
+/// The caller must hold the test lease (`fcae_core_test_try_begin`): the batch
+/// takes the engine barrier once for its whole run and releases the lease in
+/// the completion callback. On FCAE_OK every handle has been consumed and
+/// `callback` will run once per route -- with `ms` = UINT32_MAX and `error`
+/// set when the route failed -- and then once with index UINT32_MAX. On any
+/// other status nothing was consumed and the lease is still the caller's.
+/// `callback` runs on a pool thread -- or, when the pool cannot be started at
+/// all, on the calling thread, so the caller must not hold a lock it needs
+/// inside the callback.
+///
+/// # Safety
+/// `handles` points to `count` readable slots holding live handles from
+/// `fcae_test_route_prepare` (or NULL), each uniquely owned by this call once
+/// it returns FCAE_OK. `callback` and `user_data` must stay valid until the
+/// final UINT32_MAX callback, which must not unwind across the C ABI.
 #[no_mangle]
-pub unsafe extern "C" fn fcae_core_test_profile(
-    text: *const c_char, backend: i32, out_ms: *mut u32,
+pub unsafe extern "C" fn fcae_test_routes_async(
+    handles: *const *mut c_void, count: u32, workers: u32,
+    callback: Option<FcaeRouteTestCallback>, user_data: *mut c_void,
 ) -> FcaeStatus {
+    guard("fcae_test_routes_async", || {
+        if handles.is_null() { return Err(CoreError::NullArgument("handles")); }
+        if count == 0 || count > 10000 { return Err(CoreError::InvalidConfig("invalid test batch size".into())); }
+        let callback = callback.ok_or(CoreError::NullArgument("callback"))?;
+        let supervisor = &runtime()?.supervisor;
+        // Validated: every handle is this call's from here on, and a slot
+        // without one is a route that failed before it started.
+        let candidates: Vec<Option<config::SessionConfig>> = std::slice::from_raw_parts(handles, count as usize)
+            .iter()
+            .map(|handle| (!handle.is_null()).then(|| *Box::from_raw(handle.cast::<config::SessionConfig>())))
+            .collect();
+        let context = user_data as usize;
+        let spawned = profile_test_jobs::spawn(candidates, workers,
+            |candidate| match candidate {
+                Some(candidate) => match test_route_config(candidate.clone()) {
+                    Ok(Some(ms)) => Ok(ms),
+                    Ok(None) => Ok(u32::MAX),
+                    Err(error) => Err(error.to_string()),
+                },
+                None => Err("Invalid route snapshot".to_owned()),
+            },
+            move |index, result| {
+                let (ms, error)=match result { Ok(ms)=>(ms,String::new()), Err(e)=>(u32::MAX,e) };
+                let error=CString::new(error.replace('\0', " ")).unwrap_or_default();
+                unsafe { callback(index,ms,error.as_ptr(),context as *mut c_void); }
+            },
+            move || { profile_test_jobs::finish(); unsafe { callback(u32::MAX,u32::MAX,std::ptr::null(),context as *mut c_void); } },
+            move |body| supervisor.with_idle_engines(|| { body(); Ok(()) }).map_err(|error| error.to_string()),
+        );
+        match spawned {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                // The handles are gone with the pool that never started, so
+                // the failure is reported the way every other result is.
+                let error = CString::new(format!("cannot start route test worker: {e}")).unwrap_or_default();
+                for index in 0..count {
+                    unsafe { callback(index, u32::MAX, error.as_ptr(), context as *mut c_void); }
+                }
+                profile_test_jobs::finish();
+                unsafe { callback(u32::MAX, u32::MAX, std::ptr::null(), context as *mut c_void); }
+                Ok(())
+            }
+        }
+    })
+}
+
+/// One saved-profile test, without the engine barrier: the caller owns it, so a
+/// batch can hold it once for all of its workers instead of once per profile.
+/// # Safety
+/// `text` must be NUL-terminated and `out_ms` writable.
+unsafe fn core_test_profile(text: *const c_char, backend: i32, out_ms: *mut u32) -> FcaeStatus {
     guard("fcae_core_test_profile", || {
         if text.is_null() { return Err(CoreError::NullArgument("text")); }
         if out_ms.is_null() { return Err(CoreError::NullArgument("out_ms")); }
@@ -1817,26 +1969,51 @@ pub unsafe extern "C" fn fcae_core_test_profile(
             .map_err(|_| CoreError::InvalidConfig("config is not UTF-8".into()))?;
         let profile = fcae_runtime::saved_configs::check_config(backend, input)
             .map_err(CoreError::InvalidConfig)?;
-        runtime()?.supervisor.with_idle_engines(|| {
-            let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()
-                .map_err(|e| CoreError::Internal(format!("cannot create test runtime: {e}")))?;
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()
+            .map_err(|e| CoreError::Internal(format!("cannot create test runtime: {e}")))?;
+        #[cfg(feature = "mihomo")]
+        if backend == FcaeBackend::Mihomo {
+            fcae_bridge_mihomo::prepare_tun(&fcae_runtime::config::SessionConfig::default())?;
+        }
+        let result: Result<Option<u32>, CoreError> = match backend {
+            #[cfg(feature = "xray")]
+            FcaeBackend::Xray => rt.block_on(fcae_runtime::proxy_cores::test_saved_profile::<fcae_bridge_xray::XrayDialect>(backend, profile)),
+            #[cfg(feature = "singbox")]
+            FcaeBackend::SingBox => rt.block_on(fcae_runtime::proxy_cores::test_saved_profile::<fcae_bridge_singbox::SingBoxDialect>(backend, profile)),
             #[cfg(feature = "mihomo")]
-            if backend == FcaeBackend::Mihomo {
-                fcae_bridge_mihomo::prepare_tun(&fcae_runtime::config::SessionConfig::default())?;
-            }
-            let result: Result<Option<u32>, CoreError> = match backend {
-                #[cfg(feature = "xray")]
-                FcaeBackend::Xray => rt.block_on(fcae_runtime::proxy_cores::test_saved_profile::<fcae_bridge_xray::XrayDialect>(backend, profile)),
-                #[cfg(feature = "singbox")]
-                FcaeBackend::SingBox => rt.block_on(fcae_runtime::proxy_cores::test_saved_profile::<fcae_bridge_singbox::SingBoxDialect>(backend, profile)),
-                #[cfg(feature = "mihomo")]
-                FcaeBackend::Mihomo => rt.block_on(fcae_runtime::proxy_cores::test_saved_profile::<fcae_bridge_mihomo::MihomoDialect>(backend, profile)),
-                _ => Err(CoreError::BackendUnavailable("selected test core")),
-            };
-            if let Some(ms) = result? { *out_ms = ms; }
-            Ok(())
-        })
+            FcaeBackend::Mihomo => rt.block_on(fcae_runtime::proxy_cores::test_saved_profile::<fcae_bridge_mihomo::MihomoDialect>(backend, profile)),
+            _ => Err(CoreError::BackendUnavailable("selected test core")),
+        };
+        if let Some(ms) = result? { *out_ms = ms; }
+        Ok(())
     })
+}
+
+/// Blocking test of a saved share-link profile. Call from a worker thread.
+/// On a successful call UINT32_MAX means the request did not succeed.
+#[no_mangle]
+pub unsafe extern "C" fn fcae_core_test_profile(
+    text: *const c_char, backend: i32, out_ms: *mut u32,
+) -> FcaeStatus {
+    // The barrier is what keeps a real session from starting or stopping beside
+    // this test; the test itself is the inner call, which reports its own
+    // status and message.
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        runtime().and_then(|rt| rt.supervisor.with_idle_engines(|| Ok(core_test_profile(text, backend, out_ms))))
+    }));
+    match outcome {
+        Ok(Ok(status)) => status,
+        Ok(Err(error)) => {
+            let msg = error.to_string();
+            log::error!("[ffi] fcae_core_test_profile: {msg}");
+            set_last_error(&msg);
+            error.status()
+        }
+        Err(_) => {
+            set_last_error("fcae_core_test_profile: panicked");
+            FcaeStatus::Internal
+        }
+    }
 }
 
 // Result/lease access is intentionally independent of the engine lifetime:
@@ -1888,14 +2065,21 @@ pub unsafe extern "C" fn fcae_route_test_result_get(route:i32, ms:*mut i64) -> b
 pub struct FcaeCoreTestRequest { config: *const c_char, backend: i32 }
 type FcaeCoreTestCallback = unsafe extern "C" fn(u32, u32, *const c_char, *mut c_void);
 
-/// Copy a batch and run it sequentially on a Rust-owned thread.
+/// Copy a batch and run it on a Rust-owned pool of `workers` threads (0 = one
+/// per profile, capped). The batch holds the engine barrier for its whole run,
+/// so no real session can start or stop beside it; the cores are instance
+/// based, so profiles of one core run side by side like profiles of several.
+///
+/// `callback` runs on a pool thread, never the UI thread: once per profile
+/// with its index and `ms` (UINT32_MAX on failure), then once with index
+/// UINT32_MAX to mark completion and release the test lease.
 /// # Safety
 /// jobs points to count valid entries and NUL-terminated config strings. The
 /// callback and user_data stay valid until the final UINT32_MAX callback. The
 /// callback must not unwind across the C ABI.
 #[no_mangle]
 pub unsafe extern "C" fn fcae_core_test_profiles_async(
-    jobs: *const FcaeCoreTestRequest, count: u32,
+    jobs: *const FcaeCoreTestRequest, count: u32, workers: u32,
     callback: Option<FcaeCoreTestCallback>, user_data: *mut c_void,
 ) -> FcaeStatus {
     guard("fcae_core_test_profiles_async", || {
@@ -1907,14 +2091,15 @@ pub unsafe extern "C" fn fcae_core_test_profiles_async(
             if job.config.is_null() { return Err(CoreError::NullArgument("config")); }
             copied.push(profile_test_jobs::Profile { backend: job.backend, text: CStr::from_ptr(job.config).to_owned() });
         }
+        let supervisor = &runtime()?.supervisor;
         let keys = copied.clone();
         if !profile_test_jobs::try_begin() { return Err(CoreError::AlreadyRunning); }
         // Opaque data belongs to the C caller. It must remain valid to completion.
         let context = user_data as usize;
-        let spawned = profile_test_jobs::spawn(copied,
+        let spawned = profile_test_jobs::spawn(copied, workers,
             |job| {
                 let mut ms=u32::MAX;
-                let status=unsafe { fcae_core_test_profile(job.text.as_ptr(),job.backend,&mut ms) };
+                let status=unsafe { core_test_profile(job.text.as_ptr(),job.backend,&mut ms) };
                 if matches!(status,FcaeStatus::Ok) { Ok(ms) } else {
                     let p=fcae_last_error();
                     Err(if p.is_null() { "Test failed".to_owned() } else { unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned() })
@@ -1929,6 +2114,10 @@ pub unsafe extern "C" fn fcae_core_test_profiles_async(
                 unsafe { callback(index,ms,error.as_ptr(),context as *mut c_void); }
             },
             move || { profile_test_jobs::finish(); unsafe { callback(u32::MAX,u32::MAX,std::ptr::null(),context as *mut c_void); } },
+            // One barrier for the batch: taking it per profile would let a real
+            // session slip in between two of them, and would keep every worker
+            // but one waiting.
+            move |body| supervisor.with_idle_engines(|| { body(); Ok(()) }).map_err(|error| error.to_string()),
         );
         if let Err(e)=spawned { profile_test_jobs::finish(); return Err(CoreError::Internal(format!("cannot start profile test worker: {e}"))); }
         Ok(())
@@ -3111,21 +3300,29 @@ mod loopback_probe_ffi_tests {
                 let addr = listener.local_addr().unwrap();
                 let good = GOOD.load(Ordering::SeqCst);
                 std::thread::spawn(move || {
-                    for _ in 0..if good { 1 } else { 3 } {
-                        let (mut stream, _) = listener.accept().unwrap();
-                        stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
-                        let mut greeting = [0;3]; stream.read_exact(&mut greeting).unwrap();
-                        stream.write_all(&[5,0]).unwrap();
-                        let mut request = [0;5]; stream.read_exact(&mut request).unwrap();
-                        let mut tail = vec![0;request[4] as usize+2]; stream.read_exact(&mut tail).unwrap();
-                        stream.write_all(&[5,0,0,1,127,0,0,1,0,80]).unwrap();
-                        for _ in 0..if good { 2 } else { 1 } {
-                            let mut header = Vec::new();
-                            while !header.ends_with(b"\r\n\r\n") {
-                                let mut ch=[0]; stream.read_exact(&mut ch).unwrap(); header.push(ch[0]);
+                    // Every client is served the same way for as long as the
+                    // listener lives: the session's own latency probe and the
+                    // auto-route check both come through here, in either order,
+                    // and a client that gave up between its requests is not
+                    // this server's concern.
+                    for stream in listener.incoming() {
+                        let Ok(mut stream) = stream else { break };
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+                        let _served = (|| {
+                            let mut greeting = [0;3]; stream.read_exact(&mut greeting).ok()?;
+                            stream.write_all(&[5,0]).ok()?;
+                            let mut request = [0;5]; stream.read_exact(&mut request).ok()?;
+                            let mut tail = vec![0;request[4] as usize+2]; stream.read_exact(&mut tail).ok()?;
+                            stream.write_all(&[5,0,0,1,127,0,0,1,0,80]).ok()?;
+                            for _ in 0..if good { 2 } else { 1 } {
+                                let mut header = Vec::new();
+                                while !header.ends_with(b"\r\n\r\n") {
+                                    let mut ch=[0]; stream.read_exact(&mut ch).ok()?; header.push(ch[0]);
+                                }
+                                stream.write_all(if good { b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n" } else { b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n" }).ok()?;
                             }
-                            stream.write_all(if good { b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n" } else { b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n" }).unwrap();
-                        }
+                            Some(())
+                        })();
                     }
                 });
                 Ok(Box::new(Handle { addr }))

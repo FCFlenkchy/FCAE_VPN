@@ -635,15 +635,18 @@ bool fcae_core_check_profile(const char *config, int32_t backend, char *out, uin
 /* Blocking; call off the UI thread. UINT32_MAX indicates no response. */
 FcaeStatus fcae_core_test_profile(const char *config, int32_t backend, uint32_t *out_ms);
 
-/* Sequential saved-profile worker owned by Rust. The request array and strings
- * are copied before return. callback runs on the worker, never the UI thread;
- * index UINT32_MAX is the final completion notification. For a result, ms is
- * UINT32_MAX on failure and error is borrowed only until callback returns.
- * After successful submission the caller must keep user_data and the callback
- * valid until completion; callback must not throw or unwind across this ABI. */
+/* Saved-profile worker pool owned by Rust. The request array and strings are
+ * copied before return. Up to `workers` profiles are tested at once (0 = one
+ * per profile, capped at 32). callback runs on a pool thread, never the UI
+ * thread; index UINT32_MAX is the final completion notification. For a result,
+ * ms is UINT32_MAX on failure and error is borrowed only until callback
+ * returns. After successful submission the caller must keep user_data and the
+ * callback valid until completion; callback must not throw or unwind across
+ * this ABI. */
 typedef struct FcaeCoreTestRequest { const char *config; int32_t backend; } FcaeCoreTestRequest;
 typedef void (*FcaeCoreTestCallback)(uint32_t index, uint32_t ms, const char *error, void *user_data);
 FcaeStatus fcae_core_test_profiles_async(const FcaeCoreTestRequest *jobs, uint32_t count,
+                                         uint32_t workers,
                                          FcaeCoreTestCallback callback, void *user_data);
 /* Process-local saved-profile result cache and a shared exclusive test lease.
  * get copies a result/error into caller-owned buffers; false means no result.
@@ -667,8 +670,11 @@ FcaeStatus fcae_probe_loopback_socks(uint16_t port, uint32_t *out_ms);
 /* Experimental temporary full-route test. Blocking: use a worker thread and
  * keep config/string storage alive for the call. Requires the process session
  * and its engines to be idle. Starts the requested carrier and chain in proxy
- * mode, probes the final loopback SOCKS endpoint, then drains the session.
- * Returns UINT32_MAX for a check that did not answer. It does not select Auto. */
+ * mode, waits for it to connect, sends one generate-204 request through its
+ * final loopback SOCKS5 or HTTP proxy and waits for the answer with a timeout,
+ * then drains the session. The result is the round trip itself, never the time
+ * the route took to connect. Returns UINT32_MAX for a check that did not
+ * answer. It does not select Auto. */
 FcaeStatus fcae_test_route(const FcaeConfig *config, uint32_t *out_ms);
 /* prepare copies the complete config; run consumes the handle on all results.
  * Discard unused handles. These are experimental and require an idle session. */
@@ -677,6 +683,26 @@ FcaeStatus fcae_auto_route_run(void *handle, const char *routing, uint32_t *out_
 FcaeStatus fcae_test_route_prepare(const FcaeConfig *config, void **out_handle);
 FcaeStatus fcae_test_route_run(void *handle, uint32_t *out_ms);
 void fcae_test_route_discard(void *handle);
+
+/* The app's own route tests, on a worker pool owned by Rust. Each route starts
+ * its core, waits for it to connect, then sends one generate-204 request
+ * through its SOCKS5 or HTTP proxy and waits for the answer with a timeout.
+ * Up to `workers` routes run at once (0 = one per route, capped at 32); routes
+ * that share an engine take turns, routes on different engines run side by
+ * side.
+ *
+ * The caller must already hold the test lease (fcae_core_test_try_begin): the
+ * batch releases it in the completion callback. On FCAE_OK every handle has
+ * been consumed and callback runs once per route -- ms is UINT32_MAX with
+ * error set when the route failed, and error is borrowed only until callback
+ * returns -- then once with index UINT32_MAX. On any other status nothing was
+ * consumed and the lease is still the caller's. callback runs on a pool thread
+ * (on the calling thread only when the pool cannot be started), never the UI
+ * thread; it must not throw or unwind across this ABI, and user_data must stay
+ * valid until the final callback. */
+typedef void (*FcaeRouteTestCallback)(uint32_t index, uint32_t ms, const char *error, void *user_data);
+FcaeStatus fcae_test_routes_async(void *const *handles, uint32_t count, uint32_t workers,
+                                  FcaeRouteTestCallback callback, void *user_data);
 
 /* Fetch an HTTPS subscription as UTF-8 text. All platforms use this same
  * implementation. Call from a worker thread: it blocks up to 25 seconds.

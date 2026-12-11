@@ -47,6 +47,13 @@
 <span class="section-title spaced">Interface</span>
 				<div class="row"><span class="label">Rendering layer</span><select class="text-field wide" id="ui-layer" data-set="ui_layer" aria-label="Rendering layer"><option value="0">Dear ImGui</option><option value="1">RmlUi</option></select></div>
 			</div><div class="card tight">
+<span class="section-title spaced">Tests</span>
+				<!-- The app's own Test buttons. A count, so the readout carries no
+				     unit (data-unit is empty). 0 is not "none": it lets a whole
+				     batch run side by side. -->
+				<div class="row"><span class="label">Test workers</span><div class="slider" id="test-workers-slider" data-set="test_workers" data-min="0" data-max="32" data-unit=""><div class="slider-track"><div class="slider-fill"><div class="slider-grab"></div></div></div><span class="slider-value">2</span></div></div>
+				<span class="note">How many routes or configs the Test buttons test at once. 0 tests every job of a batch at the same time (up to 32).</span>
+			</div><div class="card tight">
 <span class="section-title spaced">Updates</span>
 				<div class="row"><span class="label">Check for updates automatically</span><div class="toggle on" data-set="auto_update"><span class="toggle-track"><span class="knob"></span></span></div></div>
 				<div class="row"><span class="label">Include pre-releases</span><div class="toggle" data-set="prereleases"><span class="toggle-track"><span class="knob"></span></span></div></div>

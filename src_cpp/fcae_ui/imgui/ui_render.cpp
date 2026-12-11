@@ -1480,6 +1480,7 @@ static void apply_config_kv(const std::string& key, const std::string& val) {
     else if (key == "background_image") g_app.background_image = background_file_name(val);
     else if (key == "background_dim") g_app.background_dim = std::clamp(atoi(val.c_str()), 0, 100);
     else if (key == "ui_background_opacity") g_app.ui_background_opacity = std::clamp(atoi(val.c_str()), 0, 100);
+    else if (key == "test_workers") g_app.test_workers = std::clamp(atoi(val.c_str()), 0, 32);
     else if (key == "background_saved") {
         // One line per picture the user added.
         const std::string name = background_file_name(val);
@@ -1717,6 +1718,7 @@ static bool save_config(bool quiet = false) {
     fprintf(f, "background_image=%s\n", g_app.background_image.c_str());
     fprintf(f, "background_dim=%d\n", g_app.background_dim);
     fprintf(f, "ui_background_opacity=%d\n", g_app.ui_background_opacity);
+    fprintf(f, "test_workers=%d\n", std::clamp(g_app.test_workers, 0, 32));
     for (const std::string& name : g_app.background_images) fprintf(f, "background_saved=%s\n", name.c_str());
     fprintf(f, "dns_firewall=%d\n", g_app.dns_firewall ? 1 : 0);
     fprintf(f, "backend=%d\n", g_app.backend);
@@ -4280,6 +4282,34 @@ struct AutoRouteState {
     uint64_t signature = 0;
 };
 AutoRouteState& auto_route_state() { static auto* s = new AutoRouteState; return *s; }
+
+// One report from the Rust test pool, on a pool thread: the route's result is
+// stored where the route list reads it, and the final report releases the test
+// lease this batch took. `context` owns the batch the indices refer to.
+static void on_route_test_result(uint32_t index, uint32_t ms, const char* error, void* user_data) noexcept {
+    try {
+        const auto* context = static_cast<const std::shared_ptr<std::vector<RouteTestJob>>*>(user_data);
+        if (index == UINT32_MAX) {
+            // The batch is over, and this is the one report that owns the
+            // context: every earlier report only borrows it.
+            std::unique_ptr<const std::shared_ptr<std::vector<RouteTestJob>>> owned(context);
+            fcae_core_test::finish();
+            ui_request_redraw();
+            return;
+        }
+        if (!context || index >= (*context)->size()) return;
+        const RouteTestJob& job = (**context)[index];
+        const int64_t value = ms == UINT32_MAX ? -1 : (int64_t)ms;
+        if (job.transport >= kCoreTransportBase)
+            fcae_core_test::put({job.backend, job.text}, {value, error ? error : "Test failed"});
+        else
+            fcae_route_test_result_put(job.transport, value);
+        ui_request_redraw();
+    } catch (...) {
+        // A report must never take the pool's thread down.
+    }
+}
+
 bool start_protocol_jobs(const std::vector<int>& transports, bool automatic = false) {
     if (transports.empty()) return false;
     const int state = g_app.ffi_state.load();
@@ -4329,6 +4359,29 @@ bool start_protocol_jobs(const std::vector<int>& transports, bool automatic = fa
         }
         g_app.backend = old_backend; g_app.protocol = old_protocol; g_app.core_selected = old_selected; g_app.h2_enabled = old_h2; g_app.auto_route = old_auto;
         if (jobs.empty()) { fcae_core_test::finish(); ui_request_redraw(); return false; }
+        if (!automatic) {
+            // The app's own Test buttons. The batch runs on Rust's worker pool:
+            // it holds the engine barrier once for all of it, runs up to the
+            // configured number of routes at a time -- each one starting its
+            // core, waiting for it to connect, then timing one generate-204
+            // request through its SOCKS5 or HTTP proxy -- and releases the test
+            // lease when it reports completion.
+            auto batch = std::make_shared<std::vector<RouteTestJob>>(std::move(jobs));
+            std::vector<void*> handles;
+            handles.reserve(batch->size());
+            for (auto& job : *batch) { handles.push_back(job.handle); job.handle = nullptr; }
+            auto* context = new std::shared_ptr<std::vector<RouteTestJob>>(batch);
+            const uint32_t workers = (uint32_t)std::clamp(g_app.test_workers, 0, 32);
+            if (fcae_test_routes_async(handles.data(), (uint32_t)handles.size(), workers, on_route_test_result, context) == FCAE_OK)
+                return true;
+            // Refused before anything was consumed: the snapshots are still
+            // ours to free, and so is the lease.
+            for (void* handle : handles) fcae_test_route_discard(handle);
+            delete context;
+            fcae_core_test::finish();
+            ui_request_redraw();
+            return false;
+        }
         if (automatic) {
             auto& state = auto_route_state();
             state.signature = config_signature(false);
@@ -4630,7 +4683,7 @@ void fcae_preview_run_core_tests(bool all) {
     std::vector<fcae_core_test::Config> jobs;
     for (size_t i = 0; i < g_app.core_configs.size() && (all || i == 0); ++i)
         jobs.push_back({AppState::core_backend_id(g_app.core_configs[i].backend), g_app.core_configs[i].text});
-    fcae_core_test::start(std::move(jobs));
+    fcae_core_test::start(std::move(jobs), (uint32_t)std::clamp(g_app.test_workers, 0, 32));
     for (int i = 0; i < 200 && fcae_core_test::busy(); ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
 }
@@ -5845,7 +5898,7 @@ bool ui_core_test_group(int group) {
     std::vector<fcae_core_test::Config> jobs;
     for (const auto& entry : g_app.core_configs)
         if (entry.group == group) jobs.push_back({AppState::core_backend_id(entry.backend),entry.text});
-    return fcae_core_test::start(std::move(jobs));
+    return fcae_core_test::start(std::move(jobs), (uint32_t)std::clamp(g_app.test_workers, 0, 32));
 }
 bool ui_core_group_busy() { return s_core_import_in_progress; }
 bool ui_core_group_fetch(int group, const std::string& raw_url, const std::string& name, std::string& error) {
@@ -6319,7 +6372,7 @@ static void core_config_row(int i, int& edit_row, int& remove_row) {
     };
 #endif
     ImGui::BeginDisabled(fcae_core_test::busy());
-    if (fcae::SmallButton("Test")) fcae_core_test::start({test_config});
+    if (fcae::SmallButton("Test")) fcae_core_test::start({test_config}, (uint32_t)std::clamp(g_app.test_workers, 0, 32));
     ImGui::EndDisabled();
 #if defined(FCAE_UI_TESTING)
     check_action_bounds();
@@ -6560,7 +6613,7 @@ static void render_core_library() {
         std::vector<fcae_core_test::Config> tests;
         for (const auto& config : g_app.core_configs)
             tests.push_back({AppState::core_backend_id(config.backend), config.text});
-        fcae_core_test::start(std::move(tests));
+        fcae_core_test::start(std::move(tests), (uint32_t)std::clamp(g_app.test_workers, 0, 32));
     }
     ImGui::EndDisabled();
     if (fcae_core_test::busy()) { ImGui::SameLine(); ImGui::TextDisabled("Testing..."); }
@@ -9500,6 +9553,14 @@ void render_ui() {
                     ImGui::EndDisabled();
                     if (changed) { g_app.ui_layer = layer; save_config(); ui_request_redraw(); }
                 }
+                // The app's own Test buttons: how many of their jobs run at
+                // once. 0 lets a whole batch run side by side, up to 32.
+                if (compact_app_settings) ImGui::TextUnformatted("Test workers");
+                ImGui::SetNextItemWidth(std::min(320.0f, ImGui::GetContentRegionAvail().x));
+                if (touch_slider_int(compact_app_settings ? "##Test workers" : "Test workers", &g_app.test_workers, 0, 32, "%d"))
+                    save_config();
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("How many routes or configs the Test buttons test at once.\n0 tests every job of a batch at the same time (up to 32).");
                 fcae::Switch("Auto update check", &g_app.auto_update_check);
                 if (fcae::Switch("Also check for pre-releases", &g_app.check_prereleases)) {
                     // Channel change takes effect immediately, like the Android

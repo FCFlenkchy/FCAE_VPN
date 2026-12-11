@@ -22,12 +22,14 @@ inline bool get(const Config& c, Result& out) {
     out.ms=ms; out.error=message; return true;
 }
 inline void on_result(uint32_t, uint32_t, const char*, void*) noexcept { ui_request_redraw(); }
-inline bool start(const std::vector<Config>& jobs) {
+// `workers` is how many of the batch's profiles are tested at once (0 = one
+// per profile, capped by the library). The batch runs on Rust's own pool.
+inline bool start(const std::vector<Config>& jobs, uint32_t workers) {
     if (jobs.empty() || jobs.size()>10000) return false;
     try {
         std::vector<FcaeCoreTestRequest> requests; requests.reserve(jobs.size());
         for (const auto& job: jobs) requests.push_back({job.text.c_str(),job.backend});
-        return fcae_core_test_profiles_async(requests.data(),(uint32_t)requests.size(),on_result,nullptr)==FCAE_OK;
+        return fcae_core_test_profiles_async(requests.data(),(uint32_t)requests.size(),workers,on_result,nullptr)==FCAE_OK;
     } catch (...) { return false; }
 }
 }

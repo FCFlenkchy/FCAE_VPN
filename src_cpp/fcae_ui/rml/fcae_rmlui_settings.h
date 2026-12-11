@@ -60,6 +60,7 @@ inline const Entry kEntries[] = {
     { "ui_layer",               Kind::Int,  &g_app.ui_layer, 0 },
     { "background_dim",         Kind::Int,  &g_app.background_dim, 0 },
     { "ui_background_opacity", Kind::Int,  &g_app.ui_background_opacity, 0 },
+    { "test_workers",           Kind::Int,  &g_app.test_workers, 0 },
     { "upstream_proxy",         Kind::Text, g_app.upstream_proxy, sizeof(g_app.upstream_proxy) },
 
     // -- TUN ---------------------------------------------------------------

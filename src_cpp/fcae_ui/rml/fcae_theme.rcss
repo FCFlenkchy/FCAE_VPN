@@ -2688,13 +2688,16 @@ select selectbox { max-height: 240dp; overflow-y: auto; }
    explicitly: it otherwise silently inflates these tests to 44px. */
 #protocol-list .protocol-config-card { display: block; width: 100%; box-sizing: border-box; margin: 4dp 0; border: 1dp #55728e; border-radius: 6dp; padding: 2dp 3dp 4dp; }
 #protocol-list .menu-item span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-/* The test result sits beside the route name it was measured for: the name
-   takes the width that is left and is cut with an ellipsis, the result keeps
-   its own width and is coloured by its outcome -- green "400ms" when the route
-   answered, red "-1ms" when it did not. It used to sit next to the Test button
-   under the name, in the row's own text colour. */
-#protocol-list .menu-item .protocol-name { flex: 1 1 auto; min-width: 0; }
-#protocol-list .menu-item .protocol-ping { flex: none; margin-left: 10dp; overflow: visible; text-overflow: clip; font-weight: 400; font-size: 13dp; }
+/* The test result sits beside the route name it was measured for: the result
+   keeps its own width at the far end of the row and is coloured by its outcome
+   -- green "400ms" when the route answered, red "-1ms" when it did not. It used
+   to sit next to the Test button under the name, in the row's own text colour.
+   The name itself is only as wide as its text (and is cut with an ellipsis when
+   the row is too narrow): the row behind it stretches across the whole list,
+   and a press on that empty part -- or on the result -- must not choose the
+   route. Only the name does, so only the name shows the pointer. */
+#protocol-list .menu-item .protocol-name { flex: 0 1 auto; min-width: 0; cursor: pointer; }
+#protocol-list .menu-item .protocol-ping { flex: none; margin-left: auto; padding-left: 10dp; overflow: visible; text-overflow: clip; font-weight: 400; font-size: 13dp; }
 #protocol-list .menu-item .protocol-ping.ok { color: #35d07f; }
 #protocol-list .menu-item .protocol-ping.failed { color: #f2564b; }
 #protocol-list .protocol-test-row { display: flex; align-items: center; padding: 2dp 8dp; }

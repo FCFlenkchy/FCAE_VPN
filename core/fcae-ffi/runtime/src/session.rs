@@ -189,6 +189,17 @@ pub struct SupervisorConfig {
     pub auto_reconnect: bool,
     /// Give up after this many consecutive failed reconnects (0 = never).
     pub max_reconnects: u32,
+    /// An isolated session owns only the engines it starts, so its teardown
+    /// must release those and nothing else.
+    ///
+    /// The real session reclaims every engine the process can carry, because
+    /// "the session used it" and "the process still holds it" are different
+    /// questions when one session runs at a time. A route test is a second,
+    /// temporary session running beside other tests on other engines: a
+    /// teardown that reached past its own backends would stop another test's
+    /// core mid-measurement. Tests take the engine barrier for their whole
+    /// batch, so no real session can be running beside them.
+    pub isolated: bool,
 }
 
 impl Default for SupervisorConfig {
@@ -203,6 +214,7 @@ impl Default for SupervisorConfig {
             stop_timeout: Duration::from_millis(250),
             auto_reconnect: true,
             max_reconnects: 0,
+            isolated: false,
         }
     }
 }
@@ -218,6 +230,18 @@ struct Running {
 struct LiveTun {
     config: SessionConfig,
     endpoints: Endpoints,
+}
+
+/// A listener on this machine, from what a backend published: an unspecified
+/// bind address means the local listener, and anything that is not loopback is
+/// refused, so a probe can only ever reach this session's own endpoint.
+fn local_listener(mut addr: std::net::SocketAddr) -> Option<std::net::SocketAddr> {
+    if addr.ip().is_unspecified() {
+        addr.set_ip(if addr.is_ipv4() { std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST) }
+                    else { std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST) });
+    }
+    if !addr.ip().is_loopback() || addr.port() == 0 { return None; }
+    Some(addr)
 }
 
 /// The single live session.
@@ -268,13 +292,22 @@ impl Supervisor {
     /// while using it. Unspecified bind addresses mean the local listener.
     pub fn final_socks_endpoint(&self) -> Option<std::net::SocketAddr> {
         let live = self.live_tun.lock();
-        let mut addr = live.as_ref()?.endpoints.socks?;
-        if addr.ip().is_unspecified() {
-            addr.set_ip(if addr.is_ipv4() { std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST) }
-                        else { std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST) });
-        }
-        if !addr.ip().is_loopback() || addr.port() == 0 { return None; }
-        Some(addr)
+        local_listener(live.as_ref()?.endpoints.socks?)
+    }
+
+    /// The listener this session can be exercised through, and which kind of
+    /// proxy it is: its final SOCKS5 endpoint, or its HTTP proxy when the
+    /// route opens no SOCKS5 one. A snapshot, like
+    /// [`Self::final_socks_endpoint`]; the owner must keep the session alive
+    /// while using it.
+    pub fn final_listener(&self) -> Option<(std::net::SocketAddr, bool)> {
+        let live = self.live_tun.lock();
+        let endpoints = &live.as_ref()?.endpoints;
+        let (listener, socks) = endpoints
+            .socks
+            .map(|listener| (listener, true))
+            .or_else(|| endpoints.http.map(|listener| (listener, false)))?;
+        Some((local_listener(listener)?, socks))
     }
 
     /// True only while the session thread is actually alive.
@@ -432,6 +465,7 @@ impl Supervisor {
         let stop_timeout = self.cfg.stop_timeout;
         let auto_reconnect = self.cfg.auto_reconnect;
         let max_reconnects = self.cfg.max_reconnects;
+        let isolated = self.cfg.isolated;
         let cancel_for_thread = cancel.clone();
         let tun_paused = self.tun_paused.clone();
         let tun_control = self.tun_control.clone();
@@ -492,7 +526,12 @@ impl Supervisor {
                 // just the carrier. Dropping the runtime early force-cancelled
                 // Tor despite the no-abort policy in BackendHandle::stop, and
                 // let the reaper release the next-start barrier too soon.
-                for provider in reclaim_targets(drain_backends) {
+                //
+                // An isolated session (a route test) drains only what it
+                // started: the engines it did not touch may belong to another
+                // test running beside it.
+                let targets = if isolated { drain_backends.clone() } else { reclaim_targets(drain_backends.clone()) };
+                for provider in &targets {
                     let name = provider.id().as_str();
                     guarded(&format!("the {name} drain"), || {
                         let released = rt.block_on(async {
@@ -519,8 +558,17 @@ impl Supervisor {
                 // The net under the net: whatever a drain could not release is
                 // released without the runtime this thread just gave up, so a
                 // teardown that lost a step above still ends with every engine
-                // closed.
-                reclaim_engines(tun_bridge.as_ref(), stop_timeout);
+                // closed. An isolated session closes only its own: the rest of
+                // the process's engines are not its to reclaim.
+                if isolated {
+                    guarded("the TUN engine reclaim", || tun_bridge.reclaim(stop_timeout));
+                    for provider in &targets {
+                        let name = provider.id().as_str();
+                        guarded(&format!("the {name} reclaim"), || provider.reclaim_blocking());
+                    }
+                } else {
+                    reclaim_engines(tun_bridge.as_ref(), stop_timeout);
+                }
 
                 match outcome {
                     Ok(Ok(())) => {
@@ -949,7 +997,7 @@ async fn run_session(
         // more: a session is connected as soon as its backend is up, and the
         // latency fills in behind that, as a number or as a failed measurement.
         let chained = !config.chain.is_empty();
-        let live = Arc::new(Mutex::new(LiveHops::new(&handles, &config)));
+        let live = Arc::new(Mutex::new(LiveHops::new(&handles, &config).probing(&endpoints)));
         {
             let live = live.lock();
             if live.measures() {
@@ -1009,10 +1057,12 @@ async fn run_session(
                     if !up {
                         log::info!("[session] chain hop {index} dropped; stopping its downstream exits");
                         stop_after(&mut handles, index, stop_timeout).await;
-                        *live.lock() = LiveHops::new(&handles, &config);
-                        hop_up.truncate(handles.len());
+                        // The endpoints this rebuild measures through are the new
+                        // final hop's, so the probe is rebuilt after them.
                         let peer_ip = endpoints.peer_ip.clone();
                         endpoints = Endpoints { peer_ip, ..handles[index].endpoints() };
+                        *live.lock() = LiveHops::new(&handles, &config).probing(&endpoints);
+                        hop_up.truncate(handles.len());
                         *live_tun.lock() = None;
                         continue;
                     }
@@ -1035,7 +1085,7 @@ async fn run_session(
                     };
                     match restarted {
                         Ok(()) => {
-                            *live.lock() = LiveHops::new(&handles, &config);
+                            *live.lock() = LiveHops::new(&handles, &config).probing(&rebuilt);
                             let listener_changed = rebuilt.socks != previous.socks || rebuilt.http != previous.http;
                             if listener_changed && config.is_tun() {
                                 let _control = tun_control.lock();
@@ -1490,14 +1540,17 @@ async fn backoff(cancel: &CancelToken, attempt: u32) -> std::ops::ControlFlow<()
     }
 }
 
-/// The handle whose round trip the UI publishes: the deepest hop that measures
-/// one.
+/// The handle whose round trip stands in for the session's when the app's own
+/// probe cannot run: the deepest hop that measures one.
 ///
-/// A chain's latency is its last leg's, because that leg travelled every hop
-/// above it -- and with two cores, or a core and a host, the number the user
-/// watches is the one the path ends on, not the carrier's. A hop that measures
-/// nothing of its own (Aether and Psiphon report none) leaves the deepest
-/// measuring hop above it as the answer instead of a blank.
+/// The session's ping is measured by the app itself, through the route's final
+/// listener ([`LiveHops::probing`]), so this is only the answer for a session
+/// that published no local listener for that probe to go through. A chain's
+/// latency is its last leg's, because that leg travelled every hop above it --
+/// and with two cores, or a core and a host, the number the user watches is
+/// the one the path ends on, not the carrier's. A hop that measures nothing of
+/// its own (Aether and Psiphon report none) leaves the deepest measuring hop
+/// above it as the answer.
 fn rtt_handle(
     handles: &[Arc<dyn BackendHandle>],
     config: &SessionConfig,
@@ -1517,9 +1570,12 @@ fn rtt_handle(
 
 /// Whether a backend measures its own round trip.
 ///
-/// The cores and Firefox time their own tunnel, so a route ending on one of them
-/// publishes its number; Aether, Tor and Psiphon report none, and the deepest
-/// hop above them answers instead.
+/// The cores and Firefox time their own tunnel; Aether, Tor and Psiphon report
+/// none. This only decides which hop answers when the app's own probe cannot
+/// run: what the session publishes is the app's generate-204 request through
+/// the route's final SOCKS5 or HTTP listener and the wait for its answer, so
+/// the ping is the latency of the leg the user is on and never a figure a core
+/// reported for itself when it connected.
 fn exit_measures_rtt(exit: FcaeBackend) -> bool {
     matches!(
         exit,
@@ -1539,8 +1595,13 @@ fn exit_measures_rtt(exit: FcaeBackend) -> bool {
 struct LiveHops {
     /// Every hop, carrier first: the order `handles` has.
     hops: Vec<Arc<dyn BackendHandle>>,
-    /// The hop whose round trip is published, when one measured its own.
+    /// The hop that answers when the app's own probe could not start: the
+    /// deepest one that measures a round trip of its own.
     rtt: Option<Arc<dyn BackendHandle>>,
+    /// The session's own measurement, through its final listener. Dropping it
+    /// -- when the hop set is rebuilt, or when the session ends -- stops the
+    /// probe.
+    app: Option<crate::proxy_cores::AppRtt>,
 }
 
 impl LiveHops {
@@ -1548,13 +1609,36 @@ impl LiveHops {
         Self {
             hops: handles.to_vec(),
             rtt: rtt_handle(handles, config),
+            app: None,
         }
+    }
+
+    /// Measure the session's round trip the way the app's own route tests do:
+    /// the core is already up and connected, one generate-204 request goes
+    /// through the session's final listener -- SOCKS5 first, the HTTP proxy
+    /// when the route opens no SOCKS5 one -- and the answer is waited for. It
+    /// is the same measurement for every backend, so what is published is the
+    /// latency of the leg the user is on and never a connect-time figure a
+    /// core reported for itself.
+    fn probing(mut self, endpoints: &Endpoints) -> Self {
+        let listener = endpoints
+            .socks
+            .map(|listener| (listener, true))
+            .or_else(|| endpoints.http.map(|listener| (listener, false)))
+            .and_then(|(listener, socks)| local_listener(listener).map(|listener| (listener, socks)));
+        if let Some((listener, socks)) = listener {
+            match crate::proxy_cores::AppRtt::start(listener, socks) {
+                Ok(probe) => self.app = Some(probe),
+                Err(error) => log::warn!("[session] no latency probe through {listener}: {error}"),
+            }
+        }
+        self
     }
 
     /// Whether the session has a round trip to publish before it carries any
     /// traffic at all.
     fn measures(&self) -> bool {
-        self.rtt.is_some()
+        self.rtt.is_some() || self.app.is_some()
     }
 
     /// The session's counters.
@@ -1594,20 +1678,28 @@ impl LiveHops {
 
     /// Put the published round trip on a sample taken from `source`.
     ///
-    /// The hop that measures the session's round trip answers for it alone,
-    /// also while it has no answer yet or a failed one. No start waits for a
-    /// measurement any more, so a hop above it has usually measured its own leg
-    /// first, and the first number published is the one the session keeps.
+    /// The app's own probe answers for the session whenever it could start:
+    /// zero until its request comes back, the failure marker while it has not,
+    /// and the round trip once it has.
+    ///
+    /// Only a session that published no local listener falls back to a hop,
+    /// and then the hop that measures the session's round trip answers for it
+    /// alone, also while it has no answer yet or a failed one. No start waits
+    /// for a measurement any more, so a hop above it has usually measured its
+    /// own leg first, and the first number published is the one the session
+    /// keeps.
     fn latency(&self, source: &Arc<dyn BackendHandle>, mut counters: Counters) -> Counters {
-        let Some(measured) = self.rtt.as_ref() else {
-            return counters;
-        };
-        // Already this hop's own round trip: sampling it again would only
-        // recompute the same read.
-        if Arc::ptr_eq(measured, source) {
+        if let Some(app) = self.app.as_ref() {
+            counters.rtt_ms = app.latency();
             return counters;
         }
-        counters.rtt_ms = measured.counters().rtt_ms;
+        if let Some(measured) = self.rtt.as_ref() {
+            // Already this hop's own round trip: sampling it again would only
+            // recompute the same read.
+            if !Arc::ptr_eq(measured, source) {
+                counters.rtt_ms = measured.counters().rtt_ms;
+            }
+        }
         counters
     }
 }
@@ -2348,6 +2440,102 @@ mod tests {
         let hops = [hop(700, 4_000, 40), hop(0, 0, crate::backend::RTT_FAILED)];
         let counters = LiveHops::new(&hops, &cfg).counters();
         assert_eq!(counters.rtt_ms, crate::backend::RTT_FAILED);
+    }
+
+    /// A local SOCKS5 listener that answers every connection the way a tunnel
+    /// that reaches the internet does: `replies` generate-204 answers, then it
+    /// hangs up.
+    fn answering_socks_listener(replies: usize) -> std::net::SocketAddr {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+                let _ = (|| -> Option<()> {
+                    let mut greeting = [0; 3]; stream.read_exact(&mut greeting).ok()?;
+                    stream.write_all(&[5, 0]).ok()?;
+                    let mut request = [0; 5]; stream.read_exact(&mut request).ok()?;
+                    let mut tail = vec![0; request[4] as usize + 2]; stream.read_exact(&mut tail).ok()?;
+                    stream.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 80]).ok()?;
+                    for _ in 0..replies {
+                        let mut header = Vec::new();
+                        while !header.ends_with(b"\r\n\r\n") {
+                            let mut ch = [0]; stream.read_exact(&mut ch).ok()?; header.push(ch[0]);
+                        }
+                        stream.write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n").ok()?;
+                    }
+                    Some(())
+                })();
+            }
+        });
+        addr
+    }
+
+    #[test]
+    fn the_sessions_own_probe_is_published_over_a_hops_number() {
+        // A route that ends on a backend with no round trip of its own, behind
+        // a carrier that reports one: what the session shows is the app's own
+        // request through the final listener, not the carrier's figure for a
+        // different leg.
+        let mut cfg = SessionConfig::default();
+        cfg.backend = FcaeBackend::Xray;
+        cfg.chain = vec![ChainHop::new(FcaeBackend::Aether, cfg.protocol, cfg.obfuscation.h2_enabled)];
+        let hops = [hop(700, 4_000, 40), hop(0, 0, 0)];
+        let endpoints = Endpoints {
+            socks: Some(answering_socks_listener(2)), http: None,
+            peer_ip: None, udp: false, psiphon_dns: false,
+        };
+        let live = LiveHops::new(&hops, &cfg).probing(&endpoints);
+        let mut counters = Counters::default();
+        for _ in 0..200 {
+            counters = live.counters();
+            if counters.rtt_ms != 0 { break; }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(crate::backend::rtt_measured(counters.rtt_ms), "the session's own probe never answered: {}", counters.rtt_ms);
+        assert_ne!(counters.rtt_ms, 40, "a hop's own number was published instead of the session's");
+        assert_eq!((counters.total_tx, counters.total_rx), (700, 4_000));
+    }
+
+    #[test]
+    fn a_connection_that_carries_one_request_only_is_not_a_ping() {
+        // The first request through a tunnel carries its dial. A listener that
+        // answers once and hangs up has no round trip to report, and the
+        // session must show no number rather than that first request's time.
+        let cfg = SessionConfig::default();
+        let hops = [hop(0, 0, 0)];
+        let endpoints = Endpoints {
+            socks: Some(answering_socks_listener(1)), http: None,
+            peer_ip: None, udp: false, psiphon_dns: false,
+        };
+        let live = LiveHops::new(&hops, &cfg).probing(&endpoints);
+        std::thread::sleep(Duration::from_millis(1_500));
+        let counters = live.counters();
+        assert!(!crate::backend::rtt_measured(counters.rtt_ms), "a connect-time figure was published as a ping: {}", counters.rtt_ms);
+    }
+
+    #[test]
+    fn the_listener_a_test_goes_through_is_socks5_or_the_http_proxy() {
+        let supervisor = Supervisor::new(Arc::new(TelemetryCell::new()), SupervisorConfig::default());
+        let socks: std::net::SocketAddr = "0.0.0.0:12345".parse().unwrap();
+        let http: std::net::SocketAddr = "127.0.0.1:12346".parse().unwrap();
+        let mut endpoints = Endpoints {
+            socks: Some(socks), http: Some(http),
+            peer_ip: None, udp: false, psiphon_dns: false,
+        };
+        *supervisor.live_tun.lock() = Some(LiveTun { config: SessionConfig::default(), endpoints: endpoints.clone() });
+        // SOCKS5 first, with an unspecified bind address read as the local one.
+        assert_eq!(supervisor.final_listener(), Some(("127.0.0.1:12345".parse().unwrap(), true)));
+        // No SOCKS5 listener: the route is exercised through its HTTP proxy.
+        endpoints.socks = None;
+        supervisor.live_tun.lock().as_mut().unwrap().endpoints = endpoints.clone();
+        assert_eq!(supervisor.final_listener(), Some((http, false)));
+        // Nothing local to go through is not a listener to probe.
+        endpoints.http = Some("192.0.2.1:8080".parse().unwrap());
+        supervisor.live_tun.lock().as_mut().unwrap().endpoints = endpoints;
+        assert_eq!(supervisor.final_listener(), None);
     }
 
     /// A hop whose exit comes up some time after its start returned.

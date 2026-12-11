@@ -470,8 +470,11 @@ pub async fn test_saved_profile<D: Dialect>(backend: FcaeBackend, profile: CoreP
     let running = start_impl::<D>(&cx, false).await?;
     // Always halt after startup, including a malformed/missing listener and a
     // panicking probe worker. Otherwise the supposedly temporary core leaks.
+    // The core is up and its listener is open: what is measured is one
+    // generate-204 request through that SOCKS5 proxy and the wait for the
+    // answer, bounded by the test's budget.
     let measured = match running.endpoints.socks {
-        Some(listener) => tokio::task::spawn_blocking(move || measure_socks_request_rtt(listener))
+        Some(listener) => tokio::task::spawn_blocking(move || measure_request_rtt(listener, true, TEST_PROBE_BUDGET))
             .await.map_err(|err| CoreError::Internal(format!("test worker failed: {err}"))),
         None => Err(CoreError::Internal("test listener missing".into())),
     };
@@ -689,19 +692,8 @@ impl Running {
         let Some(probe) = self.rtt_probe.clone() else {
             return Ok(());
         };
-        let rtt_ms = Arc::clone(&self.rtt_ms);
-        let stop = Arc::clone(&self.rtt_stop);
         let _ = self.rtt_since.set(Instant::now());
-        std::thread::Builder::new()
-            .name("fcae-core-rtt".into())
-            .spawn(move || measure_until_known(&probe, &rtt_ms, &stop))
-            .map(drop)
-            .map_err(|error| {
-                CoreError::StartFailed(format!(
-                    "cannot start the latency measurement for {}: {error}",
-                    self.display
-                ))
-            })
+        spawn_measurement(probe, Arc::clone(&self.rtt_ms), Arc::clone(&self.rtt_stop), self.display)
     }
 
     /// The round trip to publish.
@@ -711,14 +703,96 @@ impl Running {
     /// probe against a tunnel that swallows everything sits in its timeouts for
     /// longer than that, and the UI is not left blank behind it.
     fn latency(&self) -> u32 {
-        let held = self.rtt_ms.load(Ordering::Acquire);
-        if held != 0 {
-            return held;
-        }
         match self.rtt_since.get() {
-            Some(since) if since.elapsed() >= RTT_OVERDUE => RTT_FAILED,
-            _ => 0,
+            Some(since) => published_rtt(&self.rtt_ms, *since),
+            None => self.rtt_ms.load(Ordering::Acquire),
         }
+    }
+}
+
+/// Start one latency measurement on its own thread. `what` names the owner in
+/// a refusal, the way a core names itself.
+fn spawn_measurement(
+    probe: RttProbe,
+    rtt_ms: Arc<AtomicU32>,
+    stop: Arc<AtomicBool>,
+    what: &str,
+) -> CoreResult<()> {
+    std::thread::Builder::new()
+        .name("fcae-core-rtt".into())
+        .spawn(move || measure_until_known(&probe, &rtt_ms, &stop))
+        .map(drop)
+        .map_err(|error| {
+            CoreError::StartFailed(format!("cannot start the latency measurement for {what}: {error}"))
+        })
+}
+
+/// The round trip to publish for a measurement that began at `since`: the
+/// sample once it has landed, the failure marker once it is overdue.
+fn published_rtt(rtt_ms: &AtomicU32, since: Instant) -> u32 {
+    let held = rtt_ms.load(Ordering::Acquire);
+    if held != 0 {
+        return held;
+    }
+    if since.elapsed() >= RTT_OVERDUE {
+        RTT_FAILED
+    } else {
+        0
+    }
+}
+
+/// The app's own latency measurement for a live session.
+///
+/// This measures the leg the user watches the way the app's own route tests
+/// do: the core is already up and connected, one generate-204 request goes
+/// through the session's final SOCKS5 or HTTP listener, and the answer is
+/// waited for. The second request on that connection is the round trip; the
+/// first one carries the tunnel's own dial and is never published as a ping,
+/// so what shows is the route's latency and not the time the core took to
+/// connect. It is the same measurement for every backend: what a core reports
+/// for itself when it connects is not a ping.
+///
+/// Dropping this stops the measurement: the thread retires at its next tick.
+pub struct AppRtt {
+    rtt_ms: Arc<AtomicU32>,
+    stop: Arc<AtomicBool>,
+    since: Instant,
+}
+
+impl AppRtt {
+    /// Start measuring through `listener`; `socks` selects SOCKS5 or the HTTP
+    /// CONNECT proxy. A listener that is not on this machine is refused: the
+    /// probe may only exercise this session's own endpoint.
+    pub fn start(listener: SocketAddr, socks: bool) -> CoreResult<Self> {
+        if !listener.ip().is_loopback() || listener.port() == 0 {
+            return Err(CoreError::InvalidConfig(
+                "the latency probe needs a local listener".into(),
+            ));
+        }
+        let probe = RttProbe {
+            sample: RttSample::RoundTrip(Through { listener, socks }),
+            verify: None,
+        };
+        let rtt_ms = Arc::new(AtomicU32::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        spawn_measurement(probe, Arc::clone(&rtt_ms), Arc::clone(&stop), "the session")?;
+        Ok(Self {
+            rtt_ms,
+            stop,
+            since: Instant::now(),
+        })
+    }
+
+    /// The round trip to publish: zero until one lands, [`RTT_FAILED`] once
+    /// the measurement is overdue or has failed, the sample once it has landed.
+    pub fn latency(&self) -> u32 {
+        published_rtt(&self.rtt_ms, self.since)
+    }
+}
+
+impl Drop for AppRtt {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
     }
 }
 
@@ -840,8 +914,29 @@ fn retry_delay(failed: u32) -> Duration {
 /// loopback greeting [`PROBE_TIMEOUT`] covers, so it gets room of its own.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How long a test's first request through a listener may take. That request
+/// opens the path — a Tor circuit to the exit is built here, and a slow mobile
+/// link has to carry it — so it gets more room than the five seconds a live
+/// session's own probe allows. The round trip measured after it is not given
+/// this: it is one request on a connection that already exists.
+const TEST_ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long one target may take in a test before the next one is tried, so a
+/// single host that swallows everything cannot spend the whole budget.
+const TEST_TARGET_TIMEOUT: Duration = Duration::from_secs(12);
+
+/// How long a test may spend waiting for its generate-204 answer, across every
+/// target it tries. No answer within it is a failed test, never a late number.
+pub const TEST_PROBE_BUDGET: Duration = Duration::from_secs(30);
+
 /// Longest header block a proxy's CONNECT answer may take before it is not one.
 const HEAD_LIMIT: usize = 4096;
+
+/// Shortest wait the rest of an answer's header block gets once its first byte
+/// has arrived. The sample's time is already taken at that byte; reading the
+/// status line is validation, not a second round trip, and it must not fail
+/// only because the probe's clock ran out on the byte before it.
+const HEADER_GRACE: Duration = Duration::from_secs(1);
 
 /// The remote a session handshakes with, and what fronts it.
 ///
@@ -915,6 +1010,13 @@ enum RttSample {
     /// end to end, mKCP rides UDP, a native config has no single remote at all,
     /// and a hop behind a local proxy is acknowledged by that proxy alone.
     Through(Through),
+    /// The round trip itself, through the session's own listener: the second
+    /// request on a connection the first one opened. A connection that cannot
+    /// carry a second request has no round trip to report, so nothing is
+    /// published for it rather than the first request's time -- which carries
+    /// the tunnel's own dial and reads as a ping for a core that only just
+    /// connected.
+    RoundTrip(Through),
 }
 
 /// How a session measures its latency, decided once when it starts.
@@ -991,13 +1093,14 @@ impl RttProbe {
                 handshake(target).or_else(|| self.verify.as_ref().and_then(through_tunnel))
             }
             RttSample::Through(through) => through_tunnel(through),
+            RttSample::RoundTrip(through) => round_trip(through, Clock::SESSION),
         }
     }
 
     /// The listener the proof goes through, when there is one.
     fn listener(&self) -> Option<SocketAddr> {
         match (&self.sample, &self.verify) {
-            (RttSample::Through(through), _) => Some(through.listener),
+            (RttSample::Through(through) | RttSample::RoundTrip(through), _) => Some(through.listener),
             (RttSample::Handshake(_), verify) => verify.as_ref().map(|through| through.listener),
         }
     }
@@ -1008,6 +1111,7 @@ impl RttProbe {
             (RttSample::Handshake(_), true) => "handshake with the server, proven end to end",
             (RttSample::Handshake(_), false) => "handshake with the server",
             (RttSample::Through(_), _) => "request through the tunnel",
+            (RttSample::RoundTrip(_), _) => "a second request through the tunnel",
         }
     }
 }
@@ -1077,18 +1181,58 @@ fn handshake_via(proxy: &UpstreamProxy, target: &RttTarget) -> Option<u32> {
     Some(millis_ceil(started.elapsed()))
 }
 
+/// The clock one probe step runs under: how long a single wait may take, and
+/// when the whole probe has to be over.
+///
+/// A live session's own measurement has no deadline — its loop owns the
+/// timing, and a probe that is still sitting in a timeout is what the overdue
+/// marker is for. A test is bounded instead: the caller is waiting on an
+/// answer, so every wait is cut short by the deadline and a probe that is over
+/// answers nothing rather than a late number.
+#[derive(Clone, Copy)]
+struct Clock {
+    /// Longest one connect, read or write may take.
+    limit: Duration,
+    /// When the probe is over, when it has one.
+    deadline: Option<Instant>,
+}
+
+impl Clock {
+    /// A session's own measurement: every step keeps its own limit and nothing
+    /// ends it from outside.
+    const SESSION: Clock = Clock {
+        limit: HANDSHAKE_TIMEOUT,
+        deadline: None,
+    };
+
+    /// How long the next step may take, or `None` when the probe is over.
+    fn step(&self) -> Option<Duration> {
+        match self.deadline {
+            None => Some(self.limit),
+            Some(at) => at
+                .checked_duration_since(Instant::now())
+                .filter(|left| !left.is_zero())
+                .map(|left| left.min(self.limit)),
+        }
+    }
+}
+
 /// Open one session to `host` through the core's own listener.
 ///
 /// The proxy's acknowledgement is not a measurement, for the same reason the
 /// handshake exists at all: Xray-core answers a SOCKS5 CONNECT as soon as it has
 /// parsed the request, before it has dialled anything, so the acknowledgement
 /// only proves a loopback round trip.
-fn connect_through(through: &Through, host: &str) -> Option<std::net::TcpStream> {
+fn connect_through(through: &Through, host: &str, clock: Clock) -> Option<std::net::TcpStream> {
     use std::io::{Read, Write};
 
-    let mut stream = std::net::TcpStream::connect_timeout(&through.listener, PROBE_TIMEOUT).ok()?;
-    stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT)).ok()?;
-    stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT)).ok()?;
+    // The listener is on this machine: the short loopback greeting covers it,
+    // whatever room a network round trip gets.
+    let dial = clock.step()?.min(PROBE_TIMEOUT);
+    let mut stream = std::net::TcpStream::connect_timeout(&through.listener, dial).ok()?;
+    let step = clock.step()?;
+    stream.set_read_timeout(Some(step)).ok()?;
+    stream.set_write_timeout(Some(step)).ok()?;
     // The request is one short write; Nagle would fold it into a delayed ACK and
     // charge the measurement for it.
     let _ = stream.set_nodelay(true);
@@ -1126,21 +1270,33 @@ fn connect_through(through: &Through, host: &str) -> Option<std::net::TcpStream>
 /// Whether one real request comes back through the tunnel, with no clock.
 fn tunnel_reaches(through: &Through) -> Option<()> {
     RTT_TARGETS.iter().find_map(|&(host, path)| {
-        let mut stream = connect_through(through, host)?;
-        exchange(&mut stream, host, path).map(|_| ())
+        let mut stream = connect_through(through, host, Clock::SESSION)?;
+        exchange(&mut stream, host, path, Clock::SESSION).map(|_| ())
     })
 }
 
 /// Time a request answered through the core's own listener, in milliseconds.
 fn through_tunnel(through: &Through) -> Option<u32> {
     RTT_TARGETS.iter().find_map(|&(host, path)| {
-        let mut stream = connect_through(through, host)?;
-        let cold = exchange(&mut stream, host, path)?;
+        let mut stream = connect_through(through, host, Clock::SESSION)?;
+        let cold = exchange(&mut stream, host, path, Clock::SESSION)?;
         // The second request rides the connection the first one opened, so the
         // window is the round trip itself and not the tunnel's handshake.
         Some(millis_ceil(
-            exchange(&mut stream, host, path).unwrap_or(cold),
+            exchange(&mut stream, host, path, Clock::SESSION).unwrap_or(cold),
         ))
+    })
+}
+
+/// Time the round trip itself through a listener: the second request on a
+/// connection the first one opened. A connection that cannot carry that second
+/// request yields no number at all, so the next target is tried instead of the
+/// first request's time standing in for a ping.
+fn round_trip(through: &Through, clock: Clock) -> Option<u32> {
+    RTT_TARGETS.iter().find_map(|&(host, path)| {
+        let mut stream = connect_through(through, host, clock)?;
+        exchange(&mut stream, host, path, clock)?;
+        exchange(&mut stream, host, path, clock).map(millis_ceil)
     })
 }
 
@@ -1156,18 +1312,67 @@ pub fn measure_socks_request_rtt(listener: SocketAddr) -> Option<u32> {
     through_tunnel(&Through { listener, socks: true })
 }
 
+/// Measure the round trip through a running session's own listener the way the
+/// app's own route tests do: one generate-204 request through the SOCKS5 or the
+/// HTTP proxy, and the answer waited for.
+///
+/// The caller has started the core and seen it connect; this is the step after
+/// that. `budget` bounds the whole probe — no answer within it is a failed
+/// measurement, never a late one — and each target gets its own share of what
+/// is left, so one host that swallows everything cannot spend all of it. Only
+/// the round trip is reported: the time a core took to connect is never a ping.
+///
+/// Blocking; call it from a worker, never from the UI or Tokio reactor.
+pub fn measure_request_rtt(listener: SocketAddr, socks: bool, budget: Duration) -> Option<u32> {
+    if !listener.ip().is_loopback() || listener.port() == 0 {
+        return None;
+    }
+    let through = Through { listener, socks };
+    let deadline = Instant::now() + budget;
+    RTT_TARGETS.iter().find_map(|&(host, path)| {
+        let target = deadline.min(Instant::now() + TEST_TARGET_TIMEOUT);
+        // The first request opens the path and carries the tunnel's own dial,
+        // which is slow by nature; the second one is a round trip on a
+        // connection that already exists.
+        let cold = Clock {
+            limit: TEST_ANSWER_TIMEOUT,
+            deadline: Some(target),
+        };
+        let warm = Clock {
+            limit: HANDSHAKE_TIMEOUT,
+            deadline: Some(target),
+        };
+        let mut stream = connect_through(&through, host, cold)?;
+        exchange(&mut stream, host, path, cold)?;
+        exchange(&mut stream, host, path, warm).map(millis_ceil)
+    })
+}
+
 /// Send one probe request and time it to the first byte of the answer, then read
 /// to the end of that answer's header block so the connection can carry the next
 /// one.
-fn exchange(stream: &mut std::net::TcpStream, host: &str, path: &str) -> Option<Duration> {
+fn exchange(
+    stream: &mut std::net::TcpStream,
+    host: &str,
+    path: &str,
+    clock: Clock,
+) -> Option<Duration> {
     use std::io::{Read, Write};
 
+    let step = clock.step()?;
+    stream.set_read_timeout(Some(step)).ok()?;
+    stream.set_write_timeout(Some(step)).ok()?;
     let request = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n");
     let started = Instant::now();
     stream.write_all(request.as_bytes()).ok()?;
     let mut first = [0u8; 1];
     stream.read_exact(&mut first).ok()?;
     let waited = started.elapsed();
+    // The answer has started: the rest of the header block gets what is left
+    // of the probe's time, not a fresh wait of its own, and never less than
+    // the grace a first byte at the very end of the budget still needs.
+    let left = clock.step().unwrap_or(HEADER_GRACE).max(HEADER_GRACE);
+    stream.set_read_timeout(Some(left)).ok()?;
     // An HTTP-looking proxy error or captive-portal page is not proof that
     // the generate_204 target answered. Read and validate the status line
     // before accepting the sample; the clock still ends at the first byte.
