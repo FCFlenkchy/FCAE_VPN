@@ -20,7 +20,7 @@
 			<span class="dot"></span>
 			<span class="label" id="update-label">CHECK</span>
 		</div>
-		<div class="icon-button icon-help" title="About FCAE VPN"></div>
+		<div class="icon-button icon-help" title="About FCAE VPN" data-hint="Version, build and licence of this copy of FCAE VPN."></div>
 	</div>
 
 	<div id="settings-navigation"><div class="card tight"><div class="row"><select aria-label="Settings category" id="settings-category" class="text-field wide"><option value="0">App Settings</option><option value="1">TUN</option><option value="2">Aether</option><option value="3">Psiphon</option><option value="4">Cores</option></select></div></div><div id="aether-navigation"><div class="card tight"><div class="row"><select aria-label="Aether section" id="aether-section" class="text-field wide"><option value="0">Aether</option><option value="1">Routes</option><option value="2">Tor</option><option value="3">Zero Trust</option><option value="4">Obfuscation</option><option value="5">Scanner</option></select></div></div></div></div>
@@ -52,20 +52,20 @@
 				     unit (data-unit is empty). 0 is not "none": it lets a whole
 				     batch run side by side. -->
 				<div class="row"><span class="label">Test workers</span><div class="slider" id="test-workers-slider" data-set="test_workers" data-min="0" data-max="32" data-unit=""><div class="slider-track"><div class="slider-fill"><div class="slider-grab"></div></div></div><span class="slider-value">2</span></div></div>
-				<span class="note">How many routes or configs the Test buttons test at once. 0 tests every job of a batch at the same time (up to 32).</span>
+				<span class="note" data-hint="How many routes or configs the Test buttons test at once. 0 tests every job of a batch at the same time (up to 32).">How many routes or configs the Test buttons test at once. 0 tests every job of a batch at the same time (up to 32).</span>
 			</div><div class="card tight">
 <span class="section-title spaced">Updates</span>
-				<div class="row"><span class="label">Check for updates automatically</span><div class="toggle on" data-set="auto_update"><span class="toggle-track"><span class="knob"></span></span></div></div>
-				<div class="row"><span class="label">Include pre-releases</span><div class="toggle" data-set="prereleases"><span class="toggle-track"><span class="knob"></span></span></div></div>
+				<div class="row"><span class="label">Check for updates automatically</span><div class="toggle on" data-hint="Checks for a newer build when the app starts." data-set="auto_update"><span class="toggle-track"><span class="knob"></span></span></div></div>
+				<div class="row"><span class="label">Include pre-releases</span><div class="toggle" data-hint="Includes test builds in the update check. They are newer, and they break more often." data-set="prereleases"><span class="toggle-track"><span class="knob"></span></span></div></div>
 			</div><div class="card tight">
 <span class="section-title spaced">Sharing</span>
-				<div class="row"><span class="label">LAN sharing</span><div class="toggle" data-set="lan_sharing"><span class="toggle-track"><span class="knob"></span></span></div></div>
+				<div class="row"><span class="label">LAN sharing</span><div class="toggle" data-hint="Lets other devices on your network use this session's proxies." data-set="lan_sharing"><span class="toggle-track"><span class="knob"></span></span></div></div>
 				<div class="row"><span class="label">Write logs to disk</span><div class="toggle on" data-set="logging"><span class="toggle-track"><span class="knob"></span></span></div></div>
 			</div><div class="card tight">
 <span class="section-title spaced">Network</span>
 				<div class="row"><span class="label">Outbound IP version</span><select class="text-field wide" data-set="ip_version" aria-label="Outbound IP version"><option value="4">IPv4</option><option value="6">IPv6</option><option value="10">Dual-Stack</option></select></div>
 			</div><div class="card">
-<span class="section-title spaced">Upstream proxy</span><input type="text" class="text-field" data-set="upstream_proxy" placeholder="socks5://host:port" /><span class="note">Left empty, traffic leaves through the selected protocol only.</span><span id="proxy-validation" class="note validation-error"></span></div></div>
+<span class="section-title spaced">Upstream proxy</span><input type="text" class="text-field" data-set="upstream_proxy" placeholder="socks5://host:port" /><span class="note" data-hint="Left empty, traffic leaves through the selected protocol only.">Left empty, traffic leaves through the selected protocol only.</span><span id="proxy-validation" class="note validation-error"></span></div></div>
 <div id="settings-1" class="setting-group"><div class="card tight">
 <span class="section-title spaced">TUN</span>
                 <div class="row"><span class="label">TUN engine</span><select id="tun-engine-select" class="text-field wide" data-set="tun_engine"></select></div>
@@ -77,8 +77,8 @@
 <div class="row"><span class="label">MTU (bytes)</span><input type="text" class="text-field narrow" data-set="tun_mtu" value="1500" /><span id="mtu-validation" class="note validation-error"></span></div>
 				<div class="row"><span class="label">Per-app split tunneling</span><button id="app-route-open">Select apps</button></div>
 <div class="row"><span class="label">Destination split tunneling</span><button id="destination-open">Add destination</button></div>
-<div class="row"><span class="label">Exclude private IPs</span><div class="toggle" data-set="tun_exclude_private"><span class="toggle-track"><span class="knob"></span></span></div></div>
-				<div class="row" id="tun-dns-firewall-row"><span class="label">DNS firewall</span><div class="toggle" data-set="dns_firewall"><span class="toggle-track"><span class="knob"></span></span></div></div>
+<div class="row"><span class="label">Exclude private IPs</span><div class="toggle" data-hint="Keeps traffic to your own network -- printers, routers, other machines at home -- off the tunnel." data-set="tun_exclude_private"><span class="toggle-track"><span class="knob"></span></span></div></div>
+				<div class="row" id="tun-dns-firewall-row"><span class="label">DNS firewall</span><div class="toggle" data-hint="Answers DNS only through the tunnel, so a look-up cannot leave around it and say where you are going." data-set="dns_firewall"><span class="toggle-track"><span class="knob"></span></span></div></div>
 				<div class="row" id="tun-leak-guard-row"><span class="label">Leak guard</span><div class="toggle" data-set="tun_leak_guard"><span class="toggle-track"><span class="knob"></span></span></div></div>
 				<div class="row" id="tun-buffer-validation-row"><span id="buffer-validation" class="note validation-error"></span></div><div class="row" id="tun-tcp-auto-row"><span class="label">TCP auto-tuning</span><div class="toggle" data-set="tun_tcp_auto_tuning"><span class="toggle-track"><span class="knob"></span></span></div></div>
 			</div></div>
@@ -88,11 +88,11 @@
 				<div class="row"><span class="label">HTTP listener</span><div class="row-inline"><input type="text" class="text-field port" data-set="http_port" value="1820" /><div class="toggle on" data-set="http_enabled"><span class="toggle-track"><span class="knob"></span></span></div></div></div>
 			</div><div class="card tight">
 <span class="section-title">Aether transport (WARP)</span>
-				<div class="row section-explanation"><span class="note">These options apply to Aether routes, including WireGuard and MASQUE.</span></div>
-				<div class="row"><span class="label">ECH</span><div class="toggle" data-set="ech_enabled"><span class="toggle-track"><span class="knob"></span></span></div></div>
+				<div class="row section-explanation"><span class="note" data-hint="These options apply to Aether routes, including WireGuard and MASQUE.">These options apply to Aether routes, including WireGuard and MASQUE.</span></div>
+				<div class="row"><span class="label">ECH</span><div class="toggle" data-hint="Encrypted Client Hello: hides the name of the site being reached from anything on the path." data-set="ech_enabled"><span class="toggle-track"><span class="knob"></span></span></div></div>
 				<div class="row" id="ech-domain-row"><span class="label">ECH domain</span><input type="text" class="text-field wide" data-set="ech_domain" placeholder="cloudflare-ech.com" /></div>
 <div class="row" id="ech-dns-row"><span class="label">ECH resolver</span><input type="text" class="text-field wide" data-set="ech_dns" placeholder="udp://1.1.1.1 | https:// DoH" /></div>
-				<div class="row"><span class="label">Quick reconnect</span><div class="toggle" data-set="quick_reconnect"><span class="toggle-track"><span class="knob"></span></span></div></div>
+				<div class="row"><span class="label">Quick reconnect</span><div class="toggle" data-hint="Reuses the last working path when the session drops, instead of negotiating one from the start." data-set="quick_reconnect"><span class="toggle-track"><span class="knob"></span></span></div></div>
 				<div class="row"><span class="label">Inner WireGuard endpoint</span><input type="text" class="text-field wide" data-set="gool_inner" placeholder="auto (ip:port)" /></div>
 <div class="row"><span class="label">Performance profile</span><select class="text-field wide" data-set="sys_profile"><option value="0">Auto</option><option value="1">Low</option><option value="2">Medium</option><option value="3">High</option></select></div>
 <div class="row"><span class="label">Aether engine log level</span><select class="text-field wide" data-set="engine_log"><option value="0">Off</option><option value="1">Error</option><option value="2">Warn</option><option value="3">Info</option><option value="4">Debug</option><option value="5">Trace</option></select></div>

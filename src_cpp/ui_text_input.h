@@ -195,13 +195,35 @@ inline void TextWrapped(const char* format, ...) {
 
 // Tooltips must be bounded by the actual viewport, not an unwrapped URL or
 // desktop-sized text estimate. Long words/URLs are broken by ImGui itself.
+//
+// A tooltip window is not a popup as far as Dear ImGui's rounding is concerned:
+// BeginTooltip() sets ImGuiWindowFlags_Tooltip but not ImGuiWindowFlags_Popup,
+// so the window styles its corners with ImGuiStyleVar_WindowRounding -- and the
+// page pushes that to 0 for the root window it draws into. Every hint therefore
+// came out with square corners over a page of round ones, and the sponsor card's
+// blue ImGuiCol_Border (pushed while the card is drawn) came along with it on
+// the one tooltip opened inside that scope, as a blue outline around nothing
+// else on the screen. So the tooltip states its own surface: the card radius,
+// the panel tone at full strength (BeginTooltipEx has already multiplied the
+// style's alpha by 0.6, which made a dark page's hint grey and see-through),
+// and the hairline the design system uses instead of a coloured border.
 inline void TooltipV(const char* format, va_list args) {
     const float viewport_width = ImGui::GetWindowViewport()->WorkSize.x;
     const auto& style = ImGui::GetStyle();
     const float outer_width = std::max(1.0f, viewport_width - 16.0f);
+    const ImVec2 padding(10.0f, 8.0f);
     const float wrap_width = std::max(1.0f, std::min(ImGui::GetFontSize() * 35.0f,
-        outer_width - style.WindowPadding.x * 2.0f - style.WindowBorderSize * 2.0f));
+        outer_width - padding.x * 2.0f - 1.0f * 2.0f));
     ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(outer_width, FLT_MAX));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, fcae_paint::radius::kCard);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, padding);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, fcae_paint::space::kHairline);
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, ImGui::ColorConvertU32ToFloat4(fcae_paint::col_surface()));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImGui::ColorConvertU32ToFloat4(fcae_paint::col_outline_soft()));
+    // The background alpha BeginTooltipEx() decided on from the style's own
+    // PopupBg no longer describes the background this tooltip now paints, so it
+    // is replaced, not multiplied onto it.
+    ImGui::SetNextWindowBgAlpha(1.0f);
     if (ImGui::BeginTooltip()) {
         ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + wrap_width);
         const char* text;
@@ -211,6 +233,8 @@ inline void TooltipV(const char* format, va_list args) {
         ImGui::PopTextWrapPos();
         ImGui::EndTooltip();
     }
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar(3);
 }
 inline void Tooltip(const char* format, ...) {
     va_list args; va_start(args, format); TooltipV(format, args); va_end(args);
@@ -218,6 +242,54 @@ inline void Tooltip(const char* format, ...) {
 inline void ItemTooltip(const char* format, ...) {
     if (!ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) return;
     va_list args; va_start(args, format); TooltipV(format, args); va_end(args);
+}
+
+// The two small marks a text control puts on itself when the pointer is over
+// it, drawn here rather than as widgets: both have to sit inside a rectangle
+// that belongs to something else (a log row, a textarea's corner), and a widget
+// there would take the press the text underneath needs.
+namespace Detail {
+/// Where the mark sits in `bounds`, inset by one unit of `inset`.
+inline ImVec2 CornerMarkPos(const ImVec2& bounds_min, const ImVec2& bounds_max, float size, float inset) {
+    return ImVec2(std::max(bounds_min.x, bounds_max.x - inset - size),
+                  bounds_min.y + std::max(0.0f, ((bounds_max.y - bounds_min.y) - size) * 0.5f));
+}
+/// Two sheets of paper, one behind the other: the copy mark, drawn the way the
+/// RmlUi page's `.log-copy-mark` is drawn (two rounded outlines, no glyph), so
+/// the same affordance looks the same on both layers. Hairlines, not a filled
+/// shape: it sits inside text, and a solid mark there reads as a character.
+inline void DrawCopyMark(ImDrawList* draw, const ImVec2& pos, float size, ImU32 colour) {
+    if (!draw || size <= 2.0f) return;
+    const float sheet = size * 0.72f, offset = size * 0.22f;
+    const ImVec2 back(pos.x + offset, pos.y);
+    const ImVec2 front(pos.x, pos.y + offset);
+    draw->AddRect(back, ImVec2(back.x + sheet, back.y + sheet), colour, 2.0f, 0, 1.2f);
+    draw->AddRect(front, ImVec2(front.x + sheet, front.y + sheet), colour, 2.0f, 0, 1.2f);
+}
+inline void DrawCopyTick(ImDrawList* draw, const ImVec2& pos, float size, ImU32 colour) {
+    if (!draw || size <= 2.0f) return;
+    const ImVec2 a(pos.x, pos.y + size * 0.52f);
+    const ImVec2 b(pos.x + size * 0.36f, pos.y + size * 0.88f);
+    const ImVec2 c(pos.x + size * 0.96f, pos.y + size * 0.16f);
+    draw->AddLine(a, b, colour, 1.6f);
+    draw->AddLine(b, c, colour, 1.6f);
+}
+} // namespace Detail
+
+/// Whether the pointer is a finger rather than a mouse on this frame.
+///
+/// RmlUi does not tell its elements that a press came from a touch at all (it
+/// converts one to a left mouse press), and Dear ImGui says so only on the
+/// frame of the press. Both of the marks below therefore ask this, which also
+/// treats the platforms whose only pointer is a finger as one.
+inline bool PointerIsTouch() {
+    const ImGuiIO& io = ImGui::GetIO();
+#if defined(ANDROID) || defined(FCAE_IOS)
+    (void)io;
+    return true;
+#else
+    return io.MouseSource == ImGuiMouseSource_TouchScreen;
+#endif
 }
 // Keep native, keyboard-accessible TextLink items on each visual line rather
 // than shrinking long URLs to unreadable text. The original URL is untouched.

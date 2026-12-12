@@ -91,6 +91,11 @@ struct UiState
     bool logging = true;
     int ip_version = 0; // 0 = IPv4, 1 = IPv6, 2 = dual stack
     std::string upstream_proxy;
+    /// What the sponsor card does when it is pressed, in words, for the hint on
+    /// it: an advertisement on this page opens a website, and nothing on the
+    /// card says that. Written by UpdateSponsorCard() because it depends on
+    /// whether there is more than one campaign to swipe between.
+    std::string sponsor_hint;
 };
 
 UiState g_state;
@@ -117,6 +122,41 @@ void UpdateTransportLine(Rml::ElementDocument* document);
 /// has to run for a live page: the rebuild puts the newest line at the bottom
 /// and the offset follows it.
 void ScrollLogToTail(Rml::Element* panel);
+
+/// Where the pointer last was, in physical pixels.
+///
+/// RmlUi keeps the mouse position to itself (Context has the hover element and
+/// the interaction state, and no position), so the hint follows the pointer
+/// through the events the document already receives: every move carries
+/// `mouse_x`/`mouse_y`, and a pointer that has stopped moving is still at the
+/// last place it moved to. A touch move arrives here too -- RmlUi turns one into
+/// a mouse move -- which is why the hint can be dismissed by a press anywhere
+/// without needing a second source of position.
+class PointerTracker : public Rml::EventListener
+{
+public:
+    void ProcessEvent(Rml::Event& event) override
+    {
+        position.x = event.GetParameter("mouse_x", position.x);
+        position.y = event.GetParameter("mouse_y", position.y);
+        seen = true;
+    }
+    Rml::Vector2f position{0.0f, 0.0f};
+    bool seen = false;
+};
+
+static PointerTracker g_pointer_tracker;
+
+/// The application's tooltip, for the several things on these pages that are
+/// explained by a sentence somewhere else: the `.note` spans under a setting,
+/// the `title` an element has carried since the markup was written (RmlUi
+/// ignores `title` entirely -- it has no tooltip at all), a `data-hint` put on a
+/// control whose label does not say what it does, and the sponsor card.
+///
+/// Declared here because every page's update calls it, the way they call
+/// UpdateTransportLine(); defined with the page updates below.
+void TickHint(Rml::ElementDocument* document, double now);
+
 
 // Defined with the binder below; the page handler above calls it so that a
 // control drawn from AppState (the slider's fill) is redrawn whenever the page
@@ -263,6 +303,10 @@ public:
             Rml::Element* clicked = event.GetTargetElement();
             if (clicked && clicked->GetTagName() == "scrollbar")
                 return;
+            // The copy mark takes its own presses: a press on it copies the row
+            // and must not also start a selection behind it.
+            if (clicked && clicked->IsClassSet("log-copy-mark"))
+                return;
             host_button_down = true;
             Begin(index, Caret(row, XInside(event, row)));
             press_time = std::chrono::steady_clock::now();
@@ -283,6 +327,52 @@ public:
             Extend(index, Caret(row, XInside(event, row)));
             Apply();
         }
+    }
+
+    /// Where the copy mark belongs this frame, from the pointer the host passes
+    /// in -- called once per frame, before the page is updated.
+    ///
+    /// The mark is a button in all but name: two hairlines of a sheet of paper
+    /// at the row's right edge, which copy that one line when they are pressed,
+    /// and which go away with the pointer. It lives in the markup rather than in
+    /// a paint call because this layer has no second pass over the document -- a
+    /// row's contents are written by UpdateLogs() and drawn by RmlUi, and there
+    /// is nowhere in between to paint into.
+    ///
+    /// A mouse has a pointer that rests, so the mark follows the row under it. A
+    /// finger has none: it is either touching the page or not touching it at
+    /// all, so the mark appears when a press on a row is held (300ms, half of
+    /// the 550ms that turns the same press into a selection of the row) and goes
+    /// when the finger lifts. Both are the same rule -- "the row the pointer is
+    /// on" -- read from two different pointers.
+    ///
+    /// Returns true when the row changed, which is what makes the caller rewrite
+    /// the panel; a mark that does not move costs nothing.
+    bool TickCopyMark(Rml::Context* context, Rml::Element* panel)
+    {
+        int row = -1;
+        if (context && panel)
+        {
+            if (dragging && !moved && press_time.time_since_epoch().count() != 0 &&
+                std::chrono::steady_clock::now() - press_time >= std::chrono::milliseconds(300))
+                row = anchor_row;                       // a finger, held on a row
+            else if (!context->IsMouseInteracting() && !dragging)
+            {
+                Rml::Element* hovered = context->GetHoverElement();
+                for (Rml::Element* element = hovered; element && element != panel;
+                     element = element->GetParentNode())
+                {
+                    if (!element->IsClassSet("log-line"))
+                        continue;
+                    row = IndexOf(element);
+                    break;
+                }
+            }
+        }
+        if (row == copy_row)
+            return false;
+        copy_row = row;
+        return true;
     }
 
     /// Ends the gesture and takes what it covered.
@@ -351,6 +441,9 @@ public:
     /// What the last gesture copied, so the footer can say so next to the
     /// buttons the way the Dear ImGui page does.
     std::string copied;
+    /// The row the copy mark is on, or -1. Read by UpdateLogs(), which writes the
+    /// mark into the markup it is building.
+    int copy_row = -1;
 
 private:
     void Clear()
@@ -615,6 +708,34 @@ public:
             return;
         }
         Rml::Element* target = event.GetTargetElement();
+        // The copy mark on a log row: the press belongs to it, not to the
+        // selection under it. Only the mark itself or its own box counts -- it
+        // has no children, and walking further up would turn the whole panel
+        // into a copy button.
+        if (target && target->IsClassSet("log-copy-mark"))
+        {
+            for (Rml::Element* row = target->GetParentNode(); row; row = row->GetParentNode())
+            {
+                if (!row->IsClassSet("log-line"))
+                    continue;
+                Rml::ElementList kids;
+                row->GetElementsByClassName(kids, "log-text");
+                const Rml::String line = kids.empty() ? Rml::String() : kids[0]->GetInnerRML();
+                if (!line.empty())
+                {
+                    fcae_rmlui::CopyToClipboard(line.c_str());
+                    if (Rml::Element* status = document ? document->GetElementById("log-follow") : nullptr)
+                    {
+                        status->SetInnerRML("copied");
+                        status->SetClass("copied", true);
+                    }
+                }
+                event.StopPropagation();
+                ui_request_redraw();
+                return;
+            }
+            return;
+        }
         Rml::Element* button = target;
         while (button && button->GetId() != "log-clear" && button->GetId() != "log-copy"
                && button->GetId() != "auto-scroll")
@@ -1164,6 +1285,9 @@ public:
 
         document->Show();
         document->AddEventListener("keydown", &g_emoji_editor_keys, true);
+        // Where the pointer is, for the hint: see PointerTracker.
+        g_pointer_tracker.seen = false;
+        document->AddEventListener("mousemove", &g_pointer_tracker);
         WireNavigation();
         WireHomeControls();
         WireSponsorControls();
@@ -1544,6 +1668,12 @@ private:
             panel->AddEventListener("wheel", &log_action);
             panel->AddEventListener("mousescroll", &log_action);
         }
+        // The copy mark the rows carry. A press on it takes the whole line, and
+        // nothing else on the panel listens for it: the selection listener
+        // ignores a press that starts on the mark, so the two gestures cannot
+        // both claim one press.
+        if (Rml::Element* panel = document->GetElementById("log-panel"))
+            panel->AddEventListener("click", &log_action);
         log_actions.clear();
         for (const char* id : { "log-clear", "log-copy", "auto-scroll" })
             if (Rml::Element* button = document->GetElementById(id))
@@ -1784,13 +1914,10 @@ private:
                 if (target && target->HasAttribute("data-transport")) {
                     const int value = target->GetAttribute<int>("data-transport", -1);
                     event.StopPropagation();
-                    // The keyboard presses the name, where a pointer press has
-                    // to land as well: the empty part of the row is not a
-                    // choice, and the click handler takes no press on the row.
-                    Rml::Element* name = target->QuerySelector(".protocol-name");
-                    if (!name) return;
+                    // The keyboard presses the row the pointer would press: one
+                    // rule for both inputs, and it is the row, not a span on it.
                     Rml::Dictionary params;
-                    name->DispatchEvent("click", params);
+                    target->DispatchEvent("click", params);
                     if (auto* list = document->GetElementById("protocol-list")) {
                         const Rml::String selector = "[data-transport='" + Rml::String(std::to_string(value)) + "']";
                         if (auto* updated = list->QuerySelector(selector)) updated->Focus();
@@ -2106,12 +2233,16 @@ private:
                 row = row->GetParentNode();
             if (row && row->HasAttribute("data-transport"))
             {
-                // Only the name chooses the route. The row is as wide as the
-                // list and the name does not stretch across it, so a press on
-                // the empty part of the row -- or on the result printed at its
-                // far end -- is not a choice and leaves everything as it was.
-                // The keyboard path presses the name too: one rule for both.
-                if (!clicked || !clicked->IsClassSet("protocol-name")) return;
+                // The whole card chooses the route: the name, the empty part of
+                // the row beside it, the result printed at its far end and the
+                // card's own border. It used to be the name alone, on the
+                // reasoning that the rest of the row was not the control -- but
+                // the card is drawn as one target, it highlights as one target
+                // when it is chosen, and a press on nine tenths of it doing
+                // nothing reads as a dead control, not as care. Test, the group
+                // headings and the chain rows are separate elements and have
+                // already returned above, so a press that reaches here is a
+                // press on the route.
                 apply_transport(std::atoi(row->GetAttribute<Rml::String>("data-transport", "0").c_str()));
                 ui_save_config();
                 menu_open.clear();
@@ -2865,6 +2996,11 @@ void UpdateSponsorCard(Rml::ElementDocument* document)
     const std::string count = campaign && info.campaign_count > 1
         ? std::to_string(info.campaign_count) + " sponsors" : "";
     text(document->GetElementById("sponsor-count"), count.c_str());
+    // The same two sentences the Dear ImGui card shows when it is hovered, so
+    // the two layers explain the card the same way.
+    g_state.sponsor_hint = info.campaign_count > 1
+        ? "Click to open, drag to change sponsor"
+        : "Click to open sponsor website";
 
     auto media = [&](const char* id, int slot, const uint8_t* pixels, size_t bytes,
                      uint32_t width, uint32_t height, uint64_t generation, uint8_t opacity,
@@ -3029,6 +3165,180 @@ void UpdateTransportLine(Rml::ElementDocument* document)
     }
     line->SetInnerRML(chain);
 }
+
+// --------------------------------------------------------------- the hint --
+//
+// RmlUi has no tooltips. `title` is not one of the attributes it reads (the
+// question was asked upstream and answered "not planned"), and there is no
+// tooltip element to put in a document -- so the application owns one element,
+// #fcae-hint, and moves it to whatever needs explaining.
+//
+// What needs explaining is written in three places, and all three are read here:
+//   data-hint   a sentence for a control whose label does not say what it does;
+//   title       what the markup has carried since it was written, which until
+//               now did nothing at all on this layer;
+//   .note       the small print under a setting, which is the explanation of the
+//               control above it -- hovering the line of type is the same as
+//               hovering the setting it is about, and the hint shows the note
+//               where it can be read while the control stays visible.
+// The sponsor card is the fourth case: it is an advertisement that opens a
+// website, and nothing on it says so. That text is assembled at UpdateSponsorCard
+// time, because it depends on whether there is more than one campaign.
+//
+// The rules are the ones every desktop tooltip follows, and they matter on a
+// page that scrolls under the pointer: a rest of a moment before the hint
+// appears (a hint that flashes under a pointer on its way past is noise), no
+// hint at all while a finger is down (the press is the gesture there), the hint
+// follows the pointer once it is up so it never hides the thing it explains, and
+// it is clamped inside the page so a hint for something at the edge is still
+// readable.
+static std::string s_hint_target;      // what the pointer is explaining, by identity
+static double s_hint_since = 0.0;      // when that started, for the rest
+static bool s_hint_shown = false;
+static std::string s_hint_text;
+static Rml::Element* s_hint_element = nullptr;
+static Rml::Vector2f s_hint_size(0.0f, 0.0f);
+
+/// How long the pointer has to rest on something before it is explained.
+static const double kHintDelaySeconds = 0.5;
+
+static void HintHide()
+{
+    if (s_hint_element && s_hint_shown)
+        s_hint_element->SetClass("hidden", true);
+    s_hint_shown = false;
+}
+
+/// The sentence the hovered element is explained by, or nothing.
+///
+/// The walk up the tree is what makes this work without decorating the document:
+/// the pointer is over a `<span>` inside a toggle, a `<b>` inside a note, a line
+/// of a sponsor card. The nearest ancestor that has something to say answers for
+/// all of them, which is also how a tooltip is expected to behave.
+static std::string HintFor(Rml::Element* hovered)
+{
+    for (Rml::Element* element = hovered; element; element = element->GetParentNode())
+    {
+        if (element->GetId() == "fcae-hint")
+            return std::string();
+        Rml::String text = element->GetAttribute<Rml::String>("data-hint", "");
+        if (text.empty())
+        {
+            // The sponsor card changes what it says about itself, so it is asked
+            // first: a campaign that never wrote a hint of its own still has its
+            // card explained, because opening a website is not a thing the card
+            // says it does.
+            if (element->GetId() == "sponsor-body")
+                text = g_state.sponsor_hint;
+            else
+                text = element->GetAttribute<Rml::String>("title", "");
+        }
+        if (!text.empty())
+            return std::string(text.c_str());
+    }
+    return std::string();
+}
+
+/// Where the pointer is, which is where the hint is put -- unless a finger is
+/// down, when there is no hint at all.
+static bool HintPointer(Rml::Context* context, Rml::Vector2f& position)
+{
+    if (!context || context->IsMouseInteracting() || !g_pointer_tracker.seen)
+        return false;
+    position = g_pointer_tracker.position;
+    return true;
+}
+
+void TickHint(Rml::ElementDocument* document, double now)
+{
+    if (!document)
+        return;
+    if (!s_hint_element || s_hint_element->GetOwnerDocument() != document)
+    {
+        s_hint_element = document->GetElementById("fcae-hint");
+        s_hint_shown = false;
+        s_hint_size = Rml::Vector2f(0.0f, 0.0f);
+        s_hint_target.clear();
+    }
+    if (!s_hint_element)
+        return;
+
+    // The context the hint draws in is the document's own; asking the document
+    // keeps this code independent of the host object, which is defined below it.
+    Rml::Context* const context = document->GetContext();
+    Rml::Vector2f pointer(0.0f, 0.0f);
+    if (!HintPointer(context, pointer))
+    {
+        s_hint_target.clear();
+        HintHide();
+        return;
+    }
+
+    Rml::Element* hovered = context ? context->GetHoverElement() : nullptr;
+    const std::string text = HintFor(hovered);
+    // The identity of what is being explained, not the pointer's position: the
+    // pointer resting inside one toggle must not restart the wait every frame,
+    // while moving to the next row must.
+    std::string target;
+    if (hovered && !text.empty())
+    {
+        char key[64];
+        std::snprintf(key, sizeof(key), "%p", static_cast<void*>(hovered));
+        target = key;
+    }
+    if (target != s_hint_target)
+    {
+        s_hint_target = target;
+        s_hint_since = now;
+        s_hint_text = text;
+        HintHide();
+        if (target.empty())
+            return;
+    }
+    if (target.empty())
+        return;
+    if (!s_hint_shown && now - s_hint_since < kHintDelaySeconds)
+        return;
+    if (context && context->IsMouseInteracting())
+    {
+        // A press under a hint that is already up: the hint goes, so the press
+        // lands on what it was explaining and not on an explanation of it.
+        s_hint_target.clear();
+        HintHide();
+        return;
+    }
+    if (!s_hint_shown)
+    {
+        // The markup is written once per hint, not once per frame: SetInnerRML
+        // dirties the element's layout, and a hint that re-dirties its own layout
+        // every frame is a hint that never settles.
+        s_hint_element->SetInnerRML(Rml::String(s_hint_text.c_str()));
+        s_hint_element->SetClass("hidden", false);
+        s_hint_shown = true;
+    }
+    // Measured every frame while it is up -- after the frame that first shows it,
+    // when the box exists -- so a longer sentence never keeps the shorter one's
+    // width, and placed below and to the right of the pointer, inside the page.
+    // The offset properties are in physical pixels, which is what a laid-out
+    // measurement is in; `dp` here would be multiplied by the ratio a second time.
+    s_hint_size = Rml::Vector2f(static_cast<float>(s_hint_element->GetOffsetWidth()),
+                                static_cast<float>(s_hint_element->GetOffsetHeight()));
+    const Rml::Vector2i dimensions = context ? context->GetDimensions() : Rml::Vector2i(0, 0);
+    const float margin = 8.0f * g_pixel_ratio;
+    const float gap = 12.0f * g_pixel_ratio;
+    if (s_hint_size.x > 0.0f && s_hint_size.y > 0.0f && dimensions.x > 0 && dimensions.y > 0)
+    {
+        const float max_x = Rml::Math::Max(margin,
+            static_cast<float>(dimensions.x) - s_hint_size.x - margin);
+        const float max_y = Rml::Math::Max(margin,
+            static_cast<float>(dimensions.y) - s_hint_size.y - margin);
+        const float x = Rml::Math::Clamp(pointer.x + gap, margin, max_x);
+        const float y = Rml::Math::Clamp(pointer.y + gap, margin, max_y);
+        s_hint_element->SetProperty("left", Rml::String(std::to_string(x) + "px"));
+        s_hint_element->SetProperty("top", Rml::String(std::to_string(y) + "px"));
+    }
+}
+
 
 void BuildTransportDialog(Rml::ElementDocument* document)
 {
@@ -3566,10 +3876,15 @@ void UpdateLogs(Rml::ElementDocument* document, LogSelection* selection)
     // and the selection listener attached to nothing.
     static uint64_t rendered_revision = ~0ull;
     static Rml::ElementDocument* rendered_document = nullptr;
-    if (revision == rendered_revision && document == rendered_document)
+    // The copy mark is the second reason to rebuild: it moves as the pointer
+    // moves, and a row that is already on screen still has to gain or lose it.
+    static bool mark_rendered = false;
+    const bool mark_now = selection && selection->copy_row >= 0;
+    if (revision == rendered_revision && document == rendered_document && mark_now == mark_rendered)
         return;
     rendered_revision = revision;
     rendered_document = document;
+    mark_rendered = mark_now;
 
     // One <div class="log-line"> per entry, so the panel scrolls like a list.
     // Log text is data: it is escaped so a message containing markup stays text.
@@ -3591,6 +3906,35 @@ void UpdateLogs(Rml::ElementDocument* document, LogSelection* selection)
         markup += "</span><span class=\"log-text\">";
         markup += escaped;
         markup += "</span></div>";
+    }
+    // The copy mark belongs to the row the pointer was last seen over. It is put
+    // in the same build as the rows -- it is markup, not paint -- and the
+    // selection host is the only part of this file that watches the pointer.
+    if (selection && selection->copy_row >= 0 && selection->copy_row < (int)lines.size())
+    {
+        // Placed by walking the rows of the markup just built: the row order is
+        // the line order, which is what the selection already indexes by. The
+        // mark goes before the closing tag of the row it belongs to, positioned
+        // at the row's right edge by the stylesheet.
+        const std::string needle = "<div class=\"log-line\">";
+        size_t cursor = 0;
+        int row = 0;
+        while (cursor < markup.size() && row <= selection->copy_row)
+        {
+            const size_t start = markup.find(needle, cursor);
+            if (start == Rml::String::npos)
+                break;
+            const size_t end = markup.find("</div>", start);
+            if (end == Rml::String::npos)
+                break;
+            if (row == selection->copy_row)
+            {
+                markup.insert(end, "<span class=\"log-copy-mark\" aria-label=\"Copy this line\"></span>");
+                break;
+            }
+            cursor = end + 6;
+            ++row;
+        }
     }
     panel->SetInnerRML(markup);
 
@@ -3902,7 +4246,16 @@ void Frame(double delta_time)
     // left to an event. A pointer that is not down is the answer either way,
     // and it is the same answer for a finger and for a mouse.
     if (g_state.page == 2)
+    {
         g_host.pages.LogSelectionHost().Tick(g_host.context->IsMouseInteracting());
+        // Where the copy mark belongs, from the pointer this frame. The panel is
+        // rebuilt below in UpdateLogs() when it moves, which is the same pass
+        // that writes the rows it sits on.
+        if (Rml::ElementDocument* document = g_host.pages.Get())
+            if (g_host.pages.LogSelectionHost().TickCopyMark(
+                    g_host.context, document->GetElementById("log-panel")))
+                ui_request_redraw();
+    }
 
     // Content first, layout second.
     //
@@ -4017,6 +4370,12 @@ void Frame(double delta_time)
     }
 
     g_host.context->Update();
+
+    // The hint, after the layout and before the paint: it needs the page's
+    // boxes to know how big its own box is, and it moves the box it just
+    // measured, so the next update lays it out where this frame drew it.
+    if (Rml::ElementDocument* document = g_host.pages.Get())
+        TickHint(document, Now());
 
     // The log's follow state is read from the panel the update has just laid
     // out: the offset and the content height are only meaningful once RmlUi has

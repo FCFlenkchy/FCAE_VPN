@@ -1055,6 +1055,30 @@ input.text-field.narrow {
 
 .log-line.err .text, .log-line.err .log-text { color: #ffb3ac; }
 
+/* The copy mark: a sheet of paper at the row's right edge, while the pointer is
+   over the row. It is drawn from two borders rather than from a glyph, because
+   the document's font is the log's monospace face, which has no such character
+   -- and RmlUi has no icon font here. Pressing it copies the whole line, which
+   is the one thing a reader wants from a log they cannot select with a finger
+   drag (that drag scrolls, see LogSelection). #log-panel is the positioned
+   ancestor the rows are inside, so the mark stays put while the panel scrolls. */
+.log-line .log-copy-mark {
+	display: block;
+	/* RmlUi draws a box's border inside its box, so 16dp of box is 13dp of
+	   paper; the two innermost corners are rounded, like the mark the Dear ImGui
+	   page draws with AddRect. */
+	position: absolute;
+	right: 6dp;
+	top: 4dp;
+	width: 16dp;
+	height: 16dp;
+	box-sizing: border-box;
+	border: 1.5dp solid #7f93b0;
+	border-radius: 3dp;
+	cursor: pointer;
+}
+.log-line .log-copy-mark:hover { border-color: #9cc8ff; background: rgba(77, 156, 245, 22%); }
+
 #log-footer {
 	display: flex;
 	flex-direction: row;
@@ -2686,17 +2710,21 @@ select selectbox { max-height: 240dp; overflow-y: auto; }
 
 /* Compact, outlined route cards. Override the broad phone button rule
    explicitly: it otherwise silently inflates these tests to 44px. */
-#protocol-list .protocol-config-card { display: block; width: 100%; box-sizing: border-box; margin: 4dp 0; border: 1dp #55728e; border-radius: 6dp; padding: 2dp 3dp 4dp; }
+#protocol-list .protocol-config-card { display: block; width: 100%; box-sizing: border-box; margin: 4dp 0; border: 1dp #55728e; border-radius: 6dp; padding: 2dp 3dp 4dp; cursor: pointer; }
+/* The card is the target, so the card answers the pointer: the whole of it, not
+   only the name on it. The chosen card keeps its own fill; the one under the
+   pointer borrows it at a quarter strength, which is the same blue at the same
+   shape -- a hint of what pressing it does, not a second selection. */
+#protocol-list .protocol-config-card:hover { background: rgba(118, 184, 250, 10%); border-color: #76b8fa; }
 #protocol-list .menu-item span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* The test result sits beside the route name it was measured for: the result
    keeps its own width at the far end of the row and is coloured by its outcome
    -- green "400ms" when the route answered, red "-1ms" when it did not. It used
    to sit next to the Test button under the name, in the row's own text colour.
-   The name itself is only as wide as its text (and is cut with an ellipsis when
-   the row is too narrow): the row behind it stretches across the whole list,
-   and a press on that empty part -- or on the result -- must not choose the
-   route. Only the name does, so only the name shows the pointer. */
-#protocol-list .menu-item .protocol-name { flex: 0 1 auto; min-width: 0; cursor: pointer; }
+   The name is only as wide as its text (and is cut with an ellipsis when the row
+   is too narrow); the card around it is the target, which is why the pointer
+   belongs to the card and not to the name. */
+#protocol-list .menu-item .protocol-name { flex: 0 1 auto; min-width: 0; }
 #protocol-list .menu-item .protocol-ping { flex: none; margin-left: auto; padding-left: 10dp; overflow: visible; text-overflow: clip; font-weight: 400; font-size: 13dp; }
 #protocol-list .menu-item .protocol-ping.ok { color: #35d07f; }
 #protocol-list .menu-item .protocol-ping.failed { color: #f2564b; }
@@ -2871,3 +2899,34 @@ select selectvalue { white-space: nowrap; overflow: hidden; text-overflow: "..."
 #core-config-dialog, #app-route-overlay .account-dialog {
     width: 100%; height: 100%; max-width: 100%; max-height: 100%; border-radius: 0;
 }
+
+/* ------------------------------------------------------- hints (tooltips) -- */
+
+/* RmlUi has no tooltip of its own -- not for `title`, which it ignores, and
+   not for anything else -- so the host owns one: a single element in the
+   document, moved to whatever needs explaining and filled with that element's
+   own words. It never takes the pointer (`pointer-events: none`, so hovering it
+   is the same as hovering the page under it) and it is the last thing painted.
+
+   Round, because the page is: a hint is a card, and every card here is 16dp. It
+   is a hint drawn by the application, not a popup drawn by the system, so it
+   gets the same treatment as the panels it explains. */
+#fcae-hint {
+	position: absolute;
+	left: 0;
+	top: 0;
+	display: block;
+	z-index: 400;
+	box-sizing: border-box;
+	max-width: 320dp;
+	padding: 8dp 10dp;
+	border-radius: 12dp;
+	border-width: 1dp;
+	border-color: rgba(255, 255, 255, 9%);
+	background: #16203a;
+	color: #dfe7f5;
+	font-size: 13dp;
+	line-height: 18dp;
+	pointer-events: none;
+}
+#fcae-hint.hidden { display: none; }

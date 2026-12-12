@@ -4264,14 +4264,52 @@ void apply_transport(int transport) {
 // chain in each candidate snapshot. The native engine currently reserves idle
 // engines, so an attempt while connected fails rather than disturbing a VPN.
 namespace {
+// The batch a result belongs to. Every Test press starts a new one, and a
+// report from an older batch is dropped instead of printed: a batch that was
+// superseded cannot be cancelled inside Rust once its threads are running, so
+// its late answers arrive after the board was emptied for the new batch, and
+// without this they would refill it with results for routes this press did not
+// test. Incremented on the UI thread, read on the pool's threads.
+static std::atomic<uint32_t> s_route_test_generation{1};
+
 struct RouteTestJob {
-    int transport; void* handle; int backend; std::string text;
-    RouteTestJob(int t, void* h, int b, std::string value) : transport(t), handle(h), backend(b), text(std::move(value)) {}
+    int transport; void* handle; int backend; std::string text; uint32_t generation;
+    RouteTestJob(int t, void* h, int b, std::string value, uint32_t gen)
+        : transport(t), handle(h), backend(b), text(std::move(value)), generation(gen) {}
     RouteTestJob(const RouteTestJob&) = delete;
     RouteTestJob& operator=(const RouteTestJob&) = delete;
-    RouteTestJob(RouteTestJob&& other) noexcept : transport(other.transport), handle(other.handle), backend(other.backend), text(std::move(other.text)) { other.handle = nullptr; }
+    RouteTestJob(RouteTestJob&& other) noexcept : transport(other.transport), handle(other.handle), backend(other.backend), text(std::move(other.text)), generation(other.generation) { other.handle = nullptr; }
     ~RouteTestJob() { if (handle) fcae_test_route_discard(handle); }
 };
+
+/// Empties every place a result is kept, so a batch shows what it measured and
+/// nothing else.
+///
+/// A Test press used to add its answers to whatever was already on the board:
+/// the previous batch's numbers stayed beside the new ones, and a route that was
+/// not part of this press kept a number from a session days old, green, as if
+/// this run had produced it. Three places hold a result -- Rust's two maps and
+/// the two mirrors the pages draw from -- and all of them are cleared here. The
+/// saved copy is rewritten too: it is loaded at start-up, so leaving it alone
+/// would put the old numbers back at the next launch while the maps came up
+/// empty, and the two would disagree about the same route.
+static void clear_protocol_test_results() {
+    fcae_core_test::clear();
+    for (int i = 0; i < kCoreTransportBase; ++i) {
+        // -2 is the "never tested" value the pages already understand; a stored
+        // -2 therefore reads as untested and prints nothing.
+        fcae_route_test_result_put(i, -2);
+        g_app.builtin_ping_ms[i] = -2;
+    }
+    for (auto& entry : g_app.core_configs)
+        entry.last_test_ms = -2;
+    // The saved copy is rewritten here, before the batch exists, so the file
+    // matches the empty board; the log says so when it could not be written,
+    // because the next launch would otherwise put the old numbers back with
+    // nothing to explain them.
+    if (!save_config(true))
+        g_app.add_log(FCAE_LOG_WARN, "Cleared the test results, but could not save the config");
+}
 // State is owned by the UI thread except for the atomic completion/cancel flags.
 // An attempt owns its snapshots and drains the temporary supervisor before it
 // publishes completion. Cancel prevents further attempts and the final start.
@@ -4299,6 +4337,9 @@ static void on_route_test_result(uint32_t index, uint32_t ms, const char* error,
         }
         if (!context || index >= (*context)->size()) return;
         const RouteTestJob& job = (**context)[index];
+        // A batch that has since been superseded reports into an empty board:
+        // its numbers describe routes this press did not test.
+        if (job.generation != s_route_test_generation.load(std::memory_order_acquire)) return;
         const int64_t value = ms == UINT32_MAX ? -1 : (int64_t)ms;
         if (job.transport >= kCoreTransportBase)
             fcae_core_test::put({job.backend, job.text}, {value, error ? error : "Test failed"});
@@ -4319,6 +4360,12 @@ bool start_protocol_jobs(const std::vector<int>& transports, bool automatic = fa
         return false;
     }
     if (!fcae_core_test::try_begin()) return false;
+    // The lease is ours, so no other batch is running and no other batch can
+    // start: this is the one moment the board can be emptied without erasing a
+    // live run's results. Everything below this line belongs to the new batch,
+    // including the -1 a route that cannot even be prepared reports.
+    const uint32_t generation = s_route_test_generation.fetch_add(1, std::memory_order_acq_rel) + 1;
+    clear_protocol_test_results();
     const int old_backend = g_app.backend, old_protocol = g_app.protocol, old_selected = g_app.core_selected;
     const bool old_h2 = g_app.h2_enabled, old_auto = g_app.auto_route;
     std::vector<RouteTestJob> jobs;
@@ -4342,7 +4389,7 @@ bool start_protocol_jobs(const std::vector<int>& transports, bool automatic = fa
             cfg.psiphon.data_root_dir = psi_dir.empty() ? nullptr : psi_dir.c_str();
             cfg.psiphon.embedded_server_list = embedded.empty() ? nullptr : embedded.c_str();
             void* handle = nullptr;
-            RouteTestJob job{transport, nullptr, 0, {}};
+            RouteTestJob job{transport, nullptr, 0, {}, generation};
             if (transport >= kCoreTransportBase) {
                 const auto& entry = g_app.core_configs[(size_t)(transport - kCoreTransportBase)];
                 job.backend = AppState::core_backend_id(entry.backend); job.text = entry.text;
@@ -4435,10 +4482,12 @@ bool start_protocol_jobs(const std::vector<int>& transports, bool automatic = fa
                     if (value < 0 && message && *message) line += ": " + std::string(message);
                     g_app.add_log(value >= 0 ? FCAE_LOG_INFO : FCAE_LOG_WARN, line.c_str());
                 }
-                if (job.transport >= kCoreTransportBase) {
-                    fcae_core_test::put({job.backend,job.text},{value,message ? message : "Test failed"});
-                } else {
-                    fcae_route_test_result_put(job.transport,value);
+                if (job.generation == s_route_test_generation.load(std::memory_order_acquire)) {
+                    if (job.transport >= kCoreTransportBase) {
+                        fcae_core_test::put({job.backend,job.text},{value,message ? message : "Test failed"});
+                    } else {
+                        fcae_route_test_result_put(job.transport,value);
+                    }
                 }
                 ui_request_redraw();
                 if (automatic && value >= 0) { chosen = job.transport; break; }
@@ -6167,6 +6216,35 @@ static void render_core_editor() {
     if (text_height < 160.0f) text_height = 160.0f;
     changed |= UiText::InputTextMultiline("##core_text", s_core_text_buf.data(),
                                          s_core_text_buf.size(), ImVec2(-FLT_MIN, text_height), ImGuiInputTextFlags_WordWrap);
+    {
+        // The config box is a text control, so it is already selectable and
+        // Ctrl+C already works -- but a control holding a whole share link is
+        // most often read on a phone, where there is no Ctrl and no drag that
+        // does not scroll the box. The same mark the log rows carry sits in its
+        // top-right corner while the pointer is over it: one press and the whole
+        // config is on the clipboard. It is hit-tested rather than submitted, so
+        // it never takes the press that starts a selection, and it is drawn over
+        // the text area's own scrollbar end, which is empty space there.
+        const ImVec2 box_min = ImGui::GetItemRectMin();
+        const ImVec2 box_max = ImGui::GetItemRectMax();
+        const bool box_hot = ImGui::IsItemHovered();
+        const float mark_size = ImGui::GetTextLineHeight() * 0.9f;
+        const ImVec2 mark_min(box_max.x - mark_size - 10.0f, box_min.y + 8.0f);
+        const ImRect mark_rect(mark_min, ImVec2(mark_min.x + mark_size, mark_min.y + mark_size));
+        const bool mark_hot = box_hot && mark_rect.Contains(ImGui::GetIO().MousePos);
+        if (mark_hot) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        if (box_hot)
+            UiText::Detail::DrawCopyMark(ImGui::GetWindowDrawList(), mark_min, mark_size,
+                mark_hot ? IM_COL32(156, 200, 255, 255) : IM_COL32(127, 147, 176, 255));
+        if (mark_hot && ImGui::IsMouseClicked(0)) {
+            ImGui::SetClipboardText(s_core_text_buf.data());
+            // The box's own status line says what happened, where every other
+            // answer about this form already goes; no second message of its own.
+            snprintf(s_core_status, sizeof(s_core_status), "Config copied to the clipboard.");
+            s_core_status_error = false;
+        }
+        if (mark_hot) UiText::Tooltip("Copy this config");
+    }
     if (changed) core_config_check(s_core_editor_row);
     ImGui::BeginChild("##core_validation", ImVec2(0, status_height));
     UiText::TextColoredWrapped(s_core_status_error ? ImVec4(0.95f, 0.38f, 0.38f, 1.0f)
@@ -6773,8 +6851,47 @@ static void render_protocol_editor() {
             ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     };
     auto end_route_card = [] { ImGui::EndChild(); ImGui::PopStyleColor(2); ImGui::PopStyleVar(3); };
+    // True while the press being handled was a button inside a route card
+    // (the Test button) rather than the card itself: that press tests the route
+    // and must not also choose it. Reset per row, because a press belongs to one
+    // row.
+    bool s_route_card_pressed_excluded = false;
+    // The card is the choice, not just the line of type on it: the row is as
+    // wide as the dialog and most of it is empty, and a press on that emptiness
+    // used to do nothing at all. This is the RmlUi page's rule too -- there, the
+    // whole config card carries the route. It is submitted after the card's own
+    // contents (so the radio button and the Test button take their own presses
+    // first), and it covers the card's rectangle, so it only ever sees the parts
+    // nothing else claimed. The press that changes the draft and the press that
+    // presses Test therefore stay apart.
+    auto card_choice = [&](int transport) {
+        // The card's own box, not the last item's: this is called after the
+        // card's contents, when the last item is the Test button. The content
+        // region is used rather than the window rectangle because the card
+        // shrinks to its content: an item placed over the padding would count as
+        // content and the card would grow a little every frame.
+        const ImVec2 card_pos = ImGui::GetWindowPos();
+        const ImVec2 card_min(card_pos.x + ImGui::GetWindowContentRegionMin().x,
+                              card_pos.y + ImGui::GetWindowContentRegionMin().y);
+        const ImVec2 card_max(card_pos.x + ImGui::GetWindowContentRegionMax().x,
+                              card_pos.y + ImGui::GetWindowContentRegionMax().y);
+        const ImVec2 saved = ImGui::GetCursorScreenPos();
+        ImGui::SetCursorScreenPos(card_min);
+        ImGui::SetNextItemAllowOverlap();
+        const bool pressed = ImGui::InvisibleButton("##route_card_choice", ImVec2(card_max.x - card_min.x,
+            card_max.y - card_min.y), ImGuiButtonFlags_MouseButtonLeft);
+        const bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+        if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        if (pressed && !s_route_card_pressed_excluded && s_protocol_draft != transport) {
+            s_protocol_draft = transport;
+            changed = true;
+        }
+        ImGui::SetCursorScreenPos(saved);
+        return hovered;
+    };
     ImGui::PushID(-1); begin_route_card(s_protocol_draft == -1);
     changed |= fcae::RadioButton("Auto", &s_protocol_draft, -1);
+    card_choice(-1);
     end_route_card(); ImGui::PopID();
     ImGui::Spacing();
     // Saved configs read the way the settings list shows them: the ones added
@@ -6811,6 +6928,7 @@ static void render_protocol_editor() {
         // The position is the row's identity here: two saved configs may well
         // share a name, and a radio button's own id is its label.
         ImGui::PushID(i);
+        s_route_card_pressed_excluded = false;
         begin_route_card(s_protocol_draft == i);
         // The result of a test belongs beside the name it was measured for, in
         // the colour of its outcome: green "400ms" when the route answered, red
@@ -6838,9 +6956,16 @@ static void render_protocol_editor() {
         }
         ImGui::Indent();
         ImGui::BeginDisabled(fcae_core_test::busy());
-        if (fcae::SmallButton("Test")) ui_test_protocol(i);
+        // One press, one act: the card's own press covers the rest of the card
+        // and is submitted below, after this button, so Test is never also a
+        // choice of the route it tests.
+        if (fcae::SmallButton("Test")) {
+            ui_test_protocol(i);
+            s_route_card_pressed_excluded = true;
+        }
         ImGui::EndDisabled();
         ImGui::Unindent();
+        card_choice(i);
         end_route_card();
         ImGui::PopID();
     }
@@ -7437,7 +7562,7 @@ static void render_home_summary() {
             ImGui::SetCursorScreenPos(ImVec2(
                 link_left + std::max(0.0f, (link_right - link_left - cta_w) * 0.5f), header_text_y));
             if (ImGui::TextLink(cta)) open_link(sponsor_policy);
-            if (ImGui::IsItemHovered()) UiText::Tooltip("%s", sponsor_policy);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) UiText::Tooltip("%s", sponsor_policy);
             ImGui::PopFont();
             const float header_icon_y = header_min.y + kHeaderPadV;
             ImGui::SetCursorScreenPos(ImVec2(refresh_x, header_icon_y));
@@ -7539,7 +7664,7 @@ static void render_home_summary() {
                 }
                 sponsor_dragged = false;
             }
-            if (ImGui::IsItemHovered())
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
                 UiText::Tooltip(s_sponsor.campaign_count > 1
                     ? "Click to open, drag to change sponsor"
                     : "Click to open sponsor website");
@@ -7930,7 +8055,10 @@ static void render_home_transport_card()
         open_protocol_editor();
         ui_request_redraw();
     }
-    if (ImGui::IsItemHovered()) UiText::Tooltip("Choose the route and the exits it chains through");
+    // The page's own hint: only while the pointer rests, and away as soon as a
+    // press starts. Everything on this page that explains itself uses it.
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+        UiText::Tooltip("Choose the route and the exits it chains through");
     ImGui::SetCursorScreenPos(ImVec2(right_min.x, right_min.y));
     ImGui::SetNextItemWidth(field_w);
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(style.FramePadding.x,
@@ -7947,7 +8075,8 @@ static void render_home_transport_card()
         }
         ImGui::EndCombo();
     }
-    if (ImGui::IsItemHovered()) UiText::Tooltip("Connection mode");
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+        UiText::Tooltip("Connection mode");
     ImGui::PopStyleVar();
     ImGui::PopStyleVar();
 
@@ -7959,7 +8088,8 @@ static void render_home_transport_card()
         ui_request_redraw();
     }
     ImGui::PopStyleVar();
-    if (ImGui::IsItemHovered()) UiText::Tooltip("Connection listeners");
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+        UiText::Tooltip("Connection listeners -- the ports the session opened.");
     fcae_paint::SetSurfaceOpacity(g_app.ui_background_opacity);
     if (compact) { ImGui::PopStyleVar(); ImGui::PopFont(); }
 
@@ -9656,6 +9786,7 @@ void render_ui() {
                     UiText::InputText("TUN MTU (bytes)", g_app.tun_mtu, sizeof(g_app.tun_mtu));
                     ImGui::PopItemWidth();
                     fcae::Switch("Exclude private IPs", &g_app.tun_exclude_private);
+                    UiText::ItemTooltip("Keeps traffic to your own network -- printers, routers, other machines at home -- off the tunnel.");
     #if defined(ANDROID)
                     android_ui_render_routing();
     #else
@@ -9680,6 +9811,7 @@ void render_ui() {
                     if (fcae::Switch("DNS firewall", &g_app.dns_firewall)) {
                         save_config();
                     }
+                    UiText::ItemTooltip("Answers DNS only through the tunnel, so a look-up cannot leave around it and say where you are going.");
     #endif
     #if defined(_WIN32)
                     fcae::Switch("Leak guard", &g_app.tun_leak_guard);
@@ -9711,6 +9843,7 @@ void render_ui() {
                     listener_row("Aether HTTP", &g_app.http_enabled, &g_app.http_port, 1, 65535);
                     ImGui::Text("Transport Options");
                     fcae::Switch("ECH", &g_app.ech_enabled);
+                    UiText::ItemTooltip("Encrypted Client Hello: hides the name of the site being reached from anything on the path.");
                     if (g_app.ech_enabled) {
                         ImGui::PushItemWidth(260);
                         UiText::InputTextWithHint("ECH resolver", "udp://1.1.1.1 | tcp:// | https:// DoH",
@@ -10128,6 +10261,41 @@ void render_ui() {
                     const bool row_active = ImGui::IsItemActive();
                     const ImGuiIO& lio = ImGui::GetIO();
 
+                    // The copy mark, at the row's right edge while the pointer is
+                    // over the row. It is hit-tested by hand rather than
+                    // submitted as a widget: the row's Selectable owns the whole
+                    // row and has already taken this frame's press, so an item
+                    // added after it could be drawn but never pressed. A mouse
+                    // sees the mark under its pointer; a finger, which has no
+                    // resting pointer, sees it on the row it is holding -- the
+                    // same press that selects a line, 300ms before it does.
+                    const float mark_size = ImGui::GetTextLineHeight() * 0.78f;
+                    const float mark_right = ImGui::GetWindowPos().x + ImGui::GetWindowSize().x
+                        - ImGui::GetStyle().ScrollbarSize - 4.0f;
+                    const ImVec2 mark_min(mark_right - mark_size,
+                        row_min.y + (row_h - mark_size) * 0.5f);
+                    const ImRect mark_rect(mark_min, ImVec2(mark_min.x + mark_size, mark_min.y + mark_size));
+                    const bool holding_row = ImGui::IsMouseDown(0)
+                        && lio.MouseDownDuration[0] >= 0.30f && s_log_selection.anchor_row == i;
+                    const bool mark_visible = row_h >= mark_size
+                        && (row_hovered || (holding_row && s_log_selection.pressed));
+                    const bool mark_hot = mark_visible && mark_rect.Contains(lio.MousePos);
+                    if (mark_hot) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                    if (mark_visible)
+                        UiText::Detail::DrawCopyMark(ImGui::GetWindowDrawList(), mark_min, mark_size,
+                            mark_hot ? IM_COL32(156, 200, 255, 255) : IM_COL32(127, 147, 176, 255));
+                    // The press belongs to the mark, not to the line under it:
+                    // the line is copied once, and no selection starts.
+                    if (mark_hot && ImGui::IsMouseClicked(0)) {
+                        ImGui::SetClipboardText(msg.c_str());
+                        snprintf(g_app.copy_status, sizeof(g_app.copy_status), "Line copied");
+                        s_log_selection.clear();
+                        ui_request_redraw();
+                        ImGui::PopID();
+                        ImGui::PopStyleColor();
+                        continue;
+                    }
+
                     // The character under the pointer, measured inside the row.
                     const float caret_x = lio.MousePos.x - row_min.x;
                     const int caret = log_caret_for_x(shown, row_font, row_size, caret_x);
@@ -10168,7 +10336,7 @@ void render_ui() {
                     // button is down, whichever row is under the pointer is its
                     // moving end. `pressed` keeps the press from being restarted
                     // by the next row in the same frame.
-                    if (row_hovered && ImGui::IsMouseClicked(0) && !s_log_selection.pressed) {
+                    if (row_hovered && !mark_hot && ImGui::IsMouseClicked(0) && !s_log_selection.pressed) {
                         s_log_selection.begin(i, caret_x);
                         s_log_selection.pressed = true;
                         s_log_selection.dragging = false;

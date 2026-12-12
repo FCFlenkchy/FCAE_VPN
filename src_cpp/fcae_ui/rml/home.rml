@@ -24,7 +24,7 @@
 			<span class="dot"></span>
 			<span class="label" id="update-label">CHECK</span>
 		</div>
-		<div class="icon-button icon-help" title="About FCAE VPN"></div>
+		<div class="icon-button icon-help" title="About FCAE VPN" data-hint="Version, build and licence of this copy of FCAE VPN."></div>
 	</div>
 
 	<!-- Everything below the header is one grid that fills the window. The
@@ -264,5 +264,6 @@
         </div>
     </div>
 </div>
+	<div id="fcae-hint" class="hidden"></div>
 </body>
 </rml>
