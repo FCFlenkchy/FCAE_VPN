@@ -45,7 +45,7 @@
 			<div class="row"><span class="label">UI background opacity</span><div class="slider" id="ui-opacity-slider" data-set="ui_background_opacity" data-min="0" data-max="100"><div class="slider-track"><div class="slider-fill"><div class="slider-grab"></div></div></div><span class="slider-value">40%</span></div></div>
 			</div><div class="card tight">
 <span class="section-title spaced">Interface</span>
-				<div class="row"><span class="label">Rendering layer</span><select class="text-field wide" id="ui-layer" data-set="ui_layer" aria-label="Rendering layer"><option value="0">Dear ImGui</option><option value="1">RmlUi</option></select></div>
+				<div class="row"><span class="label">Rendering layer</span><select class="text-field wide" id="ui-layer" data-set="ui_layer" aria-label="Rendering layer"><option value="0">Dear ImGui</option><option value="1">RmlUi (WIP)</option></select></div>
 			</div><div class="card tight">
 <span class="section-title spaced">Tests</span>
 				<!-- The app's own Test buttons. A count, so the readout carries no

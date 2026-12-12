@@ -51,10 +51,17 @@ targets:
       - Config.mm
       - Assets.xcassets
       - ../src_cpp/fcae_ui/imgui/ui_render.cpp
-      - path: ../src_cpp/rmlui/Source/Core
-        excludes: ['**/*.h', '**/CMakeLists.txt']
-      - ../src_cpp/fcae_ui/rml/fcae_rmlui_main.cpp
-      - ../src_cpp/fcae_ui/backends/metal/rmlui_renderer.mm
+      # The RmlUi layer is switched off for now (FCAE_RMLUI=OFF everywhere, see
+      # CMakeLists.txt): its interface is being finished against the Dear ImGui
+      # one and it is not what ships. Xcode takes its sources by name rather than
+      # from a CMake option, so leaving these three here compiles and links the
+      # whole alternative interface into the app and still shows Dear ImGui --
+      # every RmlUi translation unit built for nothing. Uncomment them with the
+      # FCAE_RMLUI_ENABLED flags below to bring the layer back.
+      # - path: ../src_cpp/rmlui/Source/Core
+      #   excludes: ['**/*.h', '**/CMakeLists.txt']
+      # - ../src_cpp/fcae_ui/rml/fcae_rmlui_main.cpp
+      # - ../src_cpp/fcae_ui/backends/metal/rmlui_renderer.mm
       - ../src_cpp/third_party/sheenbidi/Source/SheenBidi.c
       - ../src_cpp/third_party/harfbuzz/src/harfbuzz.cc
       - ../src_cpp/imgui/imgui.cpp
@@ -64,18 +71,24 @@ targets:
       - ../src_cpp/imgui/misc/freetype/imgui_freetype.cpp
       - ../src_cpp/imgui/backends/imgui_impl_metal.mm
     preBuildScripts:
-      - name: Build RmlUi FreeType for iOS
+      # Not RmlUi's: this builds the pinned FreeType that
+      # ../src_cpp/imgui/misc/freetype/imgui_freetype.cpp -- in the sources
+      # above -- links against, so the app's text is still rendered with it
+      # (FCAE_HAVE_FREETYPE=1 below). Only the .rml/.rcss staging below is
+      # RmlUi's and goes with the layer.
+      - name: Build FreeType for iOS
         script: '"${SRCROOT}/build_rmlui_freetype.sh"'
         basedOnDependencyAnalysis: false
-      - name: Stage RmlUi documents and fonts
-        script: |
-          set -eu
-          out="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/fcae_ui"
-          mkdir -p "$out"
-          for file in home.rml settings.rml logs.rml fcae_theme.rcss Symbols.ttf; do
-            cp "${SRCROOT}/../src_cpp/fcae_ui/rml/$file" "$out/$file"
-          done
-        basedOnDependencyAnalysis: false
+      # RmlUi's: the documents and font the layer loads at run time.
+      # - name: Stage RmlUi documents and fonts
+      #   script: |
+      #     set -eu
+      #     out="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/fcae_ui"
+      #     mkdir -p "$out"
+      #     for file in home.rml settings.rml logs.rml fcae_theme.rcss Symbols.ttf; do
+      #       cp "${SRCROOT}/../src_cpp/fcae_ui/rml/$file" "$out/$file"
+      #     done
+      #   basedOnDependencyAnalysis: false
       - name: Generate mountain background header
         inputFiles:
           - $(SRCROOT)/../mountain.png
@@ -143,11 +156,17 @@ targets:
       base:
         HEADER_SEARCH_PATHS:
           - $(inherited)
-          - $(SRCROOT)/../src_cpp/rmlui/Include
-          - $(SRCROOT)/../src_cpp/rmlui/Source
+          # RmlUi (switched off, see the sources above).
+          # - $(SRCROOT)/../src_cpp/rmlui/Include
+          # - $(SRCROOT)/../src_cpp/rmlui/Source
+          # Kept -- not RmlUi's: the headers of the FreeType that
+          # imgui_freetype.cpp includes.
           - $(FCAE_RML_FREETYPE_DIR)/freetype-2.13.3/include
         FCAE_RML_FREETYPE_DIR: $(BUILD_DIR)/rml-freetype
-        GCC_PREPROCESSOR_DEFINITIONS: ['$(inherited)', 'FCAE_HAVE_FREETYPE=1', 'FCAE_USE_SHEENBIDI=1', 'FCAE_USE_HARFBUZZ=1', 'SB_CONFIG_UNITY', 'FCAE_RMLUI_ENABLED=1', 'FCAE_RMLUI_METAL=1', 'RMLUI_FONT_ENGINE_FREETYPE', 'RMLUI_STATIC_LIB']
+        # FCAE_RMLUI_ENABLED / FCAE_RMLUI_METAL are what define
+        # FCAE_RMLUI_COMPILED (fcae_rmlui_host.h), so they go with the sources:
+        # with them set and no sources, the layer switch would still offer RmlUi.
+        GCC_PREPROCESSOR_DEFINITIONS: ['$(inherited)', 'FCAE_HAVE_FREETYPE=1', 'FCAE_USE_SHEENBIDI=1', 'FCAE_USE_HARFBUZZ=1', 'SB_CONFIG_UNITY']
         OTHER_LDFLAGS: ['$(inherited)', '-L$(FCAE_RML_FREETYPE_DIR)/freetype-2.13.3/objs/.libs', '-lfreetype']
         PRODUCT_BUNDLE_IDENTIFIER: $(FCAE_BUNDLE_ID)
         PRODUCT_NAME: FCAE

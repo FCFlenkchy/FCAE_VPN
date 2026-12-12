@@ -18,7 +18,8 @@ PY
 xcodegen generate --spec ios/project.yml
 channel_flags=''
 if [[ "${FCAE_IS_PRERELEASE:-false}" == true ]]; then channel_flags=FCAE_IS_PRERELEASE; fi
-# FreeType for RmlUi is built here, before Xcode starts. The build phase then
+# FreeType (used by imgui_freetype.cpp for the app's text) is built here,
+# before Xcode starts. The build phase then
 # finds the library already built and does nothing.
 freetype_dir="$PWD/build/ios/Build/Products/rml-freetype"
 FCAE_RML_FREETYPE_DIR="$freetype_dir" sh ios/build_rmlui_freetype.sh

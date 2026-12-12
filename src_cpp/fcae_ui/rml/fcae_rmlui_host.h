@@ -11,6 +11,9 @@
 #if defined(FCAE_RMLUI_GL) || defined(FCAE_RMLUI_ENABLED)
 #define FCAE_RMLUI_COMPILED 1
 #else
+// An empty -DFCAE_RMLUI_COMPILED= would redefine this to nothing, and `#if` on
+// an empty macro is an error; the empty definition is dropped here instead.
+#undef FCAE_RMLUI_COMPILED
 #define FCAE_RMLUI_COMPILED 0
 #endif
 

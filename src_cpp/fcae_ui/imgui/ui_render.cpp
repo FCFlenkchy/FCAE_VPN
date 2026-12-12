@@ -6870,6 +6870,18 @@ static void render_protocol_editor() {
         // region is used rather than the window rectangle because the card
         // shrinks to its content: an item placed over the padding would count as
         // content and the card would grow a little every frame.
+        //
+        // The item is submitted at a position, and then the layout cursor is put
+        // back -- which is the one thing Dear ImGui forbids doing without
+        // submitting another item: a cursor moved past the content it has
+        // measured is how the old API grew a parent's boundaries, and the
+        // framework raises a user error for it ("Please submit an item e.g.
+        // Dummy() afterwards"), then spams it every frame inside the tooltip. A
+        // zero-sized Dummy() is that item: it measures nothing, so the card stays
+        // the height of its contents, and the cursor is left where the card's
+        // layout had already put it. Dear ImGui also suggests disabling the check
+        // for helpers like this one (see ErrorCheckUsingSetCursorPos...), so the
+        // build-wide switch below does that too.
         const ImVec2 card_pos = ImGui::GetWindowPos();
         const ImVec2 card_min(card_pos.x + ImGui::GetWindowContentRegionMin().x,
                               card_pos.y + ImGui::GetWindowContentRegionMin().y);
@@ -6886,7 +6898,12 @@ static void render_protocol_editor() {
             s_protocol_draft = transport;
             changed = true;
         }
+        // The press that a button in this card already took is done: the release
+        // that follows belongs to that button, and the card must not answer it.
+        if (s_route_card_pressed_excluded && ImGui::IsMouseReleased(ImGuiMouseButton_Left) && hovered)
+            ImGui::ClearActiveID();
         ImGui::SetCursorScreenPos(saved);
+        ImGui::Dummy(ImVec2(0.0f, 0.0f));
         return hovered;
     };
     ImGui::PushID(-1); begin_route_card(s_protocol_draft == -1);
@@ -9675,12 +9692,18 @@ void render_ui() {
                 ImGui::TextUnformatted("Interface");
                 if (!compact_app_settings) ImGui::SameLine(0, 12);
                 {
-                    const char* layers[2] = { "Dear ImGui", "RmlUi" };
+                    const char* layers[2] = { fcae_ui_layer::kImGuiLabel, fcae_ui_layer::kRmlUiLabel };
                     int layer = g_app.ui_layer == 1 ? 1 : 0;
                     ImGui::BeginDisabled(!fcae_ui_layer::CanSwitch());
-                    ImGui::SetNextItemWidth(compact_app_settings ? ImGui::GetContentRegionAvail().x : ImGui::CalcTextSize("Dear ImGui").x + 56.0f);
+                    ImGui::SetNextItemWidth(compact_app_settings ? ImGui::GetContentRegionAvail().x : ImGui::CalcTextSize(fcae_ui_layer::kImGuiLabel).x + 56.0f);
                     const bool changed = fcae::Combo("##ui_layer", &layer, layers, 2);
+                    // Asked inside the disabled scope, where BeginDisabled has
+                    // taken the combo's hover away, and answered outside it: a
+                    // tooltip opened inside that scope draws at the disabled
+                    // alpha, over a control the hint is about.
+                    const bool layer_hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
                     ImGui::EndDisabled();
+                    if (layer_hovered) UiText::Tooltip("%s", fcae_ui_layer::DescribeLayer());
                     if (changed) { g_app.ui_layer = layer; save_config(); ui_request_redraw(); }
                 }
                 // The app's own Test buttons: how many of their jobs run at
