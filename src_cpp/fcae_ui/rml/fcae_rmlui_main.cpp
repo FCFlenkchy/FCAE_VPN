@@ -1450,7 +1450,8 @@ public:
             const Rml::String index=std::to_string(group);
             const bool open=expanded_core_groups.count(item.name)!=0;
             markup += "<div class=\"core-group\">";
-            const bool can_test=count>0 && !fcae_core_test::busy();
+            // A press while a batch runs is queued, so the button stays live.
+            const bool can_test=count>0;
             markup += "<div class=\"core-group-header\"><button class=\"core-group-toggle\" data-group-toggle=\""+index+"\" aria-expanded=\""+(open?"true":"false")+"\"><span class=\"core-group-chevron\">"+(open?"v":">")+"</span><span class=\"core-group-name\">"+name+"</span><span class=\"core-group-count\">"+std::to_string(count)+(count==1?" config":" configs")+"</span></button>";
             markup += "<div class=\"core-group-actions\"><button data-group-test=\""+index+"\""+(can_test?"":" disabled=\"disabled\"")+">Test</button> ";
             markup += "<button data-group-refresh=\""+index+"\">Refresh</button> <button data-group-edit=\""+index+"\">Edit</button></div></div>";
@@ -2044,9 +2045,12 @@ private:
             if (id == "core-editor-save") { SaveCoreEditor(); event.StopPropagation(); return; }
             if (id == "core-config-close" || (id == "core-config-overlay")) { overlay->SetClass("hidden", true); event.StopPropagation(); return; }
             if (id == "core-test-all") {
+                // The same press the Dear ImGui page makes: the whole list
+                // again, rows with a number included, queued behind a batch
+                // that is already running rather than refused.
                 std::vector<fcae_core_test::Config> tests;
                 for (const auto& entry : g_app.core_configs) tests.push_back({AppState::core_backend_id(entry.backend), entry.text});
-                fcae_core_test::start(std::move(tests), (uint32_t)std::clamp(g_app.test_workers, 0, 32)); event.StopPropagation(); return;
+                fcae_core_test::request(std::move(tests), (uint32_t)std::clamp(g_app.test_workers, 0, 32)); event.StopPropagation(); return;
             }
             for (auto* walk=clicked; walk && walk->GetId()!="core-config-list"; walk=walk->GetParentNode()) {
                 if (walk->HasAttribute("data-group-toggle")) {
@@ -2089,7 +2093,7 @@ private:
                     int index=walk->GetAttribute<int>("data-core-test", -1);
                     if (index>=0 && (size_t)index<g_app.core_configs.size()) {
                         const auto& entry=g_app.core_configs[(size_t)index];
-                        fcae_core_test::start({{AppState::core_backend_id(entry.backend),entry.text}}, (uint32_t)std::clamp(g_app.test_workers, 0, 32));
+                        fcae_core_test::request({{AppState::core_backend_id(entry.backend),entry.text}}, (uint32_t)std::clamp(g_app.test_workers, 0, 32));
                     }
                     event.StopPropagation(); return;
                 }

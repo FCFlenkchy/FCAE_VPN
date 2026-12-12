@@ -692,16 +692,34 @@ void fcae_test_route_discard(void *handle);
  * side.
  *
  * The caller must already hold the test lease (fcae_core_test_try_begin): the
- * batch releases it in the completion callback. On FCAE_OK every handle has
- * been consumed and callback runs once per route -- ms is UINT32_MAX with
+ * batch releases it in the completion callback. On FCAE_OK the batch owns every
+ * route in the array and callback runs once per route -- ms is UINT32_MAX with
  * error set when the route failed, and error is borrowed only until callback
  * returns -- then once with index UINT32_MAX. On any other status nothing was
- * consumed and the lease is still the caller's. callback runs on a pool thread
- * (on the calling thread only when the pool cannot be started), never the UI
- * thread; it must not throw or unwind across this ABI, and user_data must stay
- * valid until the final callback. */
+ * taken from the caller. callback runs on a pool thread (on the calling thread
+ * only when the pool cannot be started), never the UI thread; it must not throw
+ * or unwind across this ABI, and user_data must stay valid until the final
+ * callback.
+ *
+ * A press is accepted whether or not the app is connected: the batch waits for
+ * a running session to stop (bounded) instead of refusing the press, and a
+ * route whose core config cannot be parsed reports that as its own result.
+ * `text`/`backend` are only read for a saved share-link; the batch copies them.
+ */
 typedef void (*FcaeRouteTestCallback)(uint32_t index, uint32_t ms, const char *error, void *user_data);
-FcaeStatus fcae_test_routes_async(void *const *handles, uint32_t count, uint32_t workers,
+
+/* One route a batch will test: the session config the press described (copied
+ * by the batch, including its string fields), and -- for a config from the
+ * core library -- the saved share-link `text` and `backend` of the core it
+ * runs, which the batch parses on its own worker. Pass text NULL for a route
+ * that already carries its profile. */
+typedef struct FcaeRouteJob {
+    FcaeConfig config;
+    const char *text;
+    int32_t backend;
+} FcaeRouteJob;
+
+FcaeStatus fcae_test_routes_async(const FcaeRouteJob *routes, uint32_t count, uint32_t workers,
                                   FcaeRouteTestCallback callback, void *user_data);
 
 /* Fetch an HTTPS subscription as UTF-8 text. All platforms use this same

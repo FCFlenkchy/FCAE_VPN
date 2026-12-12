@@ -350,6 +350,39 @@ impl Supervisor {
         operation()
     }
 
+    /// The barrier, taken only when it happens to be free.
+    ///
+    /// A test runs beside a live session instead of being refused for one or
+    /// waiting for it to end: there is nothing to wait for. A route test starts
+    /// its own cores and its supervisor is `isolated`, so its teardown leaves a
+    /// session's instances alone, and the gates above keep tests from sharing an
+    /// engine with each other. When the slot is free the reservation is taken as
+    /// usual, so a connect cannot slip in mid-batch; when a session is live the
+    /// operation simply runs, and the test reports whatever it measured.
+    pub fn with_idle_engines_best_effort<T>(&self, operation: impl FnOnce() -> Result<T>) -> Result<T> {
+        let mut slot = self.running.lock();
+        // A session that exited on its own has completed its worker cleanup but
+        // stays in the slot until reaped; never touch a live worker.
+        if slot.as_ref().is_some_and(|running| running.thread.is_finished()) {
+            if let Some(finished) = slot.take() {
+                if finished.thread.join().is_err() {
+                    log::warn!("[session] ended session worker panicked before a config test");
+                }
+            }
+        }
+        if slot.is_some() || self.stopping.swap(true, Ordering::SeqCst) {
+            drop(slot);
+            return operation();
+        }
+        struct Release<'a>(&'a AtomicBool);
+        impl Drop for Release<'_> {
+            fn drop(&mut self) { self.0.store(false, Ordering::SeqCst); }
+        }
+        let _release = Release(&self.stopping);
+        drop(slot);
+        operation()
+    }
+
     /// Start a session. Returns as soon as the worker thread is spawned; the
     /// caller polls telemetry (or gets `state_cb`) for progress.
     pub fn start(&self, config: SessionConfig) -> Result<()> {

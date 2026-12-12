@@ -3114,6 +3114,8 @@ void ui_frame() {
     ui_handoff_tick();
     ui_core_import_tick();
     background_pick_poll();
+    // Let the next queued press go out the moment the batch in front of it ends.
+    fcae_core_test::pump();
 
     // The user's text scale, applied every frame. Font size is not baked at
     // init in this ImGui: the base size is multiplied by the scale factors
@@ -4259,10 +4261,10 @@ void apply_transport(int transport) {
     }
 }
 
-// A complete config is parsed and owned by Rust before the worker starts.
-// This keeps all FcaeConfig pointers on the UI thread and keeps the configured
-// chain in each candidate snapshot. The native engine currently reserves idle
-// engines, so an attempt while connected fails rather than disturbing a VPN.
+// A press is described on the UI thread and parsed by Rust on its own worker, so
+// every FcaeConfig pointer stays on the UI thread and each candidate carries the
+// chain the press described. A test does not need the app to be disconnected: it
+// starts its own cores beside a live session and reports what it measures.
 namespace {
 // The batch a result belongs to. Every Test press starts a new one, and a
 // report from an older batch is dropped instead of printed: a batch that was
@@ -4272,43 +4274,58 @@ namespace {
 // test. Incremented on the UI thread, read on the pool's threads.
 static std::atomic<uint32_t> s_route_test_generation{1};
 
+/// Which routes a running batch is already measuring.
+///
+/// "Test all again" has to test every route, including the ones another batch
+/// is measuring right now -- but not by starting the same route twice at once.
+/// A route that is in flight is skipped by the second batch and keeps the
+/// result the first one is about to give it; every other route is tested again,
+/// whatever it has already got. Owned by the UI thread; read on it too.
+static std::vector<int> s_routes_in_flight;
+static void in_flight_clear() { s_routes_in_flight.clear(); }
+static bool in_flight_has(int transport) {
+    return std::find(s_routes_in_flight.begin(), s_routes_in_flight.end(), transport) != s_routes_in_flight.end();
+}
+
+/// One route a batch will test, as the press described it. Not prepared here:
+/// parsing the session config is refused while a session is live, so the batch
+/// carries the description and parses it on its own worker instead. That is what
+/// makes a Test press acceptable at any time, connected or not.
 struct RouteTestJob {
-    int transport; void* handle; int backend; std::string text; uint32_t generation;
-    RouteTestJob(int t, void* h, int b, std::string value, uint32_t gen)
-        : transport(t), handle(h), backend(b), text(std::move(value)), generation(gen) {}
+    int transport;          // row in the pages' list, for the answer
+    int backend;            // the core's backend, for a saved share-link
+    std::string text;       // the saved share-link, empty for a built-in route
+    FcaeConfig config;      // the press's own snapshot of the app state
+    // The config's four string pointers must not be set until the job has
+    // stopped moving: a short path lives inside the std::string object itself,
+    // so a pointer taken before a move can point at the moved-from object's
+    // buffer. point_config_at_strings() is therefore called where the job is
+    // used, not where it is built.
+    std::string config_path, data_root, psiphon_root, embedded_list;
+    uint32_t generation;
+    void point_config_at_strings() {
+        config.config_path = config_path.c_str();
+        config.data_dir = data_root.c_str();
+        config.psiphon.data_root_dir = psiphon_root.empty() ? nullptr : psiphon_root.c_str();
+        config.psiphon.embedded_server_list = embedded_list.empty() ? nullptr : embedded_list.c_str();
+    }
+    RouteTestJob(int t, int b, std::string value, uint32_t gen)
+        : transport(t), backend(b), text(std::move(value)), config{}, generation(gen) {}
     RouteTestJob(const RouteTestJob&) = delete;
     RouteTestJob& operator=(const RouteTestJob&) = delete;
-    RouteTestJob(RouteTestJob&& other) noexcept : transport(other.transport), handle(other.handle), backend(other.backend), text(std::move(other.text)), generation(other.generation) { other.handle = nullptr; }
-    ~RouteTestJob() { if (handle) fcae_test_route_discard(handle); }
+    RouteTestJob(RouteTestJob&& other) noexcept
+        : transport(other.transport), backend(other.backend), text(std::move(other.text)),
+          config(other.config),
+          config_path(std::move(other.config_path)), data_root(std::move(other.data_root)),
+          psiphon_root(std::move(other.psiphon_root)), embedded_list(std::move(other.embedded_list)),
+          generation(other.generation) {}
 };
 
-/// Empties every place a result is kept, so a batch shows what it measured and
-/// nothing else.
-///
-/// A Test press used to add its answers to whatever was already on the board:
-/// the previous batch's numbers stayed beside the new ones, and a route that was
-/// not part of this press kept a number from a session days old, green, as if
-/// this run had produced it. Three places hold a result -- Rust's two maps and
-/// the two mirrors the pages draw from -- and all of them are cleared here. The
-/// saved copy is rewritten too: it is loaded at start-up, so leaving it alone
-/// would put the old numbers back at the next launch while the maps came up
-/// empty, and the two would disagree about the same route.
+/// Reset which routes are marked in flight. Results themselves are never wiped:
+/// a press only replaces the numbers it measures, so one row's Test leaves the
+/// rest of the list standing and Test All replaces the whole list as it goes.
 static void clear_protocol_test_results() {
-    fcae_core_test::clear();
-    for (int i = 0; i < kCoreTransportBase; ++i) {
-        // -2 is the "never tested" value the pages already understand; a stored
-        // -2 therefore reads as untested and prints nothing.
-        fcae_route_test_result_put(i, -2);
-        g_app.builtin_ping_ms[i] = -2;
-    }
-    for (auto& entry : g_app.core_configs)
-        entry.last_test_ms = -2;
-    // The saved copy is rewritten here, before the batch exists, so the file
-    // matches the empty board; the log says so when it could not be written,
-    // because the next launch would otherwise put the old numbers back with
-    // nothing to explain them.
-    if (!save_config(true))
-        g_app.add_log(FCAE_LOG_WARN, "Cleared the test results, but could not save the config");
+    in_flight_clear();
 }
 // State is owned by the UI thread except for the atomic completion/cancel flags.
 // An attempt owns its snapshots and drains the temporary supervisor before it
@@ -4331,6 +4348,7 @@ static void on_route_test_result(uint32_t index, uint32_t ms, const char* error,
             // The batch is over, and this is the one report that owns the
             // context: every earlier report only borrows it.
             std::unique_ptr<const std::shared_ptr<std::vector<RouteTestJob>>> owned(context);
+            in_flight_clear();
             fcae_core_test::finish();
             ui_request_redraw();
             return;
@@ -4353,25 +4371,33 @@ static void on_route_test_result(uint32_t index, uint32_t ms, const char* error,
 
 bool start_protocol_jobs(const std::vector<int>& transports, bool automatic = false) {
     if (transports.empty()) return false;
-    const int state = g_app.ffi_state.load();
-    if (g_app.start_busy.load() || state == FCAE_STATE_CONNECTED || state == FCAE_STATE_RECONNECTING ||
-        state == FCAE_STATE_PROVISIONING || state == FCAE_STATE_SCANNING || state == FCAE_STATE_CONNECTING) {
-        ui_post_connection_error("Disconnect and wait for cleanup before testing routes.");
+    // Accepted whatever the app is doing: a press is tested now, connected or
+    // not. Nothing here looks at the connection state.
+    if (!fcae_core_test::try_begin()) {
+        // Someone else has the lease: the press has already been queued by the
+        // lane, and the batch that holds it will start this one when it ends.
+        in_flight_clear();
         return false;
     }
-    if (!fcae_core_test::try_begin()) return false;
     // The lease is ours, so no other batch is running and no other batch can
     // start: this is the one moment the board can be emptied without erasing a
     // live run's results. Everything below this line belongs to the new batch,
     // including the -1 a route that cannot even be prepared reports.
     const uint32_t generation = s_route_test_generation.fetch_add(1, std::memory_order_acq_rel) + 1;
-    clear_protocol_test_results();
+    // Only a *replaced* batch loses its reports: the new generation is what
+    // marks the previous worker's late answers as belonging to a board that has
+    // moved on. A batch that starts while another is still running (the app's
+    // Test buttons queue, and each press takes the lease in turn) is not
+    // replaced by this one -- it keeps whatever it has already reported.
+    in_flight_clear();
     const int old_backend = g_app.backend, old_protocol = g_app.protocol, old_selected = g_app.core_selected;
     const bool old_h2 = g_app.h2_enabled, old_auto = g_app.auto_route;
     std::vector<RouteTestJob> jobs;
+    jobs.reserve(transports.size());
     try {
         for (int transport : transports) {
             if (transport < 0 || transport >= kCoreTransportBase + (int)g_app.core_configs.size()) continue;
+            s_routes_in_flight.push_back(transport);
             apply_transport(transport);
             FcaeConfig cfg = g_app.to_config();
             // Match the normal connection's portable paths. The Rust prepare
@@ -4388,21 +4414,19 @@ bool start_protocol_jobs(const std::vector<int>& transports, bool automatic = fa
             cfg.config_path = config_path.c_str(); cfg.data_dir = root.c_str();
             cfg.psiphon.data_root_dir = psi_dir.empty() ? nullptr : psi_dir.c_str();
             cfg.psiphon.embedded_server_list = embedded.empty() ? nullptr : embedded.c_str();
-            void* handle = nullptr;
-            RouteTestJob job{transport, nullptr, 0, {}, generation};
+            RouteTestJob job{transport, 0, {}, generation};
             if (transport >= kCoreTransportBase) {
                 const auto& entry = g_app.core_configs[(size_t)(transport - kCoreTransportBase)];
                 job.backend = AppState::core_backend_id(entry.backend); job.text = entry.text;
             }
-            if (fcae_test_route_prepare(&cfg, &handle) == FCAE_OK && handle) { job.handle = handle; jobs.push_back(std::move(job)); }
-            else {
-                const char* message = fcae_last_error();
-                if (transport >= kCoreTransportBase) {
-                    fcae_core_test::put({job.backend,job.text},{-1,message ? message : "Invalid route"});
-                } else {
-                    fcae_route_test_result_put(transport,-1);
-                }
-            }
+            // The strings the config's pointers refer to belong to the job, so
+            // they stay live until the batch has copied the config.
+            job.config_path = std::move(config_path);
+            job.data_root = std::move(root);
+            job.psiphon_root = std::move(psi_dir);
+            job.embedded_list = std::move(embedded);
+            job.config = cfg;
+            jobs.push_back(std::move(job));
         }
         g_app.backend = old_backend; g_app.protocol = old_protocol; g_app.core_selected = old_selected; g_app.h2_enabled = old_h2; g_app.auto_route = old_auto;
         if (jobs.empty()) { fcae_core_test::finish(); ui_request_redraw(); return false; }
@@ -4414,17 +4438,25 @@ bool start_protocol_jobs(const std::vector<int>& transports, bool automatic = fa
             // request through its SOCKS5 or HTTP proxy -- and releases the test
             // lease when it reports completion.
             auto batch = std::make_shared<std::vector<RouteTestJob>>(std::move(jobs));
-            std::vector<void*> handles;
-            handles.reserve(batch->size());
-            for (auto& job : *batch) { handles.push_back(job.handle); job.handle = nullptr; }
+            // The batch copies every route out of this array before it returns,
+            // so the strings each config leans on stay live exactly as long as
+            // that copy needs them.
+            std::vector<FcaeRouteJob> routes;
+            routes.reserve(batch->size());
+            for (auto& job : *batch) {
+                job.point_config_at_strings();
+                FcaeRouteJob route{job.config,
+                                   job.text.empty() || job.transport < kCoreTransportBase ? nullptr : job.text.c_str(),
+                                   job.backend};
+                routes.push_back(route);
+            }
             auto* context = new std::shared_ptr<std::vector<RouteTestJob>>(batch);
             const uint32_t workers = (uint32_t)std::clamp(g_app.test_workers, 0, 32);
-            if (fcae_test_routes_async(handles.data(), (uint32_t)handles.size(), workers, on_route_test_result, context) == FCAE_OK)
+            if (fcae_test_routes_async(routes.data(), (uint32_t)routes.size(), workers, on_route_test_result, context) == FCAE_OK)
                 return true;
-            // Refused before anything was consumed: the snapshots are still
-            // ours to free, and so is the lease.
-            for (void* handle : handles) fcae_test_route_discard(handle);
+            // Refused before anything was taken: the lease is still ours.
             delete context;
+            in_flight_clear();
             fcae_core_test::finish();
             ui_request_redraw();
             return false;
@@ -4445,6 +4477,18 @@ bool start_protocol_jobs(const std::vector<int>& transports, bool automatic = fa
                 if (automatic && auto_route_state().cancel.load()) break;
                 uint32_t ms = UINT32_MAX;
                 FcaeStatus status;
+                // Parsed here, not at the press: see RouteTestJob.
+                job.point_config_at_strings();
+                void* handle = nullptr;
+                if (fcae_test_route_prepare(&job.config, &handle) != FCAE_OK || !handle) {
+                    const char* message = fcae_last_error();
+                    if (job.transport >= kCoreTransportBase)
+                        fcae_core_test::put({job.backend, job.text}, {-1, message ? message : "Invalid route"});
+                    else
+                        fcae_route_test_result_put(job.transport, -1);
+                    ui_request_redraw();
+                    continue;
+                }
 #if !defined(ANDROID) && !defined(FCAE_IOS)
                 if (automatic) {
                     // Cancellation can land after the loop's check but before
@@ -4462,18 +4506,18 @@ bool start_protocol_jobs(const std::vector<int>& transports, bool automatic = fa
                             }
                         });
                     } catch (...) {
-                        fcae_test_route_discard(job.handle);
-                        job.handle = nullptr;
+                        fcae_test_route_discard(handle);
+                        handle = nullptr;
                         g_app.add_log(FCAE_LOG_ERROR, "[auto] Unable to start cancellation monitor");
                         break;
                     }
-                    status = fcae_auto_route_run(job.handle, routing.c_str(), &ms);
+                    status = fcae_auto_route_run(handle, routing.c_str(), &ms);
                     attempt_done.store(true);
                     cancel_watch.join();
                 } else
 #endif
-                    status = fcae_test_route_run(job.handle, &ms);
-                job.handle = nullptr;
+                    status = fcae_test_route_run(handle, &ms);
+                handle = nullptr;
                 const int64_t value = status == FCAE_OK && ms != UINT32_MAX ? (int64_t)ms : -1;
                 const char* message = status == FCAE_OK ? "" : fcae_last_error();
                 if (automatic) {
@@ -4505,9 +4549,15 @@ bool start_protocol_jobs(const std::vector<int>& transports, bool automatic = fa
 }
 }
 static bool ui_auto_route_active() { return auto_route_state().active.load(); }
+
 bool ui_test_protocol(int transport) { return start_protocol_jobs({transport}); }
+/// Test every route again -- the ones with a result included. Only a route an
+/// already-running batch is measuring is left out: it is being tested right now,
+/// and starting a second test of the same route would only race the first.
 bool ui_test_all_protocols() {
-    std::vector<int> jobs; for (int i = 0; i < kCoreTransportBase + (int)g_app.core_configs.size(); ++i) jobs.push_back(i);
+    std::vector<int> jobs;
+    for (int i = 0; i < kCoreTransportBase + (int)g_app.core_configs.size(); ++i)
+        if (!in_flight_has(i)) jobs.push_back(i);
     return start_protocol_jobs(jobs);
 }
 bool ui_protocol_test_result(int transport, int64_t& ms) {
@@ -4732,7 +4782,7 @@ void fcae_preview_run_core_tests(bool all) {
     std::vector<fcae_core_test::Config> jobs;
     for (size_t i = 0; i < g_app.core_configs.size() && (all || i == 0); ++i)
         jobs.push_back({AppState::core_backend_id(g_app.core_configs[i].backend), g_app.core_configs[i].text});
-    fcae_core_test::start(std::move(jobs), (uint32_t)std::clamp(g_app.test_workers, 0, 32));
+    fcae_core_test::request(std::move(jobs), (uint32_t)std::clamp(g_app.test_workers, 0, 32));
     for (int i = 0; i < 200 && fcae_core_test::busy(); ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
 }
@@ -5942,12 +5992,69 @@ void ui_apply_backend_log_level(int backend, int level) {
     if ((backend==2 || backend==6) && level>=0 && level<=4)
         fcae_backend_set_log_level((uint32_t)backend,(uint32_t)level);
 }
-bool ui_core_test_group(int group) {
-    if (group<0 || (size_t)group>=g_app.core_groups.size()) return false;
+/// Every config in the library, as one batch -- what Test All asks for.
+static std::vector<fcae_core_test::Config> core_test_batch() {
+    std::vector<fcae_core_test::Config> jobs;
+    jobs.reserve(g_app.core_configs.size());
+    for (const auto& entry : g_app.core_configs)
+        jobs.push_back({AppState::core_backend_id(entry.backend), entry.text});
+    return jobs;
+}
+
+/// The hint a Test button carries for one subscription group: which group, how
+/// many of its configs, and what is already queued behind the running batch.
+static const char* group_test_tooltip(int count, const char* name) {
+    static std::string text;
+    text = (count == 1 ? "Test the one config in \"" : "Test all " + std::to_string(count) + " configs in \"")
+        + std::string(name) + "\".";
+    const size_t waiting = fcae_core_test::queued();
+    if (waiting != 0)
+        text += "\n" + std::to_string(waiting) + (waiting == 1 ? " test is" : " tests are") + " already queued and will run first.";
+    return text.c_str();
+}
+
+/// "Testing..." while a batch runs, with the presses waiting behind it, so a
+/// press that was queued is visible instead of looking ignored.
+static const char* test_progress_text() {
+    static std::string text;
+    const size_t waiting = fcae_core_test::queued();
+    if (!fcae_core_test::busy()) return waiting == 0 ? "" : (text = std::to_string(waiting) + " queued").c_str();
+    text = "Testing...";
+    if (waiting != 0) text += " (" + std::to_string(waiting) + " queued)";
+    return text.c_str();
+}
+
+/// The hint a Test button carries, said once for all of them: what the press
+/// will test, and what is already queued behind the running batch, if anything.
+static const char* queued_test_tooltip(int count) {
+    static std::string text;
+    text = count == 1 ? "Test this config." : ("Test these " + std::to_string(count) + " configs.");
+    const size_t waiting = fcae_core_test::queued();
+    if (waiting == 0) return text.c_str();
+    text += "\n" + std::to_string(waiting) + (waiting == 1 ? " test is" : " tests are") + " already queued and will run first.";
+    return text.c_str();
+}
+
+/// The configs of one subscription group, as a batch. Shared by the library's
+/// group rows and the protocol dialog's rows, so "the group's configs" means
+/// the same set in both places.
+static std::vector<fcae_core_test::Config> core_group_test_batch(int group) {
     std::vector<fcae_core_test::Config> jobs;
     for (const auto& entry : g_app.core_configs)
-        if (entry.group == group) jobs.push_back({AppState::core_backend_id(entry.backend),entry.text});
-    return fcae_core_test::start(std::move(jobs), (uint32_t)std::clamp(g_app.test_workers, 0, 32));
+        if (entry.group == group) jobs.push_back({AppState::core_backend_id(entry.backend), entry.text});
+    return jobs;
+}
+
+int ui_core_group_config_count(int group) {
+    int count = 0;
+    for (const auto& entry : g_app.core_configs)
+        if (entry.group == group) ++count;
+    return count;
+}
+
+bool ui_core_test_group(int group) {
+    if (group<0 || (size_t)group>=g_app.core_groups.size()) return false;
+    return fcae_core_test::request(core_group_test_batch(group), (uint32_t)std::clamp(g_app.test_workers, 0, 32));
 }
 bool ui_core_group_busy() { return s_core_import_in_progress; }
 bool ui_core_group_fetch(int group, const std::string& raw_url, const std::string& name, std::string& error) {
@@ -6449,9 +6556,12 @@ static void core_config_row(int i, int& edit_row, int& remove_row) {
             IM_ASSERT(ImGui::GetItemRectMax().x <= right + 1.0f && "config action clipped by row");
     };
 #endif
-    ImGui::BeginDisabled(fcae_core_test::busy());
-    if (fcae::SmallButton("Test")) fcae_core_test::start({test_config}, (uint32_t)std::clamp(g_app.test_workers, 0, 32));
-    ImGui::EndDisabled();
+    // Live while another batch runs: the press is queued rather than refused,
+    // and it tests this config only -- the numbers beside the other rows are
+    // left alone.
+    if (fcae::SmallButton("Test")) fcae_core_test::request({test_config}, (uint32_t)std::clamp(g_app.test_workers, 0, 32));
+    if (ImGui::IsItemHovered())
+        UiText::Tooltip("Test this config. The other configs keep the results they already have.");
 #if defined(FCAE_UI_TESTING)
     check_action_bounds();
 #endif
@@ -6528,7 +6638,7 @@ static bool core_group_header(int g, int& refresh_group, int& manage_group) {
     }
     bool button_hovered = false;
     if (!compact) ImGui::SameLine(row_x + row_avail - buttons_width);
-    ImGui::BeginDisabled(fcae_core_test::busy() || count == 0);
+    ImGui::BeginDisabled(count == 0);
     const bool test_pressed=fcae::SmallButton("Test");
 #if defined(FCAE_UI_TESTING)
     if (g==0) { const ImVec2 a=ImGui::GetItemRectMin(), b=ImGui::GetItemRectMax(); s_preview_group_button=ImVec4(a.x,a.y,b.x,b.y); }
@@ -6537,7 +6647,7 @@ static bool core_group_header(int g, int& refresh_group, int& manage_group) {
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
         button_hovered=true;
-        UiText::Tooltip("Test every config in this subscription group.");
+        UiText::Tooltip(queued_test_tooltip(count));
     }
     ImGui::SameLine();
     ImGui::BeginDisabled(s_core_import_in_progress);
@@ -6686,15 +6796,18 @@ static void render_core_library() {
     }
     ImGui::EndChild();
 
-    ImGui::BeginDisabled(fcae_core_test::busy() || g_app.core_configs.empty());
-    if (fcae::Button("Test All")) {
-        std::vector<fcae_core_test::Config> tests;
-        for (const auto& config : g_app.core_configs)
-            tests.push_back({AppState::core_backend_id(config.backend), config.text});
-        fcae_core_test::start(std::move(tests), (uint32_t)std::clamp(g_app.test_workers, 0, 32));
-    }
+    // Never gated on a running batch: Test All asks for the whole list again,
+    // including the rows that already have a number, so it queues behind
+    // whatever is running and re-measures every one of them.
+    ImGui::BeginDisabled(g_app.core_configs.empty());
+    if (fcae::Button("Test All")) fcae_core_test::request(core_test_batch(), (uint32_t)std::clamp(g_app.test_workers, 0, 32));
     ImGui::EndDisabled();
-    if (fcae_core_test::busy()) { ImGui::SameLine(); ImGui::TextDisabled("Testing..."); }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        UiText::Tooltip("Test every config in the library again, whether or not it already has a result.");
+    if (fcae_core_test::busy() || fcae_core_test::queued() != 0) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s", test_progress_text());
+    }
 
     // Nothing is stored until Save: a config the engine cannot parse is one
     // library that does not start, and a draft is not a config yet. The count
@@ -6933,8 +7046,26 @@ static void render_protocol_editor() {
 #if defined(FCAE_UI_TESTING)
                     if (s_preview_protocol_routes) ImGui::SetNextItemOpen(true, ImGuiCond_Always);
 #endif
-                    group_open = ImGui::CollapsingHeader(UiText::rtl(g_app.core_groups[(size_t)group].name));
+                    const std::string& group_name = g_app.core_groups[(size_t)group].name;
+                    group_open = ImGui::CollapsingHeader(UiText::rtl(group_name));
                     ImGui::PopID();
+                    // A Test on the group's own line, beside its name: it tests
+                    // this group's configs and nothing else. The other groups
+                    // and the hand-added configs keep the results they have,
+                    // and the press queues behind a running batch instead of
+                    // being refused. Opened on the press, so the rows it is
+                    // about are the ones in view while their numbers arrive.
+                    {
+                        const int group_configs = ui_core_group_config_count(group);
+                        ImGui::SameLine();
+                        ImGui::PushID(group);
+                        ImGui::BeginDisabled(group_configs == 0);
+                        if (fcae::SmallButton("Test") && ui_core_test_group(group)) group_open = true;
+                        ImGui::EndDisabled();
+                        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                            UiText::Tooltip("%s", group_test_tooltip(group_configs, group_name.c_str()));
+                        ImGui::PopID();
+                    }
 #if defined(FCAE_UI_TESTING)
                     if (s_preview_protocol_routes) ImGui::SetScrollHereY(0.0f);
 #endif
@@ -6972,15 +7103,15 @@ static void render_protocol_editor() {
             }
         }
         ImGui::Indent();
-        ImGui::BeginDisabled(fcae_core_test::busy());
         // One press, one act: the card's own press covers the rest of the card
         // and is submitted below, after this button, so Test is never also a
-        // choice of the route it tests.
+        // choice of the route it tests. Never disabled: a press while another
+        // batch runs is queued, and the row keeps the result it has until this
+        // one replaces it.
         if (fcae::SmallButton("Test")) {
             ui_test_protocol(i);
             s_route_card_pressed_excluded = true;
         }
-        ImGui::EndDisabled();
         ImGui::Unindent();
         card_choice(i);
         end_route_card();
@@ -7006,10 +7137,14 @@ static void render_protocol_editor() {
     if (remove_index >= 0) { s_chain_draft.erase(s_chain_draft.begin() + remove_index); changed = true; }
     if (fcae::Button("+ Add exit")) { s_chain_draft.push_back(s_protocol_draft < 0 ? 0 : s_protocol_draft); changed = true; }
     if (!compact_footer) ImGui::SameLine();
-    const bool testing = fcae_core_test::busy();
-    ImGui::BeginDisabled(testing);
-    if (fcae::Button(testing ? "Testing..." : "Test All")) ui_test_all_protocols();
-    ImGui::EndDisabled();
+    // Live whether or not a batch is running: Test All asks for the whole list
+    // again and queues behind whatever is running now. It tests immediately,
+    // connected or not.
+    if (fcae::Button("Test All")) ui_test_all_protocols();
+    if (fcae_core_test::busy() || fcae_core_test::queued() != 0) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s", test_progress_text());
+    }
     ImGui::SameLine();
     if (fcae::Button("Close")) ImGui::CloseCurrentPopup();
     if (changed) {

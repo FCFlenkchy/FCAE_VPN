@@ -470,6 +470,13 @@ endfunction()
 # is no new system dependency beyond what RmlUi itself needs (zlib).
 # ---------------------------------------------------------------------------
 option(FCAE_RMLUI "Build the RmlUi interface variant" OFF)
+# Said out loud at configure time, in the same words either way, so a build log
+# answers "is RmlUi in this binary?" without reading the source tree.
+if(FCAE_RMLUI)
+  message(STATUS "RmlUi layer: ON (work in progress, FCAE_RMLUI=ON)")
+else()
+  message(STATUS "RmlUi layer: OFF (work in progress; Dear ImGui is the interface this build ships)")
+endif()
 # The submodule is where RmlUi comes from now. A caller can still point
 # FCAE_RMLUI_ROOT somewhere else (a checkout shared between trees, say).
 set(FCAE_RMLUI_SUBMODULE "${CMAKE_SOURCE_DIR}/src_cpp/rmlui")

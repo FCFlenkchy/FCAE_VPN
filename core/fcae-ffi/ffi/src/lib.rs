@@ -1765,7 +1765,7 @@ fn test_route_config(mut candidate: config::SessionConfig) -> Result<Option<u32>
 /// Run one isolated route test behind the engine barrier, so it cannot race a
 /// real session's start or stop.
 fn idle_route_test(candidate: config::SessionConfig) -> Result<Option<u32>, CoreError> {
-    runtime()?.supervisor.with_idle_engines(|| test_route_config(candidate))
+    runtime()?.supervisor.with_idle_engines_best_effort(|| test_route_config(candidate))
 }
 
 /// Blocking complete-route test. The input storage must stay live for this call.
@@ -1879,6 +1879,36 @@ pub unsafe extern "C" fn fcae_test_route_discard(handle: *mut std::ffi::c_void) 
 /// One prepared route test submitted to the background pool.
 type FcaeRouteTestCallback = unsafe extern "C" fn(u32, u32, *const c_char, *mut c_void);
 
+/// One route a batch will test, as the C caller wrote it: the FcaeConfig the
+/// press described (with its string fields pointing into the caller's storage,
+/// read and copied before the call returns) and, for configs from the core
+/// library, the saved share-link text and its backend.
+///
+/// `#[repr(C)]` and identical to `FcaeRouteJob` in fcae.h, field for field. The
+/// trailing padding the C struct's alignment implies is why this is read as a
+/// slice of this type only -- never constructed, never moved out of.
+#[repr(C)]
+pub struct FcaeRouteJobRaw {
+    config: FcaeConfig,
+    text: *const c_char,
+    backend: i32,
+}
+
+/// The same route, owned: the parsed session and -- for a saved share-link --
+/// the config text and backend, which are parsed on the test worker rather than
+/// on the caller.
+///
+/// The caller used to prepare every route before starting the batch, and
+/// preparing parsed the whole session config, which the engine refuses while a
+/// session is live: a press made while connected failed before the batch
+/// existed. Parsing is side-effect free, so it happens on the worker, after the
+/// batch has the engine barrier. The press is accepted at any time, and a route
+/// that cannot be built still answers `-1` with its reason.
+struct PendingRoute { config: config::SessionConfig, profile: Option<(i32, CString)> }
+
+/// Batch tests run beside a live session rather than waiting for it: see
+/// [`fcae_runtime::session::Supervisor::with_idle_engines_best_effort`].
+
 /// Run prepared route snapshots on a Rust-owned pool and consume every handle.
 ///
 /// This is what the app's own Test buttons run. Each route starts its core,
@@ -1905,29 +1935,46 @@ type FcaeRouteTestCallback = unsafe extern "C" fn(u32, u32, *const c_char, *mut 
 /// final UINT32_MAX callback, which must not unwind across the C ABI.
 #[no_mangle]
 pub unsafe extern "C" fn fcae_test_routes_async(
-    handles: *const *mut c_void, count: u32, workers: u32,
+    routes: *const FcaeRouteJobRaw, count: u32, workers: u32,
     callback: Option<FcaeRouteTestCallback>, user_data: *mut c_void,
 ) -> FcaeStatus {
     guard("fcae_test_routes_async", || {
-        if handles.is_null() { return Err(CoreError::NullArgument("handles")); }
+        if routes.is_null() { return Err(CoreError::NullArgument("routes")); }
         if count == 0 || count > 10000 { return Err(CoreError::InvalidConfig("invalid test batch size".into())); }
         let callback = callback.ok_or(CoreError::NullArgument("callback"))?;
         let supervisor = &runtime()?.supervisor;
-        // Validated: every handle is this call's from here on, and a slot
-        // without one is a route that failed before it started.
-        let candidates: Vec<Option<config::SessionConfig>> = std::slice::from_raw_parts(handles, count as usize)
-            .iter()
-            .map(|handle| (!handle.is_null()).then(|| *Box::from_raw(handle.cast::<config::SessionConfig>())))
-            .collect();
+        // Copied out of the caller's array: the batch owns its routes from here
+        // on, and the app may return from the press immediately.
+        let mut copied: Vec<PendingRoute> = Vec::with_capacity(count as usize);
+        for route in std::slice::from_raw_parts(routes, count as usize) {
+            let config = config::parse(&route.config)?;
+            let profile = if route.text.is_null() {
+                None
+            } else {
+                Some((route.backend, CStr::from_ptr(route.text).to_owned()))
+            };
+            copied.push(PendingRoute { config, profile });
+        }
         let context = user_data as usize;
-        let spawned = profile_test_jobs::spawn(candidates, workers,
-            |candidate| match candidate {
-                Some(candidate) => match test_route_config(candidate.clone()) {
+        let spawned = profile_test_jobs::spawn(copied, workers,
+            |route| {
+                // The saved share-link is parsed here, on the worker, not on the
+                // caller: parsing is what refused a press made while the app was
+                // still connected, and it needs nothing from the caller's state.
+                let mut config = route.config.clone();
+                if let Some((backend, text)) = &route.profile {
+                    let backend = FcaeBackend::try_from(*backend as u32)
+                        .map_err(|_| "invalid core backend".to_owned())?;
+                    let input = text.to_str().map_err(|_| "config is not UTF-8".to_owned())?;
+                    let profile = fcae_runtime::saved_configs::check_config(backend, input)
+                        .map_err(|error| error.to_string())?;
+                    config.core.profile = Some(profile);
+                }
+                match test_route_config(config) {
                     Ok(Some(ms)) => Ok(ms),
                     Ok(None) => Ok(u32::MAX),
                     Err(error) => Err(error.to_string()),
-                },
-                None => Err("Invalid route snapshot".to_owned()),
+                }
             },
             move |index, result| {
                 let (ms, error)=match result { Ok(ms)=>(ms,String::new()), Err(e)=>(u32::MAX,e) };
@@ -1935,7 +1982,10 @@ pub unsafe extern "C" fn fcae_test_routes_async(
                 unsafe { callback(index,ms,error.as_ptr(),context as *mut c_void); }
             },
             move || { profile_test_jobs::finish(); unsafe { callback(u32::MAX,u32::MAX,std::ptr::null(),context as *mut c_void); } },
-            move |body| supervisor.with_idle_engines(|| { body(); Ok(()) }).map_err(|error| error.to_string()),
+            // Taken when free, and skipped when a session is live: a Test press
+            // runs either way, it is never refused for the connection's sake.
+            move |body| supervisor.with_idle_engines_best_effort(|| { body(); Ok(()) })
+                .map_err(|error| error.to_string()),
         );
         match spawned {
             Ok(()) => Ok(()),
@@ -1999,7 +2049,7 @@ pub unsafe extern "C" fn fcae_core_test_profile(
     // this test; the test itself is the inner call, which reports its own
     // status and message.
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        runtime().and_then(|rt| rt.supervisor.with_idle_engines(|| Ok(core_test_profile(text, backend, out_ms))))
+        runtime().and_then(|rt| rt.supervisor.with_idle_engines_best_effort(|| Ok(core_test_profile(text, backend, out_ms))))
     }));
     match outcome {
         Ok(Ok(status)) => status,
@@ -2117,7 +2167,7 @@ pub unsafe extern "C" fn fcae_core_test_profiles_async(
             // One barrier for the batch: taking it per profile would let a real
             // session slip in between two of them, and would keep every worker
             // but one waiting.
-            move |body| supervisor.with_idle_engines(|| { body(); Ok(()) }).map_err(|error| error.to_string()),
+            move |body| supervisor.with_idle_engines_best_effort(|| { body(); Ok(()) }).map_err(|error| error.to_string()),
         );
         if let Err(e)=spawned { profile_test_jobs::finish(); return Err(CoreError::Internal(format!("cannot start profile test worker: {e}"))); }
         Ok(())
