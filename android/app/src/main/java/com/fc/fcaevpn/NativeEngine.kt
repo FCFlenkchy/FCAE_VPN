@@ -144,6 +144,15 @@ object NativeEngine {
         disableSessionTicket: Boolean,
         disableExtensionPermutation: Boolean,
         fragmentSni: Boolean,
+        // The outer handshake is dialled through Psiphon in this region, or
+        // handed to this proxy. "" = straight out.
+        handshakeVia: String,
+        // NAT64: "auto", "off", countries ("GB,US") or IPv6 /96 prefixes.
+        nat64: String,
+        // Folder for the engine's per-run temporary state, "" = the app's.
+        engineConfigDir: String,
+        // Skip certificate and web verification. Off unless asked for.
+        aetherInsecure: Boolean,
         // Outbound proxy URL (http/socks5) or "" for direct.
         upstreamProxy: String,
         // Ordered additional exits as protocol-list positions. 0-10 are the
@@ -323,6 +332,10 @@ object NativeEngine {
             tlsAlps = session.getStringExtra("tlsAlps").orEmpty(),
             tlsTrustAnchors = session.getStringExtra("tlsTrustAnchors").orEmpty(),
             tlsServerPadding = session.getStringExtra("tlsServerPadding").orEmpty(),
+            handshakeVia = session.getStringExtra("handshakeVia").orEmpty(),
+            nat64 = session.getStringExtra("nat64").orEmpty(),
+            engineConfigDir = session.getStringExtra("engineConfigDir").orEmpty(),
+            aetherInsecure = session.getBooleanExtra("aetherInsecure", false),
             tlsVerify = session.getBooleanExtra("tlsVerify", false),
             disableGrease = session.getBooleanExtra("disableGrease", false),
             enableGreaseSigalgs = session.getBooleanExtra("enableGreaseSigalgs", false),

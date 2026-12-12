@@ -725,6 +725,10 @@ static uint64_t config_signature(bool include_tests = true) {
     h = fnv_value(h, g_app.disable_sct);
     h = fnv_value(h, g_app.disable_session_ticket);
     h = fnv_value(h, g_app.disable_extension_permutation);
+    h = fnv_cstr(h, g_app.handshake_via);
+    h = fnv_cstr(h, g_app.nat64);
+    h = fnv_cstr(h, g_app.engine_config_dir);
+    h = fnv_value(h, g_app.aether_insecure);
     h = fnv_cstr(h, g_app.tun_mtu);
     h = fnv_cstr(h, g_app.tun_tcp_sndbuf);
     h = fnv_cstr(h, g_app.tun_tcp_rcvbuf);
@@ -1600,6 +1604,10 @@ static void apply_config_kv(const std::string& key, const std::string& val) {
     else if (key == "tls_alps") snprintf(g_app.tls_alps, sizeof(g_app.tls_alps), "%s", val.c_str());
     else if (key == "tls_trust_anchors") snprintf(g_app.tls_trust_anchors, sizeof(g_app.tls_trust_anchors), "%s", val.c_str());
     else if (key == "tls_server_padding") snprintf(g_app.tls_server_padding, sizeof(g_app.tls_server_padding), "%s", val.c_str());
+    else if (key == "handshake_via") snprintf(g_app.handshake_via, sizeof(g_app.handshake_via), "%s", val.c_str());
+    else if (key == "nat64") snprintf(g_app.nat64, sizeof(g_app.nat64), "%s", val.c_str());
+    else if (key == "engine_config_dir") snprintf(g_app.engine_config_dir, sizeof(g_app.engine_config_dir), "%s", val.c_str());
+    else if (key == "aether_insecure") g_app.aether_insecure = atoi(val.c_str()) != 0;
     else if (key == "tls_verify") g_app.tls_verify = atoi(val.c_str()) != 0;
     else if (key == "disable_grease") g_app.disable_grease = atoi(val.c_str()) != 0;
     else if (key == "fragment_sni") g_app.fragment_sni = atoi(val.c_str()) != 0;
@@ -1826,6 +1834,10 @@ static bool save_config(bool quiet = false) {
     fprintf(f, "tls_alps=%s\n", g_app.tls_alps);
     fprintf(f, "tls_trust_anchors=%s\n", g_app.tls_trust_anchors);
     fprintf(f, "tls_server_padding=%s\n", g_app.tls_server_padding);
+    fprintf(f, "handshake_via=%s\n", g_app.handshake_via);
+    fprintf(f, "nat64=%s\n", g_app.nat64);
+    fprintf(f, "engine_config_dir=%s\n", g_app.engine_config_dir);
+    fprintf(f, "aether_insecure=%d\n", g_app.aether_insecure ? 1 : 0);
     fprintf(f, "tls_verify=%d\n", g_app.tls_verify ? 1 : 0);
     fprintf(f, "disable_grease=%d\n", g_app.disable_grease ? 1 : 0);
     fprintf(f, "fragment_sni=%d\n", g_app.fragment_sni ? 1 : 0);
@@ -8543,6 +8555,7 @@ void ui_toggle_connection(double now)
                 std::string ech_dns, ech_domain, gool_inner, tls_ciphers, api_address, api_host, api_sni, exit_loc;
                 std::string tls_groups, tls13_ciphers, tls_key_shares, tls_sigalgs, tls_cert_compression;
                 std::string tls_alps, tls_trust_anchors, tls_server_padding;
+                std::string handshake_via, nat64, engine_config_dir;
                 std::string psi_json, psi_embedded, psi_dir, upstream;
                 std::string root, firefox_account, firefox_location, firefox_server;
                 // The saved-configs document and the chain hops that
@@ -8593,6 +8606,15 @@ void ui_toggle_connection(double now)
             o->tls_alps = g_app.tls_alps;
             o->tls_trust_anchors = g_app.tls_trust_anchors;
             o->tls_server_padding = g_app.tls_server_padding;
+            o->handshake_via = g_app.handshake_via;
+            o->nat64 = g_app.nat64;
+            // The engine probes pluggable transports in this folder, so it has
+            // to exist before the session starts: the engine silently falls
+            // back to the system temp dir when it does not.
+            if (g_app.engine_config_dir[0]) {
+                o->engine_config_dir = resolve_data_path(g_app.engine_config_dir);
+                make_dir(o->engine_config_dir, true);
+            }
             o->c = g_app.to_config();
             o->routes_inline = o->c.routing.rules_inline ? o->c.routing.rules_inline : "";
 #if !defined(FCAE_IOS)
@@ -8659,6 +8681,10 @@ void ui_toggle_connection(double now)
             o->c.aether.tls_alps           = o->tls_alps.empty() ? nullptr : o->tls_alps.c_str();
             o->c.aether.tls_trust_anchors  = o->tls_trust_anchors.empty() ? nullptr : o->tls_trust_anchors.c_str();
             o->c.aether.tls_server_padding = o->tls_server_padding.empty() ? nullptr : o->tls_server_padding.c_str();
+            o->c.aether.handshake_via     = o->handshake_via.empty() ? nullptr : o->handshake_via.c_str();
+            o->c.aether.nat64             = o->nat64.empty() ? nullptr : o->nat64.c_str();
+            o->c.aether.config_dir        = o->engine_config_dir.empty() ? nullptr : o->engine_config_dir.c_str();
+            o->c.aether.insecure          = g_app.aether_insecure;
             o->c.psiphon.config_json          = o->psi_json.c_str();
             o->c.psiphon.data_root_dir        = o->psi_dir.empty() ? nullptr : o->psi_dir.c_str();
             o->c.upstream_proxy               = o->upstream.empty() ? nullptr : o->upstream.c_str();
@@ -10030,6 +10056,47 @@ void render_ui() {
                         "Off", "Error", "Warn", "Info", "Debug", "Trace",
                     };
                     fcae::Combo("Aether engine log level", &g_app.engine_log, engine_logs, 6);
+
+                    ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
+                    ImGui::Text("Handshake Route (aether v2.5)");
+                    ImGui::PushItemWidth(-1);
+                    UiText::InputTextWithHint("##handshake_via", "Region (DE) or proxy URL -- empty: straight out",
+                                             g_app.handshake_via, sizeof(g_app.handshake_via));
+                    ImGui::PopItemWidth();
+                    UiText::ItemTooltip(
+                        "Dials the outer handshake through Psiphon in that region (--handshake-via DE), "
+                        "or hands the HTTP/3 connection to a proxy. Needs MASQUE, gool or mim, IPv4 "
+                        "gateways, and no upstream proxy.");
+
+                    ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
+                    ImGui::Text("NAT64");
+                    ImGui::PushItemWidth(-1);
+                    UiText::InputTextWithHint("##nat64", "auto | off | GB,US | 2a00:1098:2b::1:0:0/96",
+                                             g_app.nat64, sizeof(g_app.nat64));
+                    ImGui::PopItemWidth();
+                    UiText::ItemTooltip(
+                        "How IPv4-only destinations are reached over IPv6. Empty or auto lets the engine "
+                        "pick, off disables NAT64, a country code uses one of that country's prefixes, "
+                        "and a /96 prefix is used as given.");
+
+                    ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
+                    ImGui::Text("Engine Working Folder");
+                    ImGui::PushItemWidth(-1);
+                    UiText::InputTextWithHint("##engine_config_dir", "empty: the app's data folder",
+                                             g_app.engine_config_dir, sizeof(g_app.engine_config_dir));
+                    ImGui::PopItemWidth();
+                    UiText::ItemTooltip(
+                        "Where the engine unpacks and runs the pluggable transports it probes. A relative "
+                        "path resolves against the app's data folder.");
+
+                    ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
+                    fcae::Switch("Skip certificate verification", &g_app.aether_insecure);
+                    UiText::ItemTooltip(
+                        "The engine accepts any certificate and any web answer. Only for a network that "
+                        "intercepts TLS on purpose -- anyone on the path can then read the session.");
+                    if (g_app.aether_insecure)
+                        ImGui::TextColored(ImVec4(0.95f, 0.38f, 0.38f, 1.0f),
+                                           "Certificates are not verified while this is on.");
                     ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
                 }
             }

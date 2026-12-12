@@ -108,6 +108,10 @@ inline const Entry kEntries[] = {
     { "disable_sct",            Kind::Bool, &g_app.disable_sct, 0 },
     { "disable_session_ticket", Kind::Bool, &g_app.disable_session_ticket, 0 },
     { "disable_extension_permutation", Kind::Bool, &g_app.disable_extension_permutation, 0 },
+    { "handshake_via",          Kind::Text, g_app.handshake_via, sizeof(g_app.handshake_via) },
+    { "nat64",                  Kind::Text, g_app.nat64, sizeof(g_app.nat64) },
+    { "engine_config_dir",      Kind::Text, g_app.engine_config_dir, sizeof(g_app.engine_config_dir) },
+    { "aether_insecure",        Kind::Bool, &g_app.aether_insecure, 0 },
 
     // -- Aether: fragmentation and noize -----------------------------------
     { "fragment_enabled",       Kind::Bool, &g_app.fragment_enabled, 0 },

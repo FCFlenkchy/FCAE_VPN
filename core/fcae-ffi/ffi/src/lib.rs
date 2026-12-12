@@ -680,6 +680,10 @@ pub unsafe extern "C" fn fcae_config_default(out: *mut FcaeConfig) -> FcaeStatus
             disable_sct: false,
             disable_session_ticket: false,
             disable_extension_permutation: false,
+            handshake_via: std::ptr::null(),
+            nat64: std::ptr::null(),
+            config_dir: std::ptr::null(),
+            insecure: false,
         },
         upstream_proxy: std::ptr::null(),
         firefox: FcaeFirefox {

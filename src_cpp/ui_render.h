@@ -282,6 +282,17 @@ struct AppState {
     bool disable_sct = false;
     bool disable_session_ticket = false;
     bool disable_extension_permutation = false;
+    // aether v2.5.0. Where the outer handshake is dialled from: a two-letter
+    // psiphon region ("DE"), or a proxy URL the HTTP/3 handshake is handed to.
+    // Empty = straight out.
+    char handshake_via[128] = {};
+    // NAT64 selection: "auto", "off", countries ("GB,US") or IPv6 /96 prefixes.
+    char nat64[128] = {};
+    // Folder for the engine's per-run temporary state. Empty = the app's data
+    // folder, which is what native Android builds used to be given anyway.
+    char engine_config_dir[256] = {};
+    // Engine skips certificate and web verification. Off unless asked for.
+    bool aether_insecure = false;
     char tun_mtu[8] = "1500";
     char tun_tcp_sndbuf[32] = "256000";
     char tun_tcp_rcvbuf[32] = "256000";

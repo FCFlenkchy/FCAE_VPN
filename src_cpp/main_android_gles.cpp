@@ -316,6 +316,10 @@ void android_ui_save_session(bool connect) {
     json.text("tlsAlps", c.aether.tls_alps);
     json.text("tlsTrustAnchors", c.aether.tls_trust_anchors);
     json.text("tlsServerPadding", c.aether.tls_server_padding);
+    json.text("handshakeVia", c.aether.handshake_via);
+    json.text("nat64", c.aether.nat64);
+    json.text("engineConfigDir", c.aether.config_dir);
+    json.boolean("aetherInsecure", c.aether.insecure);
     json.text("teamName", c.zero_trust.team_name);
     json.text("accessToken", c.zero_trust.access_token);
     json.text("accessEmail", c.zero_trust.access_email);

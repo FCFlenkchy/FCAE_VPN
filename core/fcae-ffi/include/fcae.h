@@ -44,7 +44,7 @@ extern "C" {
 #endif
 
 /* Bumped on ANY layout change. Compare with fcae_abi_version() at runtime. */
-#define FCAE_ABI_VERSION 26
+#define FCAE_ABI_VERSION 27
 
 /* Protocol-list positions at and above this index name a saved Xray, sing-box
  * or Mihomo config (its position in FcaeCore::library) instead of one of the
@@ -338,7 +338,21 @@ typedef struct {
     const char     *pt_path;       /* pluggable transport binary, or NULL  */
 } FcaeTor;
 
-/* Aether engine options; NULL/"" strings take the engine default. */
+/* Aether engine options; NULL/"" strings take the engine default.
+ *
+ * The four ABI v27 members mirror aether v2.5.0's own settings one for one:
+ *   handshake_via   AETHER_HANDSHAKE_VIA  "DE" (run the outer handshake through
+ *                   psiphon in that region), or a proxy URL the handshake is
+ *                   handed over to. NULL/"" = straight out.
+ *                   Needs HTTP/3 (MASQUE, gool or mim) and no upstream_proxy.
+ *   nat64           AETHER_NAT64         "auto" | "off" | "GB,US" (NAT64 in
+ *                   those countries) | one or more IPv6 /96 prefixes.
+ *                   NULL/"" = auto.
+ *   insecure        AETHER_INSECURE      engine ignores certificate and web
+ *                   verification. Off by default; the UI warns.
+ *   config_dir      AETHER_CONFIG_DIR    where the engine may write its
+ *                   temporary per-run state. NULL/"" = the system temp dir.
+ */
 typedef struct {
     const char *ech_dns;         /* udp://ip[:port] | tcp://ip[:port] | https:// DoH */
     const char *ech_domain;      /* domain whose HTTPS record holds the key */
@@ -364,6 +378,11 @@ typedef struct {
     bool        disable_sct;
     bool        disable_session_ticket;
     bool        disable_extension_permutation;
+    /* ABI v27 -- aether v2.5.0 */
+    const char *handshake_via;
+    const char *nat64;
+    const char *config_dir;
+    bool        insecure;
 } FcaeAether;
 
 /* Firefox IP Protection selection. Credentials are entered through the
@@ -940,4 +959,4 @@ FcaeStatus fcae_sponsor_copy_background_rgba(uint8_t *out, size_t capacity);
 
 #endif /* FCAE_H */
 
-/* fcae-abi-fingerprint: 0x2a78cc41c7bcdd45 */
+/* fcae-abi-fingerprint: 0x151922a49b9909e0 */

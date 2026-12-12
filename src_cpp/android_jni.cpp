@@ -748,6 +748,10 @@ Java_com_fc_fcaevpn_NativeEngine_nativeStart(
     jboolean disableSessionTicket,
     jboolean disableExtensionPermutation,
     jboolean fragmentSni,
+    jstring handshakeVia,
+    jstring nat64,
+    jstring engineConfigDir,
+    jboolean aetherInsecure,
     jstring upstreamProxy,
     jintArray chainTransports,
     jstring coreConfigs,
@@ -914,6 +918,13 @@ Java_com_fc_fcaevpn_NativeEngine_nativeStart(
     cfg.aether.disable_session_ticket = disableSessionTicket == JNI_TRUE;
     cfg.aether.disable_extension_permutation = disableExtensionPermutation == JNI_TRUE;
     cfg.aether.fragment_sni   = fragmentSni == JNI_TRUE;
+    const std::string handshakeViaOwned = jstr(env, handshakeVia);
+    const std::string nat64Owned = jstr(env, nat64);
+    const std::string engineConfigDirOwned = jstr(env, engineConfigDir);
+    cfg.aether.handshake_via  = handshakeViaOwned.empty() ? nullptr : handshakeViaOwned.c_str();
+    cfg.aether.nat64          = nat64Owned.empty() ? nullptr : nat64Owned.c_str();
+    cfg.aether.config_dir     = engineConfigDirOwned.empty() ? nullptr : engineConfigDirOwned.c_str();
+    cfg.aether.insecure       = aetherInsecure == JNI_TRUE;
 
     const std::string upstreamOwned = jstr(env, upstreamProxy);
     cfg.upstream_proxy = upstreamOwned.empty() ? nullptr : upstreamOwned.c_str();

@@ -99,6 +99,10 @@ internal object ImGuiSettingsMigration {
         "disable_session_ticket" to "disableSessionTicket",
         "disable_extension_permutation" to "disableExtensionPermutation",
         "fragment_sni" to "fragmentSni",
+        "handshake_via" to "handshakeVia",
+        "nat64" to "nat64",
+        "engine_config_dir" to "engineConfigDir",
+        "aether_insecure" to "aetherInsecure",
         "force_peer" to "forcePeer",
         "upstream_proxy" to "upstreamProxy"
     )

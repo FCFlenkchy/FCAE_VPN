@@ -20,7 +20,7 @@
 use core::ffi::{c_char, c_void};
 
 /// Bumped on every layout-affecting change to the types in this crate.
-pub const FCAE_ABI_VERSION: u32 = 26;
+pub const FCAE_ABI_VERSION: u32 = 27;
 /// Explicitly allow `http_port` to open an HTTP listener in TUN mode.
 pub const FCAE_CONFIG_TUN_HTTP: u64 = 0x8000_0000_0000_0000;
 /// `_reserved[0]` bit: route private ranges into the TUN device. Unset keeps
@@ -659,6 +659,14 @@ pub struct FcaeAether {
     pub disable_sct: bool,
     pub disable_session_ticket: bool,
     pub disable_extension_permutation: bool,
+    /// aether v2.5.0: region or proxy the outer handshake is dialled through.
+    pub handshake_via: *const c_char,
+    /// aether v2.5.0: "auto", "off", countries or IPv6 /96 prefixes.
+    pub nat64: *const c_char,
+    /// aether v2.5.0: folder for the engine's per-run temporary state.
+    pub config_dir: *const c_char,
+    /// aether v2.5.0: skip certificate and web verification. Off by default.
+    pub insecure: bool,
 }
 
 // Telemetry

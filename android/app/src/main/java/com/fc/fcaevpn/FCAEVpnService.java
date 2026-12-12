@@ -1463,6 +1463,10 @@ public class FCAEVpnService extends VpnService {
         final boolean disableSessionTicket = intent.getBooleanExtra("disableSessionTicket", false);
         final boolean disableExtensionPermutation = intent.getBooleanExtra("disableExtensionPermutation", false);
         final boolean fragmentSni   = intent.getBooleanExtra("fragmentSni", false);
+        final String handshakeVia   = orEmpty(intent.getStringExtra("handshakeVia"));
+        final String nat64          = orEmpty(intent.getStringExtra("nat64"));
+        final String engineConfigDir = orEmpty(intent.getStringExtra("engineConfigDir"));
+        final boolean aetherInsecure = intent.getBooleanExtra("aetherInsecure", false);
         final String upstreamProxy = orEmpty(intent.getStringExtra("upstreamProxy")).trim();
         final int[] chainTransports = NativeEngine.sessionChainTransports(intent);
         // Saved Xray/sing-box configs: the library document that the
@@ -1588,6 +1592,7 @@ public class FCAEVpnService extends VpnService {
                     tlsTrustAnchors, tlsServerPadding,
                     tlsVerify, disableGrease, enableGreaseSigalgs, enableEchGrease, disableOcspStapling,
                     disableSct, disableSessionTicket, disableExtensionPermutation, fragmentSni,
+                    handshakeVia, nat64, engineConfigDir, aetherInsecure,
                     upstreamProxy,
                     chainTransports,
                     coreConfigs, coreConfigId,
@@ -2252,6 +2257,10 @@ public class FCAEVpnService extends VpnService {
         putBool(e, i, "disableSessionTicket", false);
         putBool(e, i, "disableExtensionPermutation", false);
         putBool(e, i, "fragmentSni", false);
+        putStr(e, i, "handshakeVia");
+        putStr(e, i, "nat64");
+        putStr(e, i, "engineConfigDir");
+        putBool(e, i, "aetherInsecure", false);
         putInt(e, i, "sysProfile", 0);
         putStr(e, i, "teamName");
         putStr(e, i, "accessToken");
@@ -2347,6 +2356,10 @@ public class FCAEVpnService extends VpnService {
         copyBool(p, i, "disableSessionTicket", false);
         copyBool(p, i, "disableExtensionPermutation", false);
         copyBool(p, i, "fragmentSni", false);
+        copyStr(p, i, "handshakeVia");
+        copyStr(p, i, "nat64");
+        copyStr(p, i, "engineConfigDir");
+        copyBool(p, i, "aetherInsecure", false);
         copyInt(p, i, "sysProfile", 0);
         copyStr(p, i, "teamName");
         copyStr(p, i, "accessToken");

@@ -127,6 +127,15 @@ pub struct AetherOptions {
     pub disable_sct: bool,
     pub disable_session_ticket: bool,
     pub disable_extension_permutation: bool,
+    /// aether v2.5.0: where the outer handshake is dialled from (a region, or a
+    /// proxy to hand the HTTP/3 connection over to).
+    pub handshake_via: Option<String>,
+    /// aether v2.5.0: NAT64 selection -- "auto", "off", countries or /96 prefixes.
+    pub nat64: Option<String>,
+    /// aether v2.5.0: where the engine may keep per-run temporary state.
+    pub config_dir: Option<String>,
+    /// aether v2.5.0: skip certificate and web verification. Dangerous.
+    pub insecure: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -833,6 +842,50 @@ fn check_abi(struct_size: u32, abi_version: u32, expected_size: usize, what: &st
     Ok(())
 }
 
+/// aether's two ways of writing `--handshake-via`: a two-letter region, where it
+/// starts psiphon, or an upstream proxy, where the handshake is handed over.
+/// The scheme is optional on a proxy, as in aether's own upstream parser.
+fn valid_handshake_via(value: &str) -> bool {
+    if value.len() == 2 && value.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return true;
+    }
+    let (scheme, rest) = match value.split_once("://") {
+        Some((scheme, rest)) => (Some(scheme), rest),
+        None => (None, value),
+    };
+    if let Some(scheme) = scheme {
+        if !matches!(
+            scheme.to_ascii_lowercase().as_str(),
+            "http" | "https" | "socks" | "socks5" | "socks5h"
+        ) {
+            return false;
+        }
+    }
+    let endpoint = rest.rsplit_once('@').map_or(rest, |(_, endpoint)| endpoint);
+    match endpoint.rsplit_once(':') {
+        Some((host, port)) => !host.is_empty() && matches!(port.parse::<u16>(), Ok(port) if port > 0),
+        None => false,
+    }
+}
+
+/// aether's NAT64 vocabulary: `auto`, `off`, two-letter country codes, or IPv6
+/// prefixes of /96, comma separated.
+fn valid_nat64(spec: &str) -> bool {
+    let mut items = 0usize;
+    let ok = spec.split(',').all(|item| {
+        let item = item.trim();
+        items += 1;
+        if item.eq_ignore_ascii_case("auto") || item.eq_ignore_ascii_case("off") {
+            return true;
+        }
+        if item.len() == 2 && item.bytes().all(|b| b.is_ascii_alphabetic()) {
+            return true;
+        }
+        matches!(item.split_once('/'), Some((addr, "96")) if addr.parse::<std::net::Ipv6Addr>().is_ok())
+    });
+    ok && items > 0 && !spec.trim().is_empty()
+}
+
 /// The engine drops country codes it cannot read, so a typo would quietly
 /// turn the exit filter off; refuse it instead.
 fn valid_exit_loc(spec: &str) -> bool {
@@ -868,6 +921,28 @@ unsafe fn parse_aether(raw: &FcaeAether) -> Result<AetherOptions> {
             )));
         }
     }
+    // Both are the engine's own vocabularies, so they are checked the way the
+    // engine would: a two-letter region, a proxy URL, or an IPv6 /96 prefix --
+    // anything else is refused here, where the UI can say which field is wrong,
+    // rather than by a session that fails to start.
+    let handshake_via = cstr_opt(raw.handshake_via)
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    if let Some(via) = handshake_via.as_deref() {
+        if !valid_handshake_via(via) {
+            return Err(CoreError::InvalidConfig(format!(
+                "aether.handshake_via={via:?} must be a two-letter region such as DE, or a proxy host:port"
+            )));
+        }
+    }
+    let nat64 = cstr_opt(raw.nat64).map(|value| value.trim().to_string()).filter(|v| !v.is_empty());
+    if let Some(spec) = nat64.as_deref() {
+        if !valid_nat64(spec) {
+            return Err(CoreError::InvalidConfig(format!(
+                "aether.nat64={spec:?} must be auto, off, country codes such as GB, or /96 prefixes"
+            )));
+        }
+    }
     Ok(AetherOptions {
         ech_dns,
         ech_domain: cstr_opt(raw.ech_domain),
@@ -893,6 +968,10 @@ unsafe fn parse_aether(raw: &FcaeAether) -> Result<AetherOptions> {
         disable_sct: raw.disable_sct,
         disable_session_ticket: raw.disable_session_ticket,
         disable_extension_permutation: raw.disable_extension_permutation,
+        handshake_via: handshake_via,
+        nat64: nat64,
+        config_dir: cstr_opt(raw.config_dir),
+        insecure: raw.insecure,
     })
 }
 
@@ -2118,6 +2197,13 @@ pub mod env_compat {
         set("AETHER_API_SNI", cfg.aether.api_sni.as_deref());
         set("AETHER_EXIT_LOC", cfg.aether.exit_loc.as_deref());
         set("AETHER_MASQUE_SNI", cfg.dns.sni.as_deref());
+        // aether v2.5.0. Every one of these is cleared when the option is unset,
+        // so a session that turned it on does not leave it on for the next one:
+        // the engine's settings live in one process-wide map.
+        set("AETHER_HANDSHAKE_VIA", cfg.aether.handshake_via.as_deref());
+        set("AETHER_NAT64", cfg.aether.nat64.as_deref());
+        set("AETHER_CONFIG_DIR", cfg.aether.config_dir.as_deref());
+        flag("AETHER_INSECURE", cfg.aether.insecure);
         // These v2.3 names are deliberately cleared. Keeping them around
         // risks stale process-global state when an application upgrades the
         // embedded engine between sessions.
@@ -2255,6 +2341,22 @@ pub mod env_compat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aether_2_5_settings_are_checked_against_the_engines_own_vocabulary() {
+        for via in ["DE", "se", "socks5://127.0.0.1:1080", "http://user:pass@host:8080", "host:9050"] {
+            assert!(valid_handshake_via(via), "{via} should be accepted");
+        }
+        for via in ["", "D", "DEU", "ftp://host:21", "host", "host:", "socks5://host:0"] {
+            assert!(!valid_handshake_via(via), "{via} should be refused");
+        }
+        for nat64 in ["auto", "off", "GB", "GB,US", "2a00:1098:2b::1:0:0/96", "auto, GB"] {
+            assert!(valid_nat64(nat64), "{nat64} should be accepted");
+        }
+        for nat64 in ["", ",", "GB,", "2a00:1098:2b::1:0:0/64", "not-a-prefix"] {
+            assert!(!valid_nat64(nat64), "{nat64} should be refused");
+        }
+    }
 
     #[test]
     fn tun_log_levels_map_to_native_engine_schemas_without_reusing_core_log_level() {
