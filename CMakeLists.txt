@@ -352,23 +352,51 @@ if(NOT FCAE_FREETYPE STREQUAL "OFF")
                     file(REMOVE "${_ft_tarball}")
                 endif()
                 message(STATUS "FreeType: downloading ${FCAE_FREETYPE_VERSION}")
-                file(DOWNLOAD
+                # The one pinned tarball, fetched from whichever of its
+                # mirrors answers. Savannah's redirect pool hands some
+                # runners a mirror that errors out, and that was the whole
+                # download: one dead mirror failed the build even though the
+                # identical file sits on an independent mirror network.
+                # Every URL below serves the same official release bytes,
+                # so the one pinned sha256 guards them all -- a mirror that
+                # answers with anything else is just the next failure tried.
+                set(_ft_urls
                     "https://download.savannah.gnu.org/releases/freetype/freetype-${FCAE_FREETYPE_VERSION}.tar.xz"
-                    "${_ft_tarball}.tmp"
-                    EXPECTED_HASH SHA256=${FCAE_FREETYPE_SHA256}
-                    TLS_VERIFY ON
-                    STATUS _ft_dl_status)
-                list(GET _ft_dl_status 0 _ft_dl_rc)
-                if(NOT _ft_dl_rc EQUAL 0)
-                    list(GET _ft_dl_status 1 _ft_dl_msg)
+                    "https://download.savannah.nongnu.org/releases/freetype/freetype-${FCAE_FREETYPE_VERSION}.tar.xz"
+                    "https://downloads.sourceforge.net/project/freetype/freetype2/${FCAE_FREETYPE_VERSION}/freetype-${FCAE_FREETYPE_VERSION}.tar.xz")
+                set(_ft_dl_errors "")
+                # No EXPECTED_HASH on the download itself: a failed or
+                # mismatched download with one is a SEND_ERROR, which leaves
+                # the whole configure marked failed ("Configuring
+                # incomplete, errors occurred!") even when a later mirror
+                # succeeds. Download plainly, then check the bytes with the
+                # same hash check the cached tarball gets.
+                foreach(_ft_url IN LISTS _ft_urls)
+                    file(DOWNLOAD "${_ft_url}" "${_ft_tarball}.tmp"
+                        TLS_VERIFY ON
+                        TIMEOUT 120
+                        STATUS _ft_dl_status)
+                    list(GET _ft_dl_status 0 _ft_dl_rc)
+                    if(_ft_dl_rc EQUAL 0)
+                        _fcae_freetype_ok("${_ft_tarball}.tmp" _ft_dl_ok)
+                        if(_ft_dl_ok)
+                            file(RENAME "${_ft_tarball}.tmp" "${_ft_tarball}")
+                            set(_ft_ok TRUE)
+                            break()
+                        endif()
+                        set(_ft_dl_msg "sha256 is not the pinned ${FCAE_FREETYPE_SHA256}")
+                    else()
+                        list(GET _ft_dl_status 1 _ft_dl_msg)
+                    endif()
+                    string(APPEND _ft_dl_errors "\n  ${_ft_url}: ${_ft_dl_msg}")
                     file(REMOVE "${_ft_tarball}.tmp")
+                endforeach()
+                if(NOT _ft_ok)
                     message(FATAL_ERROR
-                        "FreeType ${FCAE_FREETYPE_VERSION} could not be downloaded: ${_ft_dl_msg}\n"
-                        "  url: https://download.savannah.gnu.org/releases/freetype/freetype-${FCAE_FREETYPE_VERSION}.tar.xz\n"
+                        "FreeType ${FCAE_FREETYPE_VERSION} could not be downloaded from any mirror:${_ft_dl_errors}\n"
                         "  Place the tarball at ${_ft_tarball} to build offline, or configure "
                         "with -DFCAE_FREETYPE=OFF to build without the FreeType rasteriser.")
                 endif()
-                file(RENAME "${_ft_tarball}.tmp" "${_ft_tarball}")
             endif()
         endif()
 

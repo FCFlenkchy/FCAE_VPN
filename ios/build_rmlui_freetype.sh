@@ -11,9 +11,26 @@ source="$base/freetype-$version"
 mkdir -p "$base"
 if [ ! -f "$archive" ] || [ "$(shasum -a 256 "$archive" | cut -d ' ' -f 1)" != "$sha" ]; then
     rm -f "$archive"
-    curl --fail --location --retry 3 "https://download.savannah.gnu.org/releases/freetype/freetype-$version.tar.xz" -o "$archive.tmp"
-    test "$(shasum -a 256 "$archive.tmp" | cut -d ' ' -f 1)" = "$sha"
-    mv "$archive.tmp" "$archive"
+    # Same pinned tarball as the CMake builds, from whichever mirror
+    # answers: Savannah's redirect pool hands some hosts a dead mirror,
+    # and one dead mirror must not fail the build.
+    fetched=
+    for url in \
+        "https://download.savannah.gnu.org/releases/freetype/freetype-$version.tar.xz" \
+        "https://download.savannah.nongnu.org/releases/freetype/freetype-$version.tar.xz" \
+        "https://downloads.sourceforge.net/project/freetype/freetype2/$version/freetype-$version.tar.xz"; do
+        rm -f "$archive.tmp"
+        if curl --fail --location --retry 3 "$url" -o "$archive.tmp" \
+            && [ "$(shasum -a 256 "$archive.tmp" | cut -d ' ' -f 1)" = "$sha" ]; then
+            mv "$archive.tmp" "$archive"
+            fetched=1
+            break
+        fi
+    done
+    if [ -z "$fetched" ]; then
+        echo "freetype: could not download $version from any mirror" >&2
+        exit 1
+    fi
 fi
 if [ ! -f "$source/configure" ]; then tar -xJf "$archive" -C "$base"; fi
 if [ ! -f "$source/objs/.libs/libfreetype.a" ]; then
