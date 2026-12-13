@@ -1967,16 +1967,16 @@ fn live_profile_gate(
                 fcae_runtime::proxy_cores::TEST_PROBE_BUDGET,
             ),
         )),
+        // Connected, but to something else: no answer from here, so the caller
+        // starts a core of the test's own beside the session -- a second
+        // instance on ports of its own, stopped by its own handle when the
+        // probe is done. The connection that is up is never the thing a test
+        // tears down, which is what makes this safe to allow.
+        LiveListener::Up { .. } => None,
         LiveListener::Starting => Some(Err(CoreError::StartFailed(
             "the tunnel is still coming up, so there is nothing to test through yet".into(),
         ))),
-        _ if rt.supervisor.session_attached() => Some(Err(CoreError::StartFailed(
-            "this config is not part of the tunnel that is up, and a test will not \
-             start a core beside the running session; disconnect and test it, or \
-             switch to this config and test it there"
-                .into(),
-        ))),
-        _ => None,
+        LiveListener::None => None,
     }
 }
 
@@ -2306,9 +2306,9 @@ unsafe fn core_test_profile(text: *const c_char, backend: i32, out_ms: *mut u32)
 pub unsafe extern "C" fn fcae_core_test_profile(
     text: *const c_char, backend: i32, out_ms: *mut u32,
 ) -> FcaeStatus {
-    // The barrier is what keeps a real session from starting or stopping beside
-    // this test; the test itself is the inner call, which reports its own
-    // status and message.
+    // The barrier is taken when it is free and skipped beside a live session;
+    // the test itself is the inner call, which reports its own status and
+    // message.
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         runtime().and_then(|rt| rt.supervisor.with_idle_engines_best_effort(|| Ok(core_test_profile(text, backend, out_ms))))
     }));
@@ -2377,9 +2377,10 @@ pub struct FcaeCoreTestRequest { config: *const c_char, backend: i32 }
 type FcaeCoreTestCallback = unsafe extern "C" fn(u32, u32, *const c_char, *mut c_void);
 
 /// Copy a batch and run it on a Rust-owned pool of `workers` threads (0 = one
-/// per profile, capped). The batch holds the engine barrier for its whole run,
-/// so no real session can start or stop beside it; the cores are instance
-/// based, so profiles of one core run side by side like profiles of several.
+/// per profile, capped). The batch takes the engine barrier when it is free;
+/// beside a live session it runs anyway, on instances of its own -- the cores
+/// are instance based, so profiles of one core run side by side like profiles
+/// of several, and a session is never stopped to make room for a test.
 ///
 /// `callback` runs on a pool thread, never the UI thread: once per profile
 /// with its index and `ms` (UINT32_MAX on failure), then once with index

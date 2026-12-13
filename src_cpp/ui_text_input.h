@@ -567,14 +567,29 @@ inline float visual_affinity_x=0;
 inline void swap_arrow_keys() {
     std::swap(*ImGui::GetKeyData(ImGuiKey_LeftArrow), *ImGui::GetKeyData(ImGuiKey_RightArrow));
 }
+/// Make a whole character -- an emoji with its parts, a letter with its
+/// marks -- one edit unit for a deletion. The underlying widget owns the
+/// UTF-8/undo buffer and deletes one code point at a time; widening its
+/// selection to the character before the key is processed lets its normal
+/// delete and undo paths remove the character whole.
+inline void expand_grapheme_delete(const char* label) {
+    ImGuiInputTextState* state = ImGui::GetInputTextState(ImGui::GetID(label));
+    if (!state || !state->TextA.Data || GImGui->ActiveId != ImGui::GetID(label)) return;
+    if (state->HasSelection() || GImGui->IO.KeyCtrl || GImGui->IO.KeyAlt || GImGui->IO.KeySuper) return;
+    const bool back = ImGui::IsKeyPressed(ImGuiKey_Backspace, true);
+    const bool forward = ImGui::IsKeyPressed(ImGuiKey_Delete, true);
+    if (!back && !forward) return;
+    int from = 0, to = 0;
+    if (UiBidi::grapheme_delete_range(state->TextA.Data, state->TextA.Data + state->TextLen,
+                                       state->GetCursorPos(), !back, from, to))
+        state->SetSelection(from, to);
+}
 inline RtlField rtl_field_begin(const char* label, const char* buf, ImGuiInputTextFlags flags) {
     RtlField field;
+    expand_grapheme_delete(label);
     const char* const end = buf + strlen(buf);
     if ((flags & ImGuiInputTextFlags_Password) || (!UiBidi::has_rtl(buf, end) && !UiBidi::has_flag(buf,end) && !UiBidi::has_emoji_sequence(buf,end) && !UiBidi::has_shaping_script(buf,end))) return field;
     field.on = true;
-    // Make a known flag or emoji ligature an atomic edit unit. The underlying
-    // widget owns the UTF-8/undo buffer; we only expand its selection before a
-    // deletion, allowing its normal delete and undo paths to do the work.
     if (ImGuiInputTextState* state=ImGui::GetInputTextState(ImGui::GetID(label))) {
         if (GImGui->ActiveId==ImGui::GetID(label) && state->TextA.Data) {
             field.cursor_before=state->GetCursorPos();
@@ -583,20 +598,6 @@ inline RtlField rtl_field_begin(const char* label, const char* buf, ImGuiInputTe
                 field.anchor_before=state->HasSelection() ? state->GetSelectionStart() : field.cursor_before;
                 if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow,true)) field.visual_move=-1;
                 else if (ImGui::IsKeyPressed(ImGuiKey_RightArrow,true)) field.visual_move=1;
-            }
-            const bool back=ImGui::IsKeyPressed(ImGuiKey_Backspace, true);
-            const bool forward=ImGui::IsKeyPressed(ImGuiKey_Delete, true);
-            if (!state->HasSelection() && (back || forward) && !GImGui->IO.KeyCtrl && !GImGui->IO.KeyAlt && !GImGui->IO.KeySuper) {
-                const char* text=state->TextA.Data; const char* end=text+state->TextLen;
-                std::vector<UiBidi::Char> spans;
-                UiBidi::paragraph(text,end,spans,has_form);
-                for (const auto& c:spans) {
-                    const bool cluster=(c.code>=0xE000 && c.code<0xE000+676) || (c.code>=0xF0000 && c.code<=0x10FFFF);
-                    if (cluster && ((back && c.begin<field.cursor_before && field.cursor_before<=c.end) ||
-                                    (forward && c.begin<=field.cursor_before && field.cursor_before<c.end))) {
-                        state->SetSelection(c.begin,c.end); break;
-                    }
-                }
             }
         }
     }
@@ -866,6 +867,7 @@ inline ImFont* code_font() {
 }
 inline bool InputTextMultiline(const char* label, char* buf, size_t size, const ImVec2& dimensions = ImVec2(), ImGuiInputTextFlags flags = 0) {
     prepare(label);
+    Detail::expand_grapheme_delete(label);
     bool changed;
     {
         const TextFieldStyle field;
@@ -880,6 +882,7 @@ inline bool InputTextMultiline(const char* label, char* buf, size_t size, const 
 inline bool InputTextMultilineWithHint(const char* label, const char* hint, char* buf, size_t size,
                                        const ImVec2& dimensions, ImGuiInputTextFlags flags = 0) {
     prepare(label);
+    Detail::expand_grapheme_delete(label);
     bool changed;
     {
         // The hint below is drawn by hand, so it has to be inside the field's

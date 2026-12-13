@@ -2492,6 +2492,7 @@ input.text-field:placeholder-shown, textarea.text-field:placeholder-shown {
 /* A result in the colour of its outcome, as in the route list and in the Dear
    ImGui rows: green when the config answered, red when it did not. */
 .core-config-result { color: #35d07f; padding-left: 10dp; }
+.core-config-result.failed { color: #f2564b; }
 .core-config-failed { color: #f2564b; padding-left: 10dp; }
 .core-config-actions { display: flex; flex-direction: row; align-items: center; margin-top: 10dp; }
 #core-test-status { flex: 1; padding-left: 10dp; color: #a9b8cc; }
@@ -2716,7 +2717,7 @@ select selectbox { max-height: 240dp; overflow-y: auto; }
 
 /* Compact, outlined route cards. Override the broad phone button rule
    explicitly: it otherwise silently inflates these tests to 44px. */
-#protocol-list .protocol-config-card { display: block; width: 100%; box-sizing: border-box; margin: 4dp 0; border: 1dp #55728e; border-radius: 6dp; padding: 2dp 3dp 4dp; cursor: pointer; }
+#protocol-list .protocol-config-card { display: block; width: 100%; box-sizing: border-box; margin: 4dp 0; background: #0e1928; border: 1dp #55728e; border-radius: 6dp; padding: 2dp 3dp 4dp; cursor: pointer; }
 /* The card is the target, so the card answers the pointer: the whole of it, not
    only the name on it. The chosen card keeps its own fill; the one under the
    pointer borrows it at a quarter strength, which is the same blue at the same
@@ -2737,9 +2738,14 @@ select selectbox { max-height: 240dp; overflow-y: auto; }
 #protocol-list .protocol-test-row { display: flex; align-items: center; padding: 2dp 8dp; }
 #transport-dialog #protocol-list .protocol-test-row button { min-width: 54dp; height: 30dp; min-height: 30dp; max-height: 30dp; box-sizing: border-box; padding: 2dp 10dp; color: #e9eef8; background: #26364c; border: 1dp #55728e; border-radius: 6dp; }
 #protocol-list .protocol-test-row span { color: #c3cddd; margin-left: 8dp; }
-#protocol-list .protocol-group-test-row { display: flex; align-items: center; padding: 2dp 8dp; }
-#transport-dialog #protocol-list .protocol-group-test-row button { min-width: 54dp; height: 30dp; min-height: 30dp; max-height: 30dp; box-sizing: border-box; padding: 2dp 10dp; color: #e9eef8; background: #26364c; border: 1dp #55728e; border-radius: 6dp; }
-#transport-dialog #protocol-list .protocol-group-toggle { display: block; width: 100%; height: 34dp; min-height: 34dp; text-align: left; padding: 0 10dp; color: #dceaff; background: #26364c; border: 1dp #55728e; border-radius: 6dp; }
+#protocol-list .protocol-group-header { display: flex; flex-direction: row; align-items: center; width: 100%; box-sizing: border-box; background: #1b2e46; border: 1dp #3d6e9c; border-radius: 6dp; padding: 3dp 6dp; margin: 6dp 0 4dp; }
+#transport-dialog #protocol-list .protocol-group-toggle { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: row; align-items: center; height: 30dp; min-height: 30dp; text-align: left; padding: 0; margin: 0; color: #dceaff; background: transparent; border-width: 0; }
+#transport-dialog #protocol-list .protocol-group-toggle:hover, #transport-dialog #protocol-list .protocol-group-toggle:focus { color: #ffffff; }
+#protocol-list .protocol-group-chevron { flex: none; margin-right: 6dp; }
+#protocol-list .protocol-group-name { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: "..."; }
+#protocol-list .protocol-group-count { flex: none; margin-left: 6dp; font-size: 12dp; color: #aebdd1; }
+#protocol-list .protocol-group-actions { flex: none; margin-left: 6dp; }
+#transport-dialog #protocol-list .protocol-group-actions button { min-width: 54dp; height: 30dp; min-height: 30dp; max-height: 30dp; box-sizing: border-box; padding: 2dp 10dp; color: #e9eef8; background: #26364c; border: 1dp #55728e; border-radius: 6dp; }
 #title-bar .update-pill { border-radius: 999dp; }
 
 #title-bar .update-pill.idle, #title-bar .update-pill.busy { background: #293243; border-color: #576377; }

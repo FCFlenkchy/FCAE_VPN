@@ -150,10 +150,115 @@ inline bool RadioButton(const char* label, int* v, int v_button) {
     const UiText::FieldStyle field;
     return ImGui::RadioButton(label, v, v_button);
 }
+/// A slider drawn the way the switches are: a recessed pill track, the accent
+/// filling it up to the thumb, and a round thumb that grows while it is held.
+///
+/// The interaction is Dear ImGui's own, step for step -- the same activation,
+/// the same SliderBehavior (drag, nav keys, mouse wheel, logarithmic and
+/// clamp flags), and the same Ctrl+click temp input the stock widget offers --
+/// because a settings slider that cannot be tabbed to or typed into is a
+/// decoration, not a control. Only the drawing is replaced: the stock one's
+/// filled frame and rectangular grab are what read as dated next to the rest
+/// of the page. The value is still printed over the track, in the caller's
+/// format, exactly where the stock widget prints it.
 inline bool SliderInt(const char* label, int* v, int v_min, int v_max, const char* format = "%d",
                       ImGuiSliderFlags flags = 0) {
     const UiText::FieldStyle field;
-    return ImGui::SliderInt(label, v, v_min, v_max, format, flags);
+    ImGuiWindow* window = ImGui::GetCurrentWindow();
+    if (window->SkipItems)
+        return false;
+
+    ImGuiContext& g = *GImGui;
+    const ImGuiStyle& style = g.Style;
+    const ImGuiID id = window->GetID(label);
+    const float w = ImGui::CalcItemWidth();
+
+    const char* label_end = ImGui::FindRenderedTextEnd(label);
+    const ImVec2 label_size = ImGui::CalcTextSize(label, label_end, false);
+    const ImRect frame_bb(window->DC.CursorPos,
+                          detail::Offset(window->DC.CursorPos, w, label_size.y + style.FramePadding.y * 2.0f));
+    const ImRect total_bb(frame_bb.Min,
+                          detail::Offset(frame_bb.Max, label_size.x > 0.0f ? style.ItemInnerSpacing.x + label_size.x : 0.0f, 0.0f));
+
+    const bool temp_input_allowed = (flags & ImGuiSliderFlags_NoInput) == 0;
+    ImGui::ItemSize(total_bb, style.FramePadding.y);
+    if (!ImGui::ItemAdd(total_bb, id, &frame_bb, temp_input_allowed ? ImGuiItemFlags_Inputable : 0))
+        return false;
+    if (format == nullptr)
+        format = "%d";
+
+    const bool hovered = ImGui::ItemHoverable(frame_bb, id, g.LastItemData.ItemFlags);
+    bool temp_input_is_active = temp_input_allowed && ImGui::TempInputIsActive(id);
+    if (!temp_input_is_active)
+    {
+        const bool clicked = hovered && ImGui::IsMouseClicked(0, ImGuiInputFlags_None, id);
+        const bool make_active = (clicked || g.NavActivateId == id);
+        if (make_active && clicked)
+            ImGui::SetKeyOwner(ImGuiKey_MouseLeft, id);
+        if (make_active && temp_input_allowed)
+            if ((clicked && g.IO.KeyCtrl) || (g.NavActivateId == id && (g.NavActivateFlags & ImGuiActivateFlags_PreferInput)))
+                temp_input_is_active = true;
+        if (make_active)
+            memcpy(&g.ActiveIdValueOnActivation, v, sizeof(int));
+        if (make_active && !temp_input_is_active)
+        {
+            ImGui::SetActiveID(id, window);
+            ImGui::SetFocusID(id, window);
+            ImGui::FocusWindow(window);
+            g.ActiveIdUsingNavDirMask |= (1 << ImGuiDir_Left) | (1 << ImGuiDir_Right);
+        }
+    }
+
+    if (temp_input_is_active)
+    {
+        // Only clamp Ctrl+Click input when ImGuiSliderFlags_ClampOnInput is set.
+        const bool clamp_enabled = (flags & ImGuiSliderFlags_ClampOnInput) != 0;
+        return ImGui::TempInputScalar(frame_bb, id, label, ImGuiDataType_S32, v, format,
+                                      clamp_enabled ? &v_min : nullptr, clamp_enabled ? &v_max : nullptr);
+    }
+
+    ImGui::RenderNavCursor(frame_bb, id);
+
+    ImRect grab_bb;
+    const bool value_changed = ImGui::SliderBehavior(frame_bb, id, ImGuiDataType_S32, v, &v_min, &v_max,
+                                                     format, flags, &grab_bb);
+    if (value_changed)
+        ImGui::MarkItemEdited(id);
+
+    const bool active = g.ActiveId == id;
+    const bool disabled = (g.LastItemData.ItemFlags & ImGuiItemFlags_Disabled) != 0;
+    ImDrawList* draw = window->DrawList;
+    const float center_y = frame_bb.GetCenter().y;
+    const float track_h = detail::MaxF(4.0f, frame_bb.GetHeight() * 0.26f);
+    const ImRect track_bb(ImVec2(frame_bb.Min.x, center_y - track_h * 0.5f),
+                          ImVec2(frame_bb.Max.x, center_y + track_h * 0.5f));
+    draw->AddRectFilled(track_bb.Min, track_bb.Max,
+                        disabled ? detail::Track() : (active || hovered ? detail::TrackHover() : detail::Track()),
+                        track_h * 0.5f);
+    const float grab_x = grab_bb.Max.x > grab_bb.Min.x ? grab_bb.GetCenter().x : frame_bb.Min.x;
+    if (!disabled && grab_x > track_bb.Min.x)
+        draw->AddRectFilled(track_bb.Min, ImVec2(grab_x, track_bb.Max.y),
+                            active ? detail::AccentLow() : (hovered ? detail::AccentHover() : detail::Accent()),
+                            track_h * 0.5f);
+    const float thumb_r = frame_bb.GetHeight() * (active ? 0.46f : 0.42f);
+    draw->AddCircleFilled(ImVec2(grab_x, center_y), thumb_r,
+                          disabled ? detail::InkFaint() : detail::KnobOff(), 32);
+    draw->AddCircle(ImVec2(grab_x, center_y), thumb_r,
+                    disabled || !active && !hovered ? detail::Outline() : detail::AccentEdge(), 32, 1.5f);
+
+    char value_buf[64];
+    const char* value_buf_end = value_buf + ImGui::DataTypeFormatString(value_buf, IM_COUNTOF(value_buf),
+                                                                        ImGuiDataType_S32, v, format);
+    if (g.LogEnabled)
+        ImGui::LogSetNextTextDecoration("{", "}");
+    ImGui::RenderTextClipped(frame_bb.Min, frame_bb.Max, value_buf, value_buf_end, nullptr, ImVec2(0.5f, 0.5f));
+
+    if (label_size.x > 0.0f)
+        ImGui::RenderText(ImVec2(frame_bb.Max.x + style.ItemInnerSpacing.x, frame_bb.Min.y + style.FramePadding.y),
+                          label, label_end, false);
+
+    IMGUI_TEST_ENGINE_ITEM_INFO(id, label, g.LastItemData.StatusFlags | (temp_input_allowed ? ImGuiItemStatusFlags_Inputable : 0));
+    return value_changed;
 }
 inline bool InputScalar(const char* label, ImGuiDataType data_type, void* p_data, const void* p_step = nullptr,
                         const void* p_step_fast = nullptr, const char* format = nullptr,

@@ -912,18 +912,13 @@ fn record_rtt_failed(rtt_ms: &AtomicU32) {
 /// a blocked target is not a broken tunnel.
 /// The hosts a probe asks, in order, until one answers.
 ///
-/// Four, not three, and not all of them run by the same company: a tunnel whose
-/// exit is a Cloudflare edge can answer its own connectivity check locally while
-/// everything else through it is still settling, and a network that blocks one
-/// operator's check answers the other's. A probe that gave up because its three
-/// targets were all unhappy reported "-1ms" for a tunnel that was carrying
-/// traffic, which is the number this list exists to avoid inventing.
-const RTT_TARGETS: [(&str, &str); 4] = [
-    ("www.gstatic.com", "/generate_204"),
-    ("cp.cloudflare.com", "/generate_204"),
-    ("connectivitycheck.gstatic.com", "/generate_204"),
-    ("detectportal.firefox.com", "/success.txt"),
-];
+/// One target only: Cloudflare's generate-204. The probe used to spread
+/// itself across four operators' connectivity checks so that one blocked host
+/// could not fail a working tunnel, but four hosts also meant four different
+/// answers to what was supposed to be one question -- and a tunnel whose exit
+/// answered its own operator's check locally read as fast while it was still
+/// settling. One host, one meaning for the number.
+const RTT_TARGETS: [(&str, &str); 1] = [("cp.cloudflare.com", "/generate_204")];
 const RTT_PORT: u16 = 80;
 
 /// Delay before the next measurement, by how many have already failed.
@@ -1419,11 +1414,11 @@ fn exchange(
     status[0] = first[0];
     stream.read_exact(&mut status[1..]).ok()?;
     // Any well-formed answer counts. This started as "must be 204", which threw
-    // away a perfectly good round trip whenever a target answered 200 with a
-    // body (detectportal.firefox.com does): the answer had come back through the
-    // tunnel, which is the only thing being measured, and the probe called it a
-    // failure. A proxy error page is still rejected, because that is the tunnel
-    // failing rather than the target answering.
+    // away a perfectly good round trip whenever the check answered 200 with a
+    // body: the answer had come back through the tunnel, which is the only
+    // thing being measured, and the probe called it a failure. A proxy error
+    // page is still rejected, because that is the tunnel failing rather than
+    // the target answering.
     let ok_code = status.get(9..12).is_some_and(|code| {
         (code[0] == b'2' || code[0] == b'3') && code[1].is_ascii_digit() && code[2].is_ascii_digit()
     });

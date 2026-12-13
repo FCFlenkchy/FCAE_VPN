@@ -26,7 +26,8 @@ inline void ui_apply_style(float base_font_size) {
     // surface radius every other raised panel uses.
     style.WindowRounding   = fcae_paint::radius::kCard;
     style.FrameRounding    = fcae_paint::radius::kControl;
-    style.GrabRounding     = 4.0f;
+    style.GrabRounding     = fcae_paint::radius::kControl;
+    style.GrabMinSize      = 18.0f;
     // A scrollbar grab is a pill: its ends are semicircles, which means the
     // radius is exactly half the grab's thickness (ScrollbarSize less the
     // padding on both sides). It has to be exact, not "large": Dear ImGui

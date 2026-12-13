@@ -4192,6 +4192,10 @@ static const ImVec4 kPingFailedColor(0.949f, 0.337f, 0.294f, 1.0f);
 /// failure with no figure is the honest thing to show: there is no number, and
 /// saying so with a fake one is what made a cleared row look like a tested one.
 static std::string ping_text(int64_t ms) {
+    // -1 is a finished test with no answer, and it prints as itself: a failed
+    // row carries a figure in the same slot a working one does. Anything
+    // below it (-2) is a test still running, which has no figure yet.
+    if (ms == -1) return "-1ms";
     return ms < 0 ? std::string() : std::to_string(ms) + "ms";
 }
 
@@ -4716,6 +4720,8 @@ enum CoreFetchOrigin { kCoreFetchList, kCoreFetchManage, kCoreFetchImport };
 static CoreFetchOrigin s_core_fetch_origin = kCoreFetchList;
 /// Which groups the saved-configs list shows opened, by position.
 static std::vector<char> s_core_group_open;
+/// Which groups the protocol list shows opened, by position.
+static std::vector<char> s_protocol_group_open;
 #if defined(FCAE_UI_TESTING)
 static ImVec4 s_preview_group_button{};
 #endif
@@ -7112,7 +7118,7 @@ static void render_protocol_editor() {
         ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.0f);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8, 5));
         ImGui::PushStyleColor(ImGuiCol_Border, selected ? ImVec4(118.0f/255, 184.0f/255, 250.0f/255, 1) : ImVec4(0.33f, 0.45f, 0.56f, 1.0f));
-        ImGui::PushStyleColor(ImGuiCol_ChildBg, selected ? ImVec4(28.0f/255, 54.0f/255, 81.0f/255, 1) : ImVec4(0, 0, 0, 0));
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, selected ? ImVec4(28.0f/255, 54.0f/255, 81.0f/255, 1) : ImVec4(14.0f/255, 25.0f/255, 40.0f/255, 1));
         ImGui::BeginChild("##route_config", ImVec2(0, 0), ImGuiChildFlags_Borders |
             ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_AutoResizeY,
             ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
@@ -7196,32 +7202,52 @@ static void render_protocol_editor() {
                 heading = group;
                 if (group < 0) { ImGui::SeparatorText("Saved configs"); group_open = true; }
                 else {
-                    ImGui::PushID(group);
-#if defined(FCAE_UI_TESTING)
-                    if (s_preview_protocol_routes) ImGui::SetNextItemOpen(true, ImGuiCond_Always);
-#endif
                     const std::string& group_name = g_app.core_groups[(size_t)group].name;
-                    group_open = ImGui::CollapsingHeader(UiText::rtl(group_name));
-                    ImGui::PopID();
-                    // The group's Test on its own row under the name: on the
-                    // header line it lay over the name and cut it short. It
-                    // tests this group's configs and nothing else, stays
-                    // visible while the group is collapsed, and opens the
-                    // group on the press so the rows it is about are in view
-                    // while their numbers arrive.
-                    {
-                        const int group_configs = ui_core_group_config_count(group);
-                        ImGui::PushID(group);
-                        ImGui::BeginDisabled(group_configs == 0 ||
-                            fcae_core_test::covers(fcae_core_test::TestDomain::Core,
-                                                   fcae_core_test::TestScope::Group, group, group));
-                        const bool pressed = fcae::SmallButton("Test");
-                        ImGui::EndDisabled();
-                        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                            UiText::Tooltip("%s", group_test_tooltip(group_configs, group_name.c_str()));
-                        if (pressed && ui_core_test_group(group)) group_open = true;
-                        ImGui::PopID();
+                    const int group_configs = ui_core_group_config_count(group);
+                    if (s_protocol_group_open.size() != g_app.core_groups.size())
+                        s_protocol_group_open.resize(g_app.core_groups.size(), 0);
+#if defined(FCAE_UI_TESTING)
+                    if (s_preview_protocol_routes) s_protocol_group_open[(size_t)group] = 1;
+#endif
+                    // The group as the saved-configs list draws it: one framed
+                    // bar carrying the name and its Test button, the name
+                    // fitted to the room the button leaves -- on the bar, so
+                    // it tests the group while the group is collapsed too,
+                    // and never over the name it belongs to.
+                    const ImGuiStyle& style = ImGui::GetStyle();
+                    const float buttons_width = ImGui::CalcTextSize("Test").x + 2.0f * style.FramePadding.x;
+                    const float row_x = ImGui::GetCursorPosX();
+                    const float row_avail = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+                    const bool compact = row_avail < buttons_width + ImGui::GetFrameHeight() + 50.0f;
+                    ImGui::PushID("protocol_group");
+                    ImGui::PushID(group);
+                    ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.13f, 0.18f, 0.27f, 1.0f));
+                    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(0.17f, 0.24f, 0.36f, 1.0f));
+                    ImGui::PushStyleColor(ImGuiCol_HeaderActive, ImVec4(0.21f, 0.31f, 0.45f, 1.0f));
+                    ImGui::SetNextItemOpen(s_protocol_group_open[(size_t)group] != 0, ImGuiCond_Always);
+                    group_open = ImGui::TreeNodeEx("##header", ImGuiTreeNodeFlags_Framed
+                        | ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_AllowOverlap);
+                    ImGui::PopStyleColor(3);
+                    s_protocol_group_open[(size_t)group] = group_open ? 1 : 0;
+                    ImGui::SameLine();
+                    const float name_room = std::max(0.0f, row_x + row_avail
+                        - (compact ? 0.0f : buttons_width + style.ItemSpacing.x) - ImGui::GetCursorPosX());
+                    ImGui::TextUnformatted(fit_core_name(group_name, name_room).c_str());
+                    if (!compact) ImGui::SameLine(row_x + row_avail - buttons_width);
+                    else ImGui::SameLine();
+                    ImGui::BeginDisabled(group_configs == 0 ||
+                        fcae_core_test::covers(fcae_core_test::TestDomain::Core,
+                                               fcae_core_test::TestScope::Group, group, group));
+                    const bool pressed = fcae::SmallButton("Test");
+                    ImGui::EndDisabled();
+                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                        UiText::Tooltip("%s", group_test_tooltip(group_configs, group_name.c_str()));
+                    if (pressed && ui_core_test_group(group)) {
+                        s_protocol_group_open[(size_t)group] = 1;
+                        group_open = true;
                     }
+                    ImGui::PopID();
+                    ImGui::PopID();
 #if defined(FCAE_UI_TESTING)
                     if (s_preview_protocol_routes) ImGui::SetScrollHereY(0.0f);
 #endif
@@ -7266,7 +7292,7 @@ static void render_protocol_editor() {
         // saved configs are separate lists, so a press in one never greys a
         // button in the other.
         if (test_small_button(fcae_core_test::TestDomain::Protocol, fcae_core_test::TestScope::One, i,
-                              -1, "Test", fcae_core_test::active())) {
+                              -1, "Test")) {
             ui_test_protocol(i);
             s_route_card_pressed_excluded = true;
         }
@@ -7296,7 +7322,7 @@ static void render_protocol_editor() {
     if (fcae::Button("+ Add exit")) { s_chain_draft.push_back(s_protocol_draft < 0 ? 0 : s_protocol_draft); changed = true; }
     if (!compact_footer) ImGui::SameLine();
     if (test_button(fcae_core_test::TestDomain::Protocol, fcae_core_test::TestScope::All, 0,
-                    -1, "Test All", fcae_core_test::active()))
+                    -1, "Test All"))
         ui_test_all_protocols();
     ImGui::SameLine();
     if (fcae::Button("Close")) ImGui::CloseCurrentPopup();

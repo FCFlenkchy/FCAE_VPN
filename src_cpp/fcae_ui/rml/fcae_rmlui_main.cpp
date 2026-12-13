@@ -1153,9 +1153,10 @@ public:
 // Suppress programmatic select rebuild events: only user changes are commits.
 bool g_rebuilding_psiphon_regions = false;
 
-// Preserve complete known emoji clusters on ordinary Backspace/Delete in both
-// single-line and multiline native RmlUi editors. The logical value and undo /
-// change events remain owned by the original control.
+// Delete whole characters on ordinary Backspace/Delete in both single-line
+// and multiline native RmlUi editors: an emoji with its selectors, tones and
+// joiner parts goes in one press, not only its last code point. The logical
+// value and undo / change events remain owned by the original control.
 class EmojiEditorKeys final : public Rml::EventListener {
     // RmlUi exposes sorted selection endpoints, not its anchor or caret.
     // Retain them only while the observed selection and value still match.
@@ -1232,20 +1233,18 @@ public:
             owner=nullptr;
             return;
         }
-        UiBidi::paragraph(begin,finish,spans,[](char32_t){return true;});
         owner=nullptr;
         const auto offset=[&](int bytes) {
             const char* at=begin;const char* stop=begin+bytes;int n=0;
             while(at<stop) {UiBidi::next_char(at,stop);++n;}return n;
         };
-        for(const auto& span:spans) {
-            const int first=offset(span.begin),last=offset(span.end);
-            const bool cluster=(span.code>=0xE000 && span.code<0xE000+676) || (span.code>=0xF0000 && span.code<=0x10FFFF);
-            if(cluster && ((key==Rml::Input::KI_BACK && first<start && start<=last) ||
-                           (key==Rml::Input::KI_DELETE && first<=start && start<last))) {
-                if(input)input->SetSelectionRange(first,last); else textarea->SetSelectionRange(first,last);
-                return;
-            }
+        const char* caret_at=begin;
+        for(int n=0;n<start && caret_at<finish;++n) UiBidi::next_char(caret_at,finish);
+        int from=0,to=0;
+        if(UiBidi::grapheme_delete_range(begin,finish,(int)(caret_at-begin),
+                                         key==Rml::Input::KI_DELETE,from,to)) {
+            if(input)input->SetSelectionRange(offset(from),offset(to));
+            else textarea->SetSelectionRange(offset(from),offset(to));
         }
     }
 };
@@ -1439,10 +1438,12 @@ public:
             const char* tag=entry.backend==2 ? "Mihomo" : entry.backend==1 ? "sing-box" : "xray";
             markup += "<div class=\"core-config-row\"><div class=\"core-config-heading\"><span class=\"core-config-name\">" + name + "</span><span class=\"core-config-tag\">" + tag + "</span>";
             if (tested) {
-                // A failed test has no number, so it prints none: "-1ms" in that
-                // slot read as a measurement. The failure is the colour of the
-                // row and its tooltip, not a figure with a minus in front.
-                if (result.ms >= 0)
+                // A failed test prints "-1ms" in the slot a figure goes in, in
+                // the failure colour: the row carries its answer where the eye
+                // looks for one, and the error below it says why.
+                if (result.ms == -1)
+                    markup += "<span class=\"core-config-result failed\">-1ms</span>";
+                else if (result.ms >= 0)
                     markup += "<span class=\"core-config-result\">" + Rml::String(std::to_string(result.ms)) + "ms</span>";
             }
             const Rml::String index=std::to_string(i);
@@ -2956,7 +2957,6 @@ bool start_core_batch(const fcae_core_test::Press& press,
 /// page whose state is not moving is not touched at all.
 static void UpdateTestButtons(Rml::ElementDocument* document)
 {
-    const bool lane_active = fcae_core_test::active();
     // The two Test All buttons are the whole list of their own domain.
     for (const auto& [id, domain] : {std::pair<const char*, fcae_core_test::TestDomain>{"core-test-all", fcae_core_test::TestDomain::Core},
                                      {"protocol-test-all", fcae_core_test::TestDomain::Protocol}})
@@ -2964,8 +2964,7 @@ static void UpdateTestButtons(Rml::ElementDocument* document)
         Rml::Element* element = document->GetElementById(id);
         if (!element) continue;
         Rml::ElementFormControl* control = dynamic_cast<Rml::ElementFormControl*>(element);
-        const bool covered = (domain == fcae_core_test::TestDomain::Protocol && lane_active)
-            || fcae_core_test::covers(domain, fcae_core_test::TestScope::All, 0);
+        const bool covered = fcae_core_test::covers(domain, fcae_core_test::TestScope::All, 0);
         if (control && control->IsDisabled() != covered) control->SetDisabled(covered);
     }
     // QuerySelectorAll fills a list rather than returning one. Each button says
@@ -2997,7 +2996,7 @@ static void UpdateTestButtons(Rml::ElementDocument* document)
             covered = group_configs == 0 || fcae_core_test::covers(fcae_core_test::TestDomain::Core,
                                              fcae_core_test::TestScope::Group, group, group);
         } else if (element->HasAttribute("data-protocol-test")) {
-            covered = lane_active || fcae_core_test::covers(fcae_core_test::TestDomain::Protocol,
+            covered = fcae_core_test::covers(fcae_core_test::TestDomain::Protocol,
                                              fcae_core_test::TestScope::One,
                                              element->GetAttribute<int>("data-protocol-test", -1));
         }
@@ -3219,7 +3218,6 @@ void BuildProtocolMenu(Rml::ElementDocument* document) {
     if (!list) return;
     TransportLabels labels; transport_labels(labels, false);
     const int current = current_transport();
-    const bool lane_active = fcae_core_test::active();
     Rml::String markup;
     auto row = [&](int i) {
         markup += Rml::String("<div class=\"protocol-config-card") + (i == current ? " selected" : "") + "\">";
@@ -3236,10 +3234,10 @@ void BuildProtocolMenu(Rml::ElementDocument* document) {
         int64_t ms = -2;
         if (ui_protocol_test_result(i, ms))
             markup += "<span class=\"protocol-ping " + Rml::String(ms < 0 ? "failed" : "ok") + "\">"
-                + Rml::String(ms < 0 ? "" : std::to_string(ms) + "ms") + "</span>";
+                + Rml::String(ms < 0 ? "-1ms" : std::to_string(ms) + "ms") + "</span>";
         markup += "</div>";
         markup += "<div class=\"protocol-test-row\"><button data-protocol-test=\"" + Rml::String(std::to_string(i)) + "\"" +
-            test_gated_attr(lane_active || fcae_core_test::covers(fcae_core_test::TestDomain::Protocol,
+            test_gated_attr(fcae_core_test::covers(fcae_core_test::TestDomain::Protocol,
                 fcae_core_test::TestScope::One, i)) + ">Test</button></div>";
         markup += "</div>";
     };
@@ -3253,13 +3251,15 @@ void BuildProtocolMenu(Rml::ElementDocument* document) {
     for (size_t group = 0; group < g_app.core_groups.size(); ++group) {
         const auto& entry = g_app.core_groups[group];
         const bool open = s_protocol_groups_open.count(entry.url + "\n" + entry.name) != 0;
-        markup += "<button class=\"protocol-group-toggle\" data-protocol-group=\"" + Rml::String(std::to_string(group)) + "\" aria-expanded=\"" + (open ? "true" : "false") + "\">";
-        markup += open ? "v " : "> "; markup += EscapeRouteName(entry.name); markup += "</button>";
         int group_configs = 0;
         for (const auto& config : g_app.core_configs) if (config.group == (int)group) ++group_configs;
-        markup += "<div class=\"protocol-group-test-row\"><button data-protocol-group-test=\"" + Rml::String(std::to_string(group)) + "\"" +
+        markup += "<div class=\"protocol-group-header\"><button class=\"protocol-group-toggle\" data-protocol-group=\"" + Rml::String(std::to_string(group)) + "\" aria-expanded=\"" + (open ? "true" : "false") + "\">";
+        markup += "<span class=\"protocol-group-chevron\">" + Rml::String(open ? "v" : ">") + "</span><span class=\"protocol-group-name\">";
+        markup += EscapeRouteName(entry.name); markup += "</span>";
+        markup += "<span class=\"protocol-group-count\">" + Rml::String(std::to_string(group_configs)) + (group_configs == 1 ? " config" : " configs") + "</span></button>";
+        markup += "<div class=\"protocol-group-actions\"><button data-protocol-group-test=\"" + Rml::String(std::to_string(group)) + "\"" +
             test_gated_attr(group_configs == 0 || fcae_core_test::covers(fcae_core_test::TestDomain::Core,
-                fcae_core_test::TestScope::Group, (int64_t)group, (int)group)) + ">Test</button></div>";
+                fcae_core_test::TestScope::Group, (int64_t)group, (int)group)) + ">Test</button></div></div>";
         if (open) for (size_t i = 0; i < g_app.core_configs.size(); ++i)
             if (g_app.core_configs[i].group == (int)group) row(kCoreTransportBase + (int)i);
     }
