@@ -998,8 +998,11 @@ void ui_sync_core_test_results() {
     }
     for (auto& entry : g_app.core_configs) {
         fcae_core_test::Result result;
+        // -2 means this row is being tested and has no number yet; it is copied
+        // through like -1 is, so a press clears the stored result instead of
+        // leaving the last run's number on the row while this one runs.
         if (fcae_core_test::get({AppState::core_backend_id(entry.backend), entry.text}, result)
-            && result.ms >= -1 && entry.last_test_ms != result.ms) {
+            && result.ms >= -2 && entry.last_test_ms != result.ms) {
             entry.last_test_ms = result.ms;
             changed = true;
         }
@@ -4411,6 +4414,22 @@ bool start_protocol_jobs(const std::vector<int>& transports,
     // Test buttons queue, and each press takes the lease in turn) is not
     // replaced by this one -- it keeps whatever it has already reported.
     in_flight_clear();
+    // The rows this press is about lose their old numbers now.
+    //
+    // A test replaces the number beside a row, but nothing removed the number
+    // first, so a press looked like it had done nothing: the row kept showing
+    // the result of the last run while this one was still climbing through its
+    // handshake, and a route that has not been measured in a week looked as
+    // current as one measured a minute ago. Clearing them here -- while the
+    // lease is ours, so no other batch is reporting -- is what makes the press
+    // visible from its first frame.
+    for (int transport : transports) {
+        if (transport < 0) continue;
+        if (transport < kCoreTransportBase)
+            fcae_route_test_result_put(transport, -2);   // -2 is "not tested", not "-1 failed"
+        else if (const auto* entry = g_app.core_config_at(transport))
+            fcae_core_test::put({AppState::core_backend_id(entry->backend), entry->text}, {-2, {}});
+    }
     const int old_backend = g_app.backend, old_protocol = g_app.protocol, old_selected = g_app.core_selected;
     const bool old_h2 = g_app.h2_enabled, old_auto = g_app.auto_route;
     std::vector<RouteTestJob> jobs;
@@ -4589,6 +4608,7 @@ bool ui_protocol_test_result(int transport, int64_t& ms) {
     if (transport < 0) return false;
     if (transport < kCoreTransportBase) {
         if (!fcae_route_test_result_get(transport,&ms)) ms=g_app.builtin_ping_ms[transport];
+        // -2 is "being tested, no number yet": not a result, and not a failure.
         return ms >= -1;
     }
     const auto* entry = g_app.core_config_at(transport); if (!entry) return false;
@@ -6078,6 +6098,16 @@ static bool start_core_batch(const fcae_core_test::Press& press,
                              const std::vector<int64_t>& rows) {
     const uint32_t workers = (uint32_t)std::clamp(g_app.test_workers, 0, 32);
     if (!fcae_core_test::request(press, jobs, workers, rows)) return false;
+    // The press was taken, so the rows it covers lose their old numbers here --
+    // after the request, so a refused press leaves the board exactly as it was.
+    // Otherwise the row kept its last result while the new test was still
+    // connecting, and a stale figure read as the answer to this press.
+    for (size_t i = 0; i < jobs.size() && i < rows.size(); ++i) {
+        const int64_t row = rows[i];
+        if (row < 0 || (size_t)row >= g_app.core_configs.size()) continue;
+        g_app.core_configs[(size_t)row].last_test_ms = -2;
+        fcae_core_test::put(jobs[i], {-2, {}});
+    }
     auto* context = new CoreTestRows{rows};
     if (!fcae_core_test::start(jobs, workers, &CoreTestRows::on_result, context))
         delete context; // the request already went out; this only drops the row map
@@ -6620,6 +6650,9 @@ static void core_config_row(int i, int& edit_row, int& remove_row) {
     fcae_core_test::Result result;
     bool tested = fcae_core_test::get(test_config, result);
     if (!tested && entry.last_test_ms >= -1) { result.ms = entry.last_test_ms; tested = true; }
+    // -2 is "a press is testing this row and has no number yet": the row shows
+    // nothing rather than the number from the last run.
+    if (tested && result.ms < -1) tested = false;
     ImGui::PushID(i);
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 7.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.5f);
@@ -9954,15 +9987,14 @@ void render_ui() {
                 {
                     const char* layers[2] = { fcae_ui_layer::kImGuiLabel, fcae_ui_layer::kRmlUiLabel };
                     int layer = g_app.ui_layer == 1 ? 1 : 0;
-                    ImGui::BeginDisabled(!fcae_ui_layer::CanSwitch());
+                    // Never disabled: RmlUi is compiled into every platform build
+                    // and is listed with its (WIP) tag, so the choice is offered
+                    // as a choice. In a -DFCAE_RMLUI=OFF build the setting is
+                    // still accepted and Dear ImGui keeps drawing, which the
+                    // hint says; greying the row out read as "forbidden".
                     ImGui::SetNextItemWidth(compact_app_settings ? ImGui::GetContentRegionAvail().x : ImGui::CalcTextSize(fcae_ui_layer::kImGuiLabel).x + 56.0f);
                     const bool changed = fcae::Combo("##ui_layer", &layer, layers, 2);
-                    // Asked inside the disabled scope, where BeginDisabled has
-                    // taken the combo's hover away, and answered outside it: a
-                    // tooltip opened inside that scope draws at the disabled
-                    // alpha, over a control the hint is about.
-                    const bool layer_hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
-                    ImGui::EndDisabled();
+                    const bool layer_hovered = ImGui::IsItemHovered();
                     if (layer_hovered) UiText::Tooltip("%s", fcae_ui_layer::DescribeLayer());
                     if (changed) { g_app.ui_layer = layer; save_config(); ui_request_redraw(); }
                 }

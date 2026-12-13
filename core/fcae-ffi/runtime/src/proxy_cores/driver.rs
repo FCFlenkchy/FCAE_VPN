@@ -856,8 +856,10 @@ fn sleep_until_next_tick(stop: &AtomicBool, rtt_ms: &AtomicU32, wait: Duration) 
     true
 }
 
-/// The Firefox transport's keepalive period, which is what a session falls back
-/// to once its first few measurements have already failed.
+/// The longest gap between measurements, used for the napping test's own wait.
+/// Real cadence is `retry_delay()`, which stays short after failures so a tunnel
+/// that starts carrying traffic late is noticed quickly.
+#[cfg(test)]
 const RTT_INTERVAL: Duration = Duration::from_secs(5);
 
 /// How many measurements in a row may fail before the latency reads as failed.

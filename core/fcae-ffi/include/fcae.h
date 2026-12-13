@@ -632,6 +632,15 @@ bool       fcae_is_running(void);
 /* `out->struct_size` and `out->abi_version` must be set before calling. */
 FcaeStatus fcae_get_telemetry(FcaeTelemetry *out);
 
+/* The listener a live session can be exercised through, if one is up.
+ *
+ * A route test behind a live tunnel sends its one request through this listener
+ * instead of starting an engine and raising a TUN of its own, so testing cannot
+ * disturb the tunnel the user is on. Writes "ip:port" into out (cap bytes,
+ * NUL-terminated) and returns true, or returns false when no session is
+ * connected. *socks is FCAE-true for a SOCKS5 listener, false for HTTP CONNECT. */
+bool fcae_session_listener(char *out, uint32_t cap, bool *socks);
+
 /* Detect the local IPv4 address selected by the default route. The UDP
  * connect used by the implementation sends no packet. */
 FcaeStatus fcae_detect_lan_ip(char *out, uint32_t capacity);

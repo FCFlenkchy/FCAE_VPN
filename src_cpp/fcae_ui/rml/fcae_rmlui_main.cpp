@@ -1432,6 +1432,10 @@ public:
             fcae_core_test::Result result;
             bool tested=fcae_core_test::get({AppState::core_backend_id(entry.backend), entry.text}, result);
             if (!tested && entry.last_test_ms >= -1) { result.ms = entry.last_test_ms; tested = true; }
+            // -2 is "this row is being tested and has no number yet": it shows
+            // nothing, so the press is visible and the old number is not
+            // mistaken for the one on its way.
+            if (tested && result.ms < -1) tested = false;
             const char* tag=entry.backend==2 ? "Mihomo" : entry.backend==1 ? "sing-box" : "xray";
             markup += "<div class=\"core-config-row\"><div class=\"core-config-heading\"><span class=\"core-config-name\">" + name + "</span><span class=\"core-config-tag\">" + tag + "</span>";
             if (tested) {
@@ -2071,9 +2075,13 @@ private:
                 std::vector<fcae_core_test::Config> tests;
                 std::vector<int64_t> rows;
                 for (size_t i = 0; i < g_app.core_configs.size(); ++i) {
-                    const auto& entry = g_app.core_configs[i];
+                    auto& entry = g_app.core_configs[i];
                     tests.push_back({AppState::core_backend_id(entry.backend), entry.text});
                     rows.push_back((int64_t)i);
+                    // The row's old number goes now, so the press is visible from
+                    // its first frame instead of looking like it did nothing.
+                    entry.last_test_ms = -2;
+                    fcae_core_test::put({AppState::core_backend_id(entry.backend), entry.text}, {-2, {}});
                 }
                 start_core_batch(
                     {fcae_core_test::TestDomain::Core, fcae_core_test::TestScope::All, 0, -1},

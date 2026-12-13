@@ -566,9 +566,16 @@ fn ffi_reply(raw: *mut std::ffi::c_char) -> std::result::Result<Value, String> {
 /// The engine owns the whole process, so two sessions run as two jobs on it.
 /// Passing the address explicitly is what keeps them apart: a job that is told
 /// where to listen cannot take the port a live session is already using.
+///
+/// The flag is `--bind`, which is what the engine's CLI actually accepts: it is
+/// the same variable `fcae-runtime` fills from the session config (see the
+/// `AETHER_SOCKS` row in the engine's own help). `--socks` -- the spelling this
+/// used to send -- is not an option at all, so the engine printed its usage and
+/// exited with a non-zero status, the supervisor retried five times, and each
+/// retry tore down the tunnel. That is the `unknown option '--socks'` in the log.
 fn ffi_start(socks: Option<SocketAddr>) -> Result<u64> {
     let args_json = match socks {
-        Some(addr) => format!("[\"--socks\",\"{addr}\"]"),
+        Some(addr) => format!("[\"--bind\",\"{addr}\"]"),
         None => "[]".to_string(),
     };
     let args = CString::new(args_json).expect("addresses have no NUL");

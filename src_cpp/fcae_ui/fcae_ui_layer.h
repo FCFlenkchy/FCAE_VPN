@@ -33,12 +33,11 @@ namespace fcae_ui_layer {
 enum Layer { kImGui = 0, kRmlUi = 1 };
 
 // What the pickers call each layer. RmlUi's name carries the tag because the
-// layer is still being built: the second interface is complete enough to run
-// when it is compiled in, but it is not what ships and it is off in every build
-// this tree produces, so a bare "RmlUi" in a settings menu would promise a
-// choice that only exists in a hand-made CMake build. One string, used by the
-// Dear ImGui picker, the RmlUi document's own picker and the tooltips, so they
-// cannot disagree.
+// layer is still being built: it is compiled into every platform this tree
+// ships and it is selectable everywhere, but some pages are still being finished
+// against the Dear ImGui ones, so the tag says "expect rough edges" rather than
+// "unavailable". One string, used by the Dear ImGui picker, the RmlUi document's
+// own picker and the tooltips, so they cannot disagree.
 inline const char* const kImGuiLabel = "Dear ImGui";
 inline const char* const kRmlUiLabel = "RmlUi (WIP)";
 
@@ -53,7 +52,15 @@ inline Layer FromSettings() {
 #endif
 }
 
-// True when this build has both layers, i.e. the picker can do something.
+// True when this build has both layers. Every platform build does now, so this
+// is true everywhere -- it exists for a build that passes -DFCAE_RMLUI=OFF.
+//
+// The picker is deliberately NOT gated on it: a build without the second layer
+// still lists "RmlUi (WIP)" and still lets it be chosen, and FromSettings()
+// quietly keeps Dear ImGui because there is nothing else to draw with. Greying
+// the entry out made the choice look forbidden, which is the one thing the
+// labelled option was meant to avoid -- the tag is what says it is unfinished,
+// not a disabled control.
 inline bool CanSwitch() { return FCAE_RMLUI_COMPILED != 0; }
 
 inline const char* Name(Layer layer) {
@@ -66,11 +73,12 @@ inline const char* Name(Layer layer) {
 inline const char* DescribeLayer() {
 #if FCAE_RMLUI_COMPILED
     return "The second interface: the same application, rebuilt from RmlUi "
-           "documents and style sheets. Work in progress.";
+           "documents and style sheets. Still being finished: some pages are "
+           "rough, and the layout may differ from Dear ImGui.";
 #else
     return "The second interface: the same application, rebuilt from RmlUi "
-           "documents and style sheets. Work in progress, and not compiled into "
-           "this build yet, so Dear ImGui is what draws.";
+           "documents and style sheets. Still being finished, and not compiled "
+           "into this build, so Dear ImGui is what draws even if it is chosen.";
 #endif
 }
 
