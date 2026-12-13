@@ -108,6 +108,22 @@ inline std::mutex& lane_mutex() {
 /// for the end report stayed grey long after it had its number. The set is what
 /// comes off one row at a time: a row's button is live again the instant its own
 /// result lands, and the press is over when the set is empty.
+/// One press waiting for the batch in front of it to finish.
+///
+/// A queued press keeps everything the engine needs to run it later: the
+/// profiles, the worker count, the rows it will report against, and the
+/// callback context the caller allocated for those rows. Nothing is re-derived
+/// at pump time, so a press that waits never lands on a list that has changed
+/// since it was pressed.
+struct Queued {
+    std::vector<Config> jobs;
+    uint32_t workers = 0;
+    std::vector<int64_t> owed;
+    Press press;
+    FcaeCoreTestCallback callback = nullptr;
+    void* user_data = nullptr;
+};
+
 struct Lane {
     bool running = false;
     Press running_press;
@@ -116,7 +132,17 @@ struct Lane {
     /// True while request() is inside start(): the engine has taken the press
     /// and no report has come back yet.
     bool pumping = false;
+    /// Presses waiting their turn, oldest first.
+    std::vector<Queued> queue;
 };
+
+/// How many presses may wait behind the running one.
+///
+/// The engine tests one batch at a time and each batch can take a minute, so an
+/// unbounded queue would silently hold presses for ten minutes. Eight is more
+/// than a person makes by accident and few enough that the last one still runs
+/// while they remember pressing it.
+inline constexpr size_t kQueueLimit = 8;
 inline Lane& lane() {
     static Lane* shared = new Lane;
     return *shared;
@@ -125,35 +151,84 @@ inline Lane& lane() {
 /// lock held; a batch's completion report comes back through here.
 } // namespace detail
 
-/// Start a press now, or refuse it. This is what every Test button calls -- a
-/// row, a subscription group, or the whole library.
+/// Start a press, or put it in line behind the one that is running.
 ///
-/// Refused means refused: nothing is queued behind a running batch. The buttons
-/// a press covers are greyed by the time the next frame draws, so the only press
-/// that can still arrive is a second click that beat that frame -- and it is
-/// dropped here rather than run later against a list that has moved on.
+/// The engine tests one batch at a time, so a press that arrives while a batch
+/// runs cannot start now -- but it is also not dropped. It is kept, with the
+/// rows and the callback context it was pressed with, and `pump()` starts it the
+/// moment the batch in front of it finishes. That is what makes a single click
+/// on a row, then another row, then Test All, do all three: each one runs, in
+/// the order they were pressed, and each one's rows come back on their own.
+///
+/// Only the start is queued; the *gate* is unchanged. A button that the running
+/// press covers is still greyed, and a press on a button outside that press is
+/// taken and queued. The two rules answer different questions: grey means "this
+/// row is being worked on right now", the queue means "your press is remembered".
+///
+/// Returns true when the press was taken -- started now or queued -- and false
+/// when it could not be taken at all (nothing to test, or the queue is full).
 inline bool request(const Press& press, std::vector<Config> jobs, uint32_t workers,
-                    const std::vector<int64_t>& owed) {
+                    const std::vector<int64_t>& owed, FcaeCoreTestCallback callback = nullptr,
+                    void* user_data = nullptr) {
     if (jobs.empty() || jobs.size() > 10000) return false;
+    {
+        std::lock_guard<std::mutex> lock(detail::lane_mutex());
+        detail::Lane& shared = detail::lane();
+        const bool free = !shared.running && !shared.pumping && !busy();
+        if (free) {
+            shared.pumping = true;
+            shared.running_press = press;
+            shared.owed.assign(owed.begin(), owed.end());
+            const bool started = start(jobs, workers, callback, user_data);
+            if (started) {
+                shared.running = true;
+            } else {
+                shared.running_press = Press{};
+                shared.owed.clear();
+            }
+            shared.pumping = false;
+            return started;
+        }
+        // Busy: remember it, in the order it was pressed.
+        if (shared.queue.size() >= detail::kQueueLimit) return false;
+        shared.queue.push_back(detail::Queued{std::move(jobs), workers,
+                                              std::vector<int64_t>(owed.begin(), owed.end()),
+                                              press, callback, user_data});
+        return true;
+    }
+}
+
+/// Start the press at the head of the queue if the lane is free.
+///
+/// Every page calls this once a frame. It runs the head press with the lock
+/// held, which is the same thing `request()` does for a press that starts
+/// immediately -- the engine is single-batch either way.
+inline void pump() {
     std::lock_guard<std::mutex> lock(detail::lane_mutex());
     detail::Lane& shared = detail::lane();
-    // One batch at a time, whoever asks. `busy()` is the engine's own lease,
-    // which also catches a batch this lane did not start.
-    if (shared.running || shared.pumping || busy()) return false;
-    shared.pumping = true;
-    shared.running_press = press;
-    shared.owed.assign(owed.begin(), owed.end());
-    const bool started = start(jobs, workers);
-    // A press the engine would not take is not running, so its buttons come back
-    // straight away instead of staying grey for a run that does not exist.
-    if (started) {
-        shared.running = true;
-    } else {
-        shared.running_press = Press{};
-        shared.owed.clear();
+    while (!shared.running && !shared.pumping && !busy() && !shared.queue.empty()) {
+        detail::Queued next = std::move(shared.queue.front());
+        shared.queue.erase(shared.queue.begin());
+        shared.pumping = true;
+        shared.running_press = next.press;
+        shared.owed = std::move(next.owed);
+        const bool started = start(next.jobs, next.workers, next.callback, next.user_data);
+        if (started) {
+            shared.running = true;
+        } else {
+            // The engine would not take it. Drop it and try the next one rather
+            // than leaving a press that can never run at the head of the line.
+            shared.running_press = Press{};
+            shared.owed.clear();
+        }
+        shared.pumping = false;
     }
-    shared.pumping = false;
-    return started;
+}
+
+/// How many presses are waiting, which is what a page shows beside Test All.
+inline size_t queued() {
+    std::lock_guard<std::mutex> lock(detail::lane_mutex());
+    return detail::lane().queue.size();
 }
 
 /// The same, for a press whose rows are the batch's own positions: a single
@@ -165,23 +240,14 @@ inline bool request(const Press& press, std::vector<Config> jobs, uint32_t worke
     return request(press, std::move(jobs), workers, owed);
 }
 
-/// Nothing is queued any more, so there is nothing to pump. Kept because every
-/// page calls it once a frame and because a future queue would need it; it
-/// reports whether the lane is free.
-inline bool pump() {
-    std::lock_guard<std::mutex> lock(detail::lane_mutex());
-    return !detail::lane().running && !busy();
-}
-
-/// Always zero: a press is never held back. Kept so a page that shows a count
-/// keeps compiling, and reads correctly (nothing is waiting).
-inline size_t queued() { return 0; }
-
-/// Drop what is queued: a real session is about to start, so the presses cannot
-/// run now, and holding them would fire them at some later, unrelated moment.
+/// Drop every press that is waiting, when the thing it wanted to test no longer
+/// exists (a session started, the list was replaced).
+///
+/// The press that is already running is not cancelled: it finishes and releases
+/// its own buttons, exactly as before.
 inline void clear_queue() {
-    // There is no queue to drop. A press that is running is not cancelled here:
-    // it finishes and releases its own buttons, exactly as before.
+    std::lock_guard<std::mutex> lock(detail::lane_mutex());
+    detail::lane().queue.clear();
 }
 
 /// A row of the running press has reported: it is no longer owed, and its button

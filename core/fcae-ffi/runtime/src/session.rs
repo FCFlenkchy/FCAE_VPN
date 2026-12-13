@@ -295,6 +295,18 @@ impl Supervisor {
         local_listener(live.as_ref()?.endpoints.socks?)
     }
 
+    /// Whether a session thread is currently in the slot at all, connected or
+    /// not, alive or already finished.
+    ///
+    /// [`Self::final_listener`] answers only once the endpoints are published,
+    /// which happens when the tunnel carries traffic. Between "the user pressed
+    /// connect" and that moment the slot is occupied and the listener is
+    /// `None`, and a caller that treats those two the same would start an
+    /// isolated engine right beside a session that is still coming up.
+    pub fn session_attached(&self) -> bool {
+        self.running.lock().is_some()
+    }
+
     /// The listener this session can be exercised through, and which kind of
     /// proxy it is: its final SOCKS5 endpoint, or its HTTP proxy when the
     /// route opens no SOCKS5 one. A snapshot, like
@@ -308,6 +320,16 @@ impl Supervisor {
             .map(|listener| (listener, true))
             .or_else(|| endpoints.http.map(|listener| (listener, false)))?;
         Some((local_listener(listener)?, socks))
+    }
+
+    /// The config the live session is running, if one is published.
+    ///
+    /// A test can be asked whether it is about *this* connection or about some
+    /// other route, and answering that needs the route that is actually up
+    /// rather than the candidate's. A snapshot, like the listener above.
+    pub fn live_config(&self) -> Option<SessionConfig> {
+        let live = self.live_tun.lock();
+        live.as_ref().map(|tun| tun.config.clone())
     }
 
     /// True only while the session thread is actually alive.

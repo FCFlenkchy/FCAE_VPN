@@ -637,9 +637,17 @@ FcaeStatus fcae_get_telemetry(FcaeTelemetry *out);
  * A route test behind a live tunnel sends its one request through this listener
  * instead of starting an engine and raising a TUN of its own, so testing cannot
  * disturb the tunnel the user is on. Writes "ip:port" into out (cap bytes,
- * NUL-terminated) and returns true, or returns false when no session is
- * connected. *socks is FCAE-true for a SOCKS5 listener, false for HTTP CONNECT. */
-bool fcae_session_listener(char *out, uint32_t cap, bool *socks);
+ * NUL-terminated) and returns true when a connected session publishes one.
+ * *socks is FCAE-true for a SOCKS5 listener, false for HTTP CONNECT.
+ *
+ * There are two ways to return false, and they are not the same answer:
+ *   *starting = false -- nothing is connected. A test may start its own engine
+ *                        to time a route that is not up.
+ *   *starting = true  -- a session is connecting but has not published a
+ *                        listener yet. A test must not start anything: refuse
+ *                        the press and tell the user the tunnel is coming up.
+ * `starting` may be NULL when the caller does not care. */
+bool fcae_session_listener(char *out, uint32_t cap, bool *socks, bool *starting);
 
 /* Detect the local IPv4 address selected by the default route. The UDP
  * connect used by the implementation sends no packet. */

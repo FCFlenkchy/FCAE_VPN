@@ -1076,29 +1076,52 @@ pub unsafe extern "C" fn fcae_get_telemetry(out: *mut FcaeTelemetry) -> FcaeStat
 /// path can pull a TUN down -- there is no second TUN to pull down, and no
 /// second engine whose teardown could retire the live session's job.
 ///
-/// Writes "ip:port" into `out` and answers true, or answers false when no
-/// session is connected (or its listener is not published yet). `socks`
-/// receives true for a SOCKS5 listener and false for an HTTP CONNECT one, so the
-/// caller knows which handshake to speak.
+/// Writes "ip:port" into `out` and answers true when a connected session is
+/// publishing a listener. `socks` receives true for a SOCKS5 listener and false
+/// for an HTTP CONNECT one, so the caller knows which handshake to speak.
+///
+/// `starting` separates the two ways there can be no listener, because the caller
+/// has to do something different for each:
+///
+/// * `false` -- nothing is connected. A test may start its own engine and time
+///   the candidate, which is the only way to measure a route that is not up.
+/// * true -- a session is in the slot but has not published a listener yet. A
+///   test must not start anything: the user is connecting, and a second engine
+///   beside that session is exactly what the "no TUN for a test" rule forbids.
+///   The caller should refuse the press and say the tunnel is still coming up.
+///
+/// `starting` may be NULL when the caller does not care.
 ///
 /// # Safety
-/// `out` must be NULL or `cap` writable bytes.
+/// `out` must be NULL or `cap` writable bytes; `socks` and `starting` must be
+/// NULL or writable.
 #[no_mangle]
-pub unsafe extern "C" fn fcae_session_listener(out: *mut c_char, cap: u32, socks: *mut bool) -> bool {
+pub unsafe extern "C" fn fcae_session_listener(
+    out: *mut c_char, cap: u32, socks: *mut bool, starting: *mut bool,
+) -> bool {
     guard_value("live listener", false, || {
         let rt = match runtime() { Ok(rt) => rt, Err(_) => return false };
-        let Some((addr, is_socks)) = rt.supervisor.final_listener() else { return false };
-        if !out.is_null() && cap != 0 {
-            let text = addr.to_string();
-            let bytes = text.as_bytes();
-            if bytes.len() + 1 > cap as usize { return false; }
-            unsafe {
-                std::ptr::copy_nonoverlapping(bytes.as_ptr(), out as *mut u8, bytes.len());
-                *out.add(bytes.len()) = 0;
+        if !starting.is_null() { unsafe { *starting = false; } }
+        match live_session_listener(rt) {
+            LiveListener::Up { listener, socks: is_socks } => {
+                if !out.is_null() && cap != 0 {
+                    let text = listener.to_string();
+                    let bytes = text.as_bytes();
+                    if bytes.len() + 1 > cap as usize { return false; }
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(bytes.as_ptr(), out as *mut u8, bytes.len());
+                        *out.add(bytes.len()) = 0;
+                    }
+                }
+                if !socks.is_null() { unsafe { *socks = is_socks; } }
+                true
             }
+            LiveListener::Starting => {
+                if !starting.is_null() { unsafe { *starting = true; } }
+                false
+            }
+            LiveListener::None => false,
         }
-        if !socks.is_null() { unsafe { *socks = is_socks; } }
-        true
     })
 }
 
@@ -1810,28 +1833,139 @@ fn test_route_config(mut candidate: config::SessionConfig) -> Result<Option<u32>
 /// only shape that cannot go wrong the way an isolated start can: no second TUN
 /// to bring down, no second job on a shared engine to retire.
 ///
-/// What it answers with is marked as the live tunnel's number rather than the
-/// candidate's, because that is what was measured. With nothing connected there
-/// is no such listener, and the isolated start below is the honest thing to do:
-/// a route has to connect before it can be timed.
+/// # Which tests may take that path
+///
+/// Only a test of *the route that is already up*. The probe is one plain request
+/// through the live listener, so the number it produces describes this tunnel and
+/// nothing else -- a candidate that differs cannot be told apart from it by
+/// timing the connection that is already carrying traffic. Handing a different
+/// candidate's row the live tunnel's number is the one outcome worse than a slow
+/// test: a figure that looks like a measurement of that config and is not. That
+/// is what [`same_route`] decides, and when it says no, the isolated path below
+/// runs and the number means what the row says it means.
+///
+/// # Pressing a test while the session is still coming up
+///
+/// A session in the slot that has not published its listener yet cannot answer a
+/// probe, and it is not a reason to start a second engine either: the request is
+/// refused instead, and `fcae_session_listener` reports that the tunnel is
+/// starting. The UI checks that before it presses, so this is the backstop for a
+/// press that raced the state change; the numbers stay as they were.
 fn idle_route_test(candidate: config::SessionConfig) -> Result<Option<u32>, CoreError> {
     let rt = runtime()?;
-    if let Some((listener, socks)) = live_session_listener(rt) {
-        return Ok(fcae_runtime::proxy_cores::measure_request_rtt(
-            listener,
-            socks,
-            fcae_runtime::proxy_cores::TEST_PROBE_BUDGET,
+    match live_session_listener(rt) {
+        LiveListener::Up { listener, socks } => {
+            if !same_route(rt.supervisor.live_config().as_ref(), &candidate) {
+                // The candidate is some other route: it cannot be timed through a
+                // connection it is not part of, so it needs the isolated start.
+                return rt.supervisor.with_idle_engines_best_effort(|| test_route_config(candidate));
+            }
+            return Ok(fcae_runtime::proxy_cores::measure_request_rtt(
+                listener,
+                socks,
+                fcae_runtime::proxy_cores::TEST_PROBE_BUDGET,
+            ));
+        }
+        LiveListener::Starting => {
+            return Err(CoreError::StartFailed(
+                "the tunnel is still coming up, so there is nothing to test through yet".into(),
+            ))
+        }
+        LiveListener::None => {}
+    }
+    // An isolated start is only safe when this process is not running a session.
+    //
+    // This is the guard the log asked for. A probe that arrives while a session
+    // is up but not yet carrying traffic used to fall through to the isolated
+    // path, which starts a supervisor of its own on the same process-wide
+    // engine; whichever of the two tears down first takes the other's listener
+    // with it, and the session's own log showed exactly that -- a second
+    // `[core] listening` followed by `[tun:hev] stopping` on the live session.
+    // A test is never worth the tunnel, so it is refused instead.
+    if rt.supervisor.session_attached() {
+        return Err(CoreError::StartFailed(
+            "a session is running, so a test will not start an engine beside it; \
+             press Test again once the tunnel is up"
+                .into(),
         ));
     }
     rt.supervisor.with_idle_engines_best_effort(|| test_route_config(candidate))
 }
 
-/// The listener of the session that is up right now, if it is carrying traffic.
-fn live_session_listener(rt: &Runtime) -> Option<(std::net::SocketAddr, bool)> {
-    if rt.telemetry.snapshot().state != FcaeState::Connected {
-        return None;
+/// Whether a candidate route is the route the live session is running.
+///
+/// A route is identified by the core it runs and the exits it chains, in order:
+/// the protocol, the backend of each hop and the saved config each hop runs. Two
+/// sessions that differ only in ports, listener policy or logging still carry
+/// their traffic through the same exits, which is what a probe measured -- so
+/// those are deliberately not compared here.
+///
+/// A candidate for a bare protocol (no core, or a backend that runs without a
+/// profile) has no saved config to compare and is judged on the hop's protocol
+/// and backend alone.
+fn same_route(live: Option<&config::SessionConfig>, candidate: &config::SessionConfig) -> bool {
+    let Some(live) = live else { return false };
+    if live.chain.len() != candidate.chain.len() { return false; }
+    let hop_matches = |a: &config::ChainHop, b: &config::ChainHop| {
+        a.protocol == b.protocol
+            && a.backend == b.backend
+            && a.core.as_ref().map(|c| (&c.backend, &c.profile)) == b.core.as_ref().map(|c| (&c.backend, &c.profile))
+    };
+    if !live.chain.iter().zip(&candidate.chain).all(|(a, b)| hop_matches(a, b)) {
+        return false;
     }
-    rt.supervisor.final_listener()
+    match (live.core.selection.as_ref(), candidate.core.selection.as_ref()) {
+        (Some(a), Some(b)) => a.backend == b.backend && a.profile == b.profile,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// Whether the live session runs this saved config, as its core or as a hop.
+///
+/// The comparison is the same one [`same_route`] makes for a whole route: the
+/// backend and the parsed profile, which is what the traffic actually goes
+/// through. A config that appears anywhere in the live route counts, because a
+/// probe through that route has travelled over it.
+fn live_runs_config(
+    live: &config::SessionConfig,
+    backend: FcaeBackend,
+    profile: &fcae_runtime::proxy_cores::CoreProfile,
+) -> bool {
+    let matches = |entry: &fcae_runtime::saved_configs::SavedConfig|
+        entry.backend == backend && &entry.profile == profile;
+    if live.core.selection.as_ref().is_some_and(matches) { return true; }
+    live.chain.iter().filter_map(|hop| hop.core.as_ref()).any(matches)
+}
+
+/// What the live session can offer a test right now.
+enum LiveListener {
+    /// Connected, with a listener a probe can be sent through.
+    Up { listener: std::net::SocketAddr, socks: bool },
+    /// A session is in the slot but has not published a listener yet: it is
+    /// still coming up, so there is nothing to test through and nothing that
+    /// should be started beside it.
+    Starting,
+    /// Nothing is connected and nothing is coming up: the isolated path is the
+    /// honest thing to do, because a route has to connect before it can be timed.
+    None,
+}
+
+/// What the live session can offer a test right now. See [`LiveListener`].
+fn live_session_listener(rt: &Runtime) -> LiveListener {
+    let connected = rt.telemetry.snapshot().state == FcaeState::Connected;
+    if let Some((listener, socks)) = rt.supervisor.final_listener() {
+        // A published listener is only usable once the state says so: the
+        // endpoints can be in place a moment before the state flips.
+        if connected {
+            return LiveListener::Up { listener, socks };
+        }
+        return LiveListener::Starting;
+    }
+    if rt.supervisor.session_attached() {
+        return LiveListener::Starting;
+    }
+    LiveListener::None
 }
 
 /// Blocking complete-route test. The input storage must stay live for this call.
@@ -2085,17 +2219,52 @@ unsafe fn core_test_profile(text: *const c_char, backend: i32, out_ms: *mut u32)
             .map_err(|_| CoreError::InvalidConfig("config is not UTF-8".into()))?;
         let profile = fcae_runtime::saved_configs::check_config(backend, input)
             .map_err(CoreError::InvalidConfig)?;
-        // A live session answers first, exactly as a whole route's test does: the
-        // probe goes through the tunnel the user is on, so no core is started and
-        // no TUN is raised for a ping. With nothing connected there is no such
-        // listener, and the isolated test below is what is left.
-        if let Some((listener, socks)) = live_session_listener(runtime()?) {
-            *out_ms = fcae_runtime::proxy_cores::measure_request_rtt(
-                listener,
-                socks,
-                fcae_runtime::proxy_cores::TEST_PROBE_BUDGET,
-            ).unwrap_or(u32::MAX);
-            return Ok(());
+        // A live session answers first, exactly as a whole route's test does --
+        // but only for the config the live session is actually running.
+        //
+        // The probe is one request through the tunnel that is up, so it can only
+        // ever measure that tunnel. Answering a *different* saved config with it
+        // would put this tunnel's latency on a row that names another config,
+        // which reads as a measurement of that config and is not one. Every other
+        // config takes the isolated path below, where the number is its own.
+        let rt_ref = runtime()?;
+        let live_matches = rt_ref
+            .supervisor
+            .live_config()
+            .as_ref()
+            .map(|live| live_runs_config(live, backend, &profile))
+            .unwrap_or(false);
+        match live_session_listener(rt_ref) {
+            LiveListener::Up { listener, socks } if live_matches => {
+                *out_ms = fcae_runtime::proxy_cores::measure_request_rtt(
+                    listener,
+                    socks,
+                    fcae_runtime::proxy_cores::TEST_PROBE_BUDGET,
+                ).unwrap_or(u32::MAX);
+                return Ok(());
+            }
+            // Still coming up: refuse, in the same words `idle_route_test` uses,
+            // rather than starting a core beside a session that is connecting.
+            LiveListener::Starting => {
+                return Err(CoreError::StartFailed(
+                    "the tunnel is still coming up, so there is nothing to test through yet".into(),
+                ));
+            }
+            // A session is up but it does not run this config, so this row needs
+            // an isolated start -- which is only safe with no session at all, for
+            // the reason `idle_route_test` gives: on the shared engine, one
+            // teardown takes the other's listener down.
+            _ if rt_ref.supervisor.session_attached() => {
+                return Err(CoreError::StartFailed(
+                    "this config is not part of the tunnel that is up, and a test will not \
+                     start a core beside the running session; disconnect and test it, or \
+                     switch to this config and test it there"
+                        .into(),
+                ));
+            }
+            // Nothing is running: the isolated test below is what gives an
+            // honest number for this row.
+            _ => {}
         }
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()
             .map_err(|e| CoreError::Internal(format!("cannot create test runtime: {e}")))?;

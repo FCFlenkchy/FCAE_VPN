@@ -221,9 +221,13 @@ inline void TooltipV(const char* format, va_list args) {
     const float wrap_width = std::max(1.0f, std::min(ImGui::GetFontSize() * 35.0f,
         outer_width - padding.x * 2.0f - 1.0f * 2.0f));
     ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(outer_width, FLT_MAX));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, fcae_paint::radius::kCard);
+    // PopupRounding, not WindowRounding: a tooltip is a popup window in ImGui,
+    // and the rounding it reads is the popup's. Putting the radius on the window
+    // style left every tooltip square-cornered while the panels around it were
+    // rounded, which is how they came out.
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, fcae_paint::radius::kCard);
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, fcae_paint::space::kHairline);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, padding);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, fcae_paint::space::kHairline);
     ImGui::PushStyleColor(ImGuiCol_PopupBg, ImGui::ColorConvertU32ToFloat4(fcae_paint::col_surface()));
     ImGui::PushStyleColor(ImGuiCol_Border, ImGui::ColorConvertU32ToFloat4(fcae_paint::col_outline_soft()));
     // The background alpha BeginTooltipEx() decided on from the style's own

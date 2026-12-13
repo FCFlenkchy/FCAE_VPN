@@ -579,7 +579,12 @@ Java_com_fc_fcaevpn_ImGuiBridge_nativeFrame(JNIEnv*, jclass) {
     // Keep its asynchronous polling, but always process an offered ImGui frame.
     ui_should_render(interacting);
 #if FCAE_RMLUI_COMPILED
-    if (ui_runtime_ready()) {
+    // The layer switch is read here, every frame, so it happens on the GL thread
+    // with a current context. A failed attempt used to revert the setting and log
+    // once; it is now retried while the setting still asks for RmlUi and the
+    // window has a real size, because the first frames after a resume can come
+    // with a 0x0 viewport and that is not a reason to give up for the session.
+    if (ui_runtime_ready() && surface_width > 1 && surface_height > 1) {
         const bool want_rml = fcae_ui_layer::FromSettings() == fcae_ui_layer::kRmlUi;
         if (want_rml != fcae_ui_layer::UsingRmlUi()) {
             if (want_rml) {
@@ -591,9 +596,13 @@ Java_com_fc_fcaevpn_ImGuiBridge_nativeFrame(JNIEnv*, jclass) {
                 io.ClearEventsQueue();
                 const std::string documents = files_dir + "/fcae_ui";
                 if (!fcae_ui_layer::InitialiseRmlUi(documents.c_str(), (int)io.DisplaySize.x, (int)io.DisplaySize.y)) {
+                    // Logged with the reason, every attempt: this is the one line
+                    // that explains why the picker appears to do nothing.
                     g_app.add_log(FCAE_LOG_ERROR, fcae_ui_layer::LastError());
-                    g_app.ui_layer = 0;
-                    ui_save_config();
+                    // The setting is left alone, so the next frame tries again
+                    // once the surface has a size. Reverting it to Dear ImGui
+                    // here is what made choosing RmlUi look like a no-op: the
+                    // picker snapped back and nothing said why.
                 }
             } else {
                 rml_cancel_touch();

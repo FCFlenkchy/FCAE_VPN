@@ -1439,7 +1439,11 @@ public:
             const char* tag=entry.backend==2 ? "Mihomo" : entry.backend==1 ? "sing-box" : "xray";
             markup += "<div class=\"core-config-row\"><div class=\"core-config-heading\"><span class=\"core-config-name\">" + name + "</span><span class=\"core-config-tag\">" + tag + "</span>";
             if (tested) {
-                markup += result.ms < 0 ? "<span class=\"core-config-failed\">-1ms</span>" : "<span class=\"core-config-result\">" + Rml::String(std::to_string(result.ms)) + "ms</span>";
+                // A failed test has no number, so it prints none: "-1ms" in that
+                // slot read as a measurement. The failure is the colour of the
+                // row and its tooltip, not a figure with a minus in front.
+                if (result.ms >= 0)
+                    markup += "<span class=\"core-config-result\">" + Rml::String(std::to_string(result.ms)) + "ms</span>";
             }
             const Rml::String index=std::to_string(i);
             markup += "</div><button data-core-test=\"" + index + "\"" +
@@ -3202,7 +3206,7 @@ void BuildProtocolMenu(Rml::ElementDocument* document) {
         int64_t ms = -2;
         if (ui_protocol_test_result(i, ms))
             markup += "<span class=\"protocol-ping " + Rml::String(ms < 0 ? "failed" : "ok") + "\">"
-                + Rml::String(ms < 0 ? "-1ms" : std::to_string(ms) + "ms") + "</span>";
+                + Rml::String(ms < 0 ? "" : std::to_string(ms) + "ms") + "</span>";
         markup += "</div>";
         markup += "<div class=\"protocol-test-row\"><button data-protocol-test=\"" + Rml::String(std::to_string(i)) + "\"" +
             test_gated_attr(fcae_core_test::covers(fcae_core_test::TestDomain::Protocol,
@@ -4339,7 +4343,13 @@ bool Initialise(const char* document_directory, int width, int height)
     }
 
     if (!g_host.pages.Initialise(g_host.context, g_host.directory)) {
-        g_last_error = "a page document is missing or malformed";
+        // Say which file, not just that one was bad: the layer reverts to Dear
+        // ImGui on this path, and "missing or malformed" sent whoever read the
+        // log looking through four documents by hand.
+        static std::string page_error;
+        page_error = "the RmlUi page could not be loaded from " + g_host.directory +
+                     " (looked for " + PageDocument(g_state.page) + ")";
+        g_last_error = page_error.c_str();
         g_host.pages.Close();
         Rml::RemoveContext("fcae");
         g_host.context = nullptr;
@@ -4379,6 +4389,11 @@ void Frame(double delta_time)
         ui_handoff_tick();
         ui_process_background_selection();
     }
+    // Start the next queued Test press when the batch in front of it is done.
+    // ui_frame() does this for the Dear ImGui layer; the RmlUi layer draws its
+    // own frames and never calls ui_frame(), so without this line a press queued
+    // in this UI waited for a frame loop that was not running.
+    fcae_core_test::pump();
 
     // The log's selection ends when the button comes up, wherever it came up:
     // a release outside the panel reaches no element here, so it cannot be

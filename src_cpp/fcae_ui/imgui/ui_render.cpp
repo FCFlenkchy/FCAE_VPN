@@ -4183,10 +4183,16 @@ static constexpr float kCoreTagGap = 8.0f;
 /// looks like.
 static const ImVec4 kPingOkColor(0.208f, 0.816f, 0.498f, 1.0f);
 static const ImVec4 kPingFailedColor(0.949f, 0.337f, 0.294f, 1.0f);
-/// The result text itself: "400ms" when the route answered, "-1ms" when it
-/// did not. One spelling for every list, in both layers.
+/// The result text itself: "400ms" when the route answered, and nothing at all
+/// when it did not.
+///
+/// It used to print "-1ms", which reads as a measurement -- a negative round
+/// trip, sitting where the number belongs. The row already greys its Test
+/// button while a press is running and the error goes in the tooltip, so a
+/// failure with no figure is the honest thing to show: there is no number, and
+/// saying so with a fake one is what made a cleared row look like a tested one.
 static std::string ping_text(int64_t ms) {
-    return ms < 0 ? std::string("-1ms") : std::to_string(ms) + "ms";
+    return ms < 0 ? std::string() : std::to_string(ms) + "ms";
 }
 
 /// The protocol list as the user sees it: the built-in transports followed by
@@ -6082,12 +6088,13 @@ static const char* group_test_tooltip(int count, const char* name) {
 struct CoreTestRows {
     std::vector<int64_t> rows;
     static void on_result(uint32_t index, uint32_t ms, const char* error, void* user_data) noexcept {
-        const std::unique_ptr<CoreTestRows> owned(static_cast<CoreTestRows*>(user_data));
-        if (index != UINT32_MAX && index < owned->rows.size())
-            fcae_core_test::arrived(fcae_core_test::TestDomain::Core, owned->rows[index]);
+        // The struct outlives every report of its batch and is freed by the end
+        // report, so the rows can be read here without owning them yet.
+        auto* rows = static_cast<CoreTestRows*>(user_data);
+        if (index != UINT32_MAX && index < rows->rows.size())
+            fcae_core_test::arrived(fcae_core_test::TestDomain::Core, rows->rows[index]);
         fcae_core_test::on_result(index, ms, error, nullptr);
-        // The end report owns nothing but the rows struct, so the redraw the
-        // lane's callback asked for still happens above.
+        if (index == UINT32_MAX) delete rows;
     }
 };
 
@@ -6097,7 +6104,15 @@ static bool start_core_batch(const fcae_core_test::Press& press,
                              std::vector<fcae_core_test::Config> jobs,
                              const std::vector<int64_t>& rows) {
     const uint32_t workers = (uint32_t)std::clamp(g_app.test_workers, 0, 32);
-    if (!fcae_core_test::request(press, jobs, workers, rows)) return false;
+    // The rows this press will report against travel with it: a press that is
+    // queued has not reached start() yet, so the context it needs is the lane's
+    // to hold until it runs.
+    auto* queued_context = new CoreTestRows{rows};
+    if (!fcae_core_test::request(press, jobs, workers, rows,
+                                 &CoreTestRows::on_result, queued_context)) {
+        delete queued_context;
+        return false;
+    }
     // The press was taken, so the rows it covers lose their old numbers here --
     // after the request, so a refused press leaves the board exactly as it was.
     // Otherwise the row kept its last result while the new test was still
@@ -6108,9 +6123,6 @@ static bool start_core_batch(const fcae_core_test::Press& press,
         g_app.core_configs[(size_t)row].last_test_ms = -2;
         fcae_core_test::put(jobs[i], {-2, {}});
     }
-    auto* context = new CoreTestRows{rows};
-    if (!fcae_core_test::start(jobs, workers, &CoreTestRows::on_result, context))
-        delete context; // the request already went out; this only drops the row map
     return true;
 }
 
@@ -6662,14 +6674,19 @@ static void core_config_row(int i, int& edit_row, int& remove_row) {
         ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_AutoResizeY,
         ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     const std::string latency = !tested ? std::string() : ping_text(result.ms);
+    // The tag and the result are measured before the name is fitted, because the
+    // name is what gives way: it is the only part of the line that can be cut
+    // without losing an answer. The buttons below then share the row's own
+    // width, so "Test Edit Remove" never lands on top of the name.
     const float tag_width = tag ? ImGui::CalcTextSize(tag).x + kCoreTagGap : 0.0f;
-    const float latency_width = tested ? ImGui::CalcTextSize(latency.c_str()).x + kCoreTagGap : 0.0f;
+    const float latency_width = (tested && !latency.empty())
+        ? ImGui::CalcTextSize(latency.c_str()).x + kCoreTagGap : 0.0f;
     const std::string name = entry.name.empty() ? "(unnamed)" : entry.name;
     ImGui::TextUnformatted(fit_core_name(name, std::max(0.0f, ImGui::GetContentRegionAvail().x - tag_width - latency_width)).c_str());
     if (tag) { ImGui::SameLine(0, kCoreTagGap); ImGui::TextColored(kCoreTagColor, "%s", tag); }
-    if (tested) {
-        // Green when the config answered, red when it did not: a result in the
-        // page's own text colour said nothing about the outcome.
+    // The result belongs on the heading line only when there is one; a failed
+    // test has no figure, and an empty span would sit there as a gap.
+    if (tested && !latency.empty()) {
         ImGui::SameLine(0, kCoreTagGap);
         ImGui::TextColored(result.ms < 0 ? kPingFailedColor : kPingOkColor, "%s", latency.c_str());
     }
@@ -6687,8 +6704,9 @@ static void core_config_row(int i, int& edit_row, int& remove_row) {
     if (test_small_button(fcae_core_test::TestDomain::Core, fcae_core_test::TestScope::One, i, entry.group))
         start_core_batch({fcae_core_test::TestDomain::Core, fcae_core_test::TestScope::One, i, entry.group},
                          {test_config}, {i});
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        UiText::Tooltip("Test this config. The other configs keep the results they already have.");
+    // The button is the word "Test" and stays that word. A hint that repeats
+    // what the label already says, on the one control in the row that is
+    // pressed most often, is noise the pointer trips over on the way to it.
 #if defined(FCAE_UI_TESTING)
     check_action_bounds();
 #endif
@@ -9994,9 +10012,17 @@ void render_ui() {
                     // hint says; greying the row out read as "forbidden".
                     ImGui::SetNextItemWidth(compact_app_settings ? ImGui::GetContentRegionAvail().x : ImGui::CalcTextSize(fcae_ui_layer::kImGuiLabel).x + 56.0f);
                     const bool changed = fcae::Combo("##ui_layer", &layer, layers, 2);
-                    const bool layer_hovered = ImGui::IsItemHovered();
-                    if (layer_hovered) UiText::Tooltip("%s", fcae_ui_layer::DescribeLayer());
-                    if (changed) { g_app.ui_layer = layer; save_config(); ui_request_redraw(); }
+                    // No note on hover: the entry already says "RmlUi (WIP)", and
+                    // a paragraph explaining that it is a second interface was
+                    // read once and in the way ever after.
+                    if (changed) {
+                        g_app.ui_layer = layer;
+                        save_config();
+                        // The switch is read by the frame loop, not here, but a
+                        // redraw request is what makes it happen without waiting
+                        // for the next unrelated input event.
+                        ui_request_redraw();
+                    }
                 }
                 // The app's own Test buttons: how many of their jobs run at
                 // once. 0 lets a whole batch run side by side, up to 32.
