@@ -17,6 +17,7 @@
 #endif
 #include <GLES3/gl3.h>
 #include <jni.h>
+#include <android/log.h>
 #include <codecvt>
 #include <locale>
 #include <memory>
@@ -495,6 +496,36 @@ Java_com_fc_fcaevpn_ImGuiBridge_nativeSurface(JNIEnv* env, jclass type, jstring 
     ui_set_window_visible(true);
     ui_set_window_focused(true);
 }
+// What the current switch attempt reported, so it is logged once rather than
+// once per frame. An empty string means "nothing attempted since the last frame
+// that drew".
+static std::string rml_switch_note;
+
+// A line on logcat, for the failures the app's own log page cannot report.
+//
+// The RmlUi switch happens on the GL thread, before anything guarantees that the
+// UI can be drawn at all; if the second layer is what is broken, the log page
+// that would have explained it is behind the same switch. So these two also go
+// to logcat, where `adb logcat -s FCAE` shows them whatever the UI is doing.
+static void android_log_line(const std::string& line) {
+    __android_log_print(ANDROID_LOG_INFO, "FCAE", "%s", line.c_str());
+}
+
+// How many of the three page documents the layer needs are actually on disk.
+//
+// A build that never packaged them is the one failure that cannot be diagnosed
+// from the UI: RmlUi has nothing to load, falls back, and the symptom is just
+// "it does not render". Counting the files is cheap and turns that into a
+// sentence with a number in it.
+static int android_rmlui_documents_present(const std::string& directory) {
+    int present = 0;
+    for (const char* name : {"home.rml", "settings.rml", "logs.rml"}) {
+        const std::string path = directory + "/" + name;
+        if (FILE* file = fopen(path.c_str(), "rb")) { ++present; fclose(file); }
+    }
+    return present;
+}
+
 static void release_view_gpu() {
 #if FCAE_RMLUI_COMPILED
     rml_cancel_touch();
@@ -563,6 +594,12 @@ bool android_ui_is_scrolling() { return input && input->scrolling_window(ImGui::
 
 extern "C" JNIEXPORT jint JNICALL
 Java_com_fc_fcaevpn_ImGuiBridge_nativeFrame(JNIEnv*, jclass) {
+    // 250 ms, not "give up": the Java side calls this again, and the request is
+    // the same one it would have made at 60 fps. Returning here is correct while
+    // the surface is still being created -- but it used to be the one place where
+    // the layer switch was decided, so a frame skipped for this reason also
+    // skipped the switch. The switch no longer lives behind a gate here, so this
+    // only waits for a GL context, which is what it says.
     if (!initialized || !renderer_initialized) return 250;
     ImGuiIO& io = ImGui::GetIO();
     const double now = ui_now_seconds();
@@ -584,7 +621,17 @@ Java_com_fc_fcaevpn_ImGuiBridge_nativeFrame(JNIEnv*, jclass) {
     // once; it is now retried while the setting still asks for RmlUi and the
     // window has a real size, because the first frames after a resume can come
     // with a 0x0 viewport and that is not a reason to give up for the session.
-    if (ui_runtime_ready() && surface_width > 1 && surface_height > 1) {
+    // No gate but the setting itself.
+    //
+    // This used to require ui_runtime_ready() and a surface with a real size.
+    // The runtime gate is wrong: the RmlUi layer needs a GL context and the
+    // documents, not the engine, and it is perfectly able to draw the splash
+    // while fcae_init() is still running. The size gate was worse -- a zero-sized
+    // surface would make the attempt never happen, silently, and choosing RmlUi
+    // then looked like a switch that did nothing at all. Each frame resizes the
+    // context below anyway, so an attempt made early is corrected by the next
+    // frame rather than being refused for the rest of the session.
+    {
         const bool want_rml = fcae_ui_layer::FromSettings() == fcae_ui_layer::kRmlUi;
         if (want_rml != fcae_ui_layer::UsingRmlUi()) {
             if (want_rml) {
@@ -595,14 +642,51 @@ Java_com_fc_fcaevpn_ImGuiBridge_nativeFrame(JNIEnv*, jclass) {
                 input->reset();
                 io.ClearEventsQueue();
                 const std::string documents = files_dir + "/fcae_ui";
+                // Which documents the layer is about to open, and whether they
+                // are there. The failure this check exists for is a build whose
+                // assets never reached the device: RmlUi then has nothing to
+                // load, falls back, and the only visible symptom is "it does not
+                // render". Counting the files turns that into a sentence.
+                const int documents_present = android_rmlui_documents_present(documents);
+                char attempt[512];
+                snprintf(attempt, sizeof(attempt),
+                         "RmlUi: switching to the second layer (%dx%d, %d/3 documents in %s)",
+                         (int)io.DisplaySize.x, (int)io.DisplaySize.y,
+                         documents_present, documents.c_str());
+                if (rml_switch_note != attempt) {
+                    rml_switch_note = attempt;
+                    g_app.add_log(FCAE_LOG_INFO, attempt);
+                    android_log_line(attempt);
+                }
                 if (!fcae_ui_layer::InitialiseRmlUi(documents.c_str(), (int)io.DisplaySize.x, (int)io.DisplaySize.y)) {
                     // Logged with the reason, every attempt: this is the one line
-                    // that explains why the picker appears to do nothing.
-                    g_app.add_log(FCAE_LOG_ERROR, fcae_ui_layer::LastError());
-                    // The setting is left alone, so the next frame tries again
-                    // once the surface has a size. Reverting it to Dear ImGui
-                    // here is what made choosing RmlUi look like a no-op: the
-                    // picker snapped back and nothing said why.
+                    // that explains why the picker appears to do nothing. It goes
+                    // to logcat as well as the app's own log, so it survives the
+                    // case where the log page is what the user cannot reach.
+                    const std::string why = std::string("RmlUi failed to start: ") + fcae_ui_layer::LastError();
+                    if (rml_switch_note != why) {
+                        rml_switch_note = why;
+                        g_app.add_log(FCAE_LOG_ERROR, why.c_str());
+                        android_log_line(why);
+                    }
+                    if (documents_present < 3) {
+                        const std::string advice =
+                            "RmlUi: the page documents are missing from the app's files. "
+                            "This build did not package assets/fcae_ui - rebuild it.";
+                        g_app.add_log(FCAE_LOG_ERROR, advice.c_str());
+                        android_log_line(advice);
+                    }
+                    // The setting is left alone, so the next frame tries again.
+                    // Reverting it to Dear ImGui here is what made choosing RmlUi
+                    // look like a no-op: the picker snapped back and nothing said
+                    // why.
+                } else {
+                    const std::string ok = "RmlUi: the second layer is drawing";
+                    if (rml_switch_note != ok) {
+                        rml_switch_note = ok;
+                        g_app.add_log(FCAE_LOG_INFO, ok.c_str());
+                        android_log_line(ok);
+                    }
                 }
             } else {
                 rml_cancel_touch();

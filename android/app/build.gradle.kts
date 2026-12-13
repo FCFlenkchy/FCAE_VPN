@@ -1,4 +1,5 @@
 import org.gradle.api.DefaultTask
+import org.gradle.api.GradleException
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.tasks.InputDirectory
 import org.gradle.api.tasks.OutputDirectory
@@ -257,9 +258,25 @@ abstract class StageRmlUiAssets : DefaultTask() {
         val target = outputDirectory.get().asFile.resolve("fcae_ui")
         target.deleteRecursively()
         target.mkdirs()
-        documents.get().asFile.listFiles()
+        val copied = documents.get().asFile.listFiles()
             ?.filter { it.isFile && it.extension in setOf("rml", "rcss", "ttf") }
-            ?.forEach { it.copyTo(target.resolve(it.name), overwrite = true) }
+            ?.onEach { it.copyTo(target.resolve(it.name), overwrite = true) }
+            ?.map { it.name }
+            ?.toSet()
+            ?: emptySet()
+        // A layer whose documents never reached the APK cannot draw, and the only
+        // symptom on the device is "RmlUi does not render" -- nothing fails, the
+        // app just falls back. Making it a build error moves that from a mystery
+        // to a compiler message. It cannot fire for a build that has the sources;
+        // it fires for one whose staging silently produced nothing.
+        val required = setOf("home.rml", "settings.rml", "logs.rml", "fcae_theme.rcss")
+        val missing = required - copied
+        if (missing.isNotEmpty()) {
+            throw GradleException(
+                "RmlUi assets did not stage: missing ${missing.joinToString()} from " +
+                    "${documents.get().asFile}. The second interface cannot draw without them."
+            )
+        }
     }
 }
 

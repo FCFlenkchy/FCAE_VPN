@@ -641,11 +641,11 @@ FcaeStatus fcae_get_telemetry(FcaeTelemetry *out);
  * *socks is FCAE-true for a SOCKS5 listener, false for HTTP CONNECT.
  *
  * There are two ways to return false, and they are not the same answer:
- *   *starting = false -- nothing is connected. A test may start its own engine
- *                        to time a route that is not up.
- *   *starting = true  -- a session is connecting but has not published a
- *                        listener yet. A test must not start anything: refuse
- *                        the press and tell the user the tunnel is coming up.
+ *   *starting = false -- nothing is attached. A test may start its own core on
+ *                        a port of its own to time a route that is not up.
+ *   *starting = true  -- a session is attached but has not published a listener
+ *                        yet. A test must not start anything: refuse the press
+ *                        and tell the user the tunnel is coming up.
  * `starting` may be NULL when the caller does not care. */
 bool fcae_session_listener(char *out, uint32_t cap, bool *socks, bool *starting);
 

@@ -221,6 +221,12 @@ inline void TooltipV(const char* format, va_list args) {
     const float wrap_width = std::max(1.0f, std::min(ImGui::GetFontSize() * 35.0f,
         outer_width - padding.x * 2.0f - 1.0f * 2.0f));
     ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(outer_width, FLT_MAX));
+    // A *positioned* tooltip, not a free one. ImGui draws a tooltip that has no
+    // position of its own through its constrained-window path, which skips the
+    // rounding the style asks for -- the reason the copy and "latest" hints stayed
+    // square while the panels were round. Anchoring every tooltip to the pointer
+    // puts it on the normal path, with PopupRounding honoured.
+    ImGui::SetNextWindowPos(ImGui::GetIO().MousePos);
     // PopupRounding, not WindowRounding: a tooltip is a popup window in ImGui,
     // and the rounding it reads is the popup's. Putting the radius on the window
     // style left every tooltip square-cornered while the panels around it were

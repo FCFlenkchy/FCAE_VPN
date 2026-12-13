@@ -1771,7 +1771,17 @@ fn test_route_config(mut candidate: config::SessionConfig) -> Result<Option<u32>
     candidate.mode = FcaeMode::Proxy;
     candidate.lan_sharing = false;
     candidate.http_port = 0;
-    if candidate.socks_port == 0 { candidate.internal_socks = true; }
+    // The test never listens where the session does.
+    //
+    // It used to keep the candidate's own SOCKS port, which is the port the live
+    // session is already bound to (the app's default is one fixed number). The
+    // isolated start then failed to bind, or bound over the session's listener,
+    // and the route was reported as failing while the tunnel it was compared
+    // against was working. A test is a core of its own on a port of its own: zero
+    // asks the core to pick a free loopback port, and the endpoint it publishes
+    // is the one the probe is sent through.
+    candidate.socks_port = 0;
+    candidate.internal_socks = true;
     let _engines = EngineGates::hold(&candidate);
     let telemetry = std::sync::Arc::new(fcae_runtime::telemetry::TelemetryCell::new());
     let mut supervisor_config = fcae_runtime::session::SupervisorConfig::default();

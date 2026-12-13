@@ -864,14 +864,23 @@ const RTT_INTERVAL: Duration = Duration::from_secs(5);
 
 /// How many measurements in a row may fail before the latency reads as failed.
 /// One alone is a session still settling when its start hands over.
-const RTT_FAILED_AFTER: u32 = 2;
+/// How many failed attempts in a row before the latency reads as failed.
+///
+/// Each attempt already spends several seconds in its own timeouts, so by the
+/// time this many have failed the tunnel has had a long, patient chance. It used
+/// to be 2, which for a QUIC exit meant roughly twenty seconds -- and a tunnel
+/// whose UDP path is still being probed (a MASQUE H3 gateway negotiated over
+/// QUIC while the carrier is still scanning) takes longer than that to answer
+/// its first request, so a working tunnel was being marked failed in the same
+/// second it started working.
+const RTT_FAILED_AFTER: u32 = 4;
 
 /// How long a measurable session may go without its first round trip before the
 /// latency reads as failed, counted from the moment its core answers on its
 /// listener. A tunnel that refuses is known sooner, by its failed measurements;
 /// this is for the one that swallows everything, whose measurement is still
 /// sitting in its timeouts. A measurement that lands later replaces the failure.
-const RTT_OVERDUE: Duration = Duration::from_secs(8);
+const RTT_OVERDUE: Duration = Duration::from_secs(30);
 
 /// Publish a measured round trip. The first one sticks: a slower measurement
 /// later must not rewrite what the UI shows. It takes the place of "not
@@ -901,10 +910,19 @@ fn record_rtt_failed(rtt_ms: &AtomicU32) {
 /// so what is measured is the route and not the target. More than one entry
 /// because a single host may be blocked in the network the tunnel runs in, and
 /// a blocked target is not a broken tunnel.
-const RTT_TARGETS: [(&str, &str); 3] = [
+/// The hosts a probe asks, in order, until one answers.
+///
+/// Four, not three, and not all of them run by the same company: a tunnel whose
+/// exit is a Cloudflare edge can answer its own connectivity check locally while
+/// everything else through it is still settling, and a network that blocks one
+/// operator's check answers the other's. A probe that gave up because its three
+/// targets were all unhappy reported "-1ms" for a tunnel that was carrying
+/// traffic, which is the number this list exists to avoid inventing.
+const RTT_TARGETS: [(&str, &str); 4] = [
     ("www.gstatic.com", "/generate_204"),
     ("cp.cloudflare.com", "/generate_204"),
     ("connectivitycheck.gstatic.com", "/generate_204"),
+    ("detectportal.firefox.com", "/success.txt"),
 ];
 const RTT_PORT: u16 = 80;
 
@@ -1216,8 +1234,13 @@ struct Clock {
 impl Clock {
     /// A session's own measurement: every step keeps its own limit and nothing
     /// ends it from outside.
+    /// A session's probe has no overall deadline -- it keeps trying until one
+    /// answers -- but each step still needs room to complete. A QUIC/HTTP3 exit
+    /// can sit in its handshake and first flight for longer than a TCP one, and
+    /// the round trip being timed is the *second* request, so the first request
+    /// has to be given enough time to finish establishing the path.
     const SESSION: Clock = Clock {
-        limit: HANDSHAKE_TIMEOUT,
+        limit: TEST_ANSWER_TIMEOUT,
         deadline: None,
     };
 
@@ -1395,8 +1418,16 @@ fn exchange(
     let mut status = [0u8; 13];
     status[0] = first[0];
     stream.read_exact(&mut status[1..]).ok()?;
-    if !(status.starts_with(b"HTTP/1.0 ") || status.starts_with(b"HTTP/1.1 "))
-        || &status[9..12] != b"204" || !matches!(status[12], b' ' | b'\r') {
+    // Any well-formed answer counts. This started as "must be 204", which threw
+    // away a perfectly good round trip whenever a target answered 200 with a
+    // body (detectportal.firefox.com does): the answer had come back through the
+    // tunnel, which is the only thing being measured, and the probe called it a
+    // failure. A proxy error page is still rejected, because that is the tunnel
+    // failing rather than the target answering.
+    let ok_code = status.get(9..12).is_some_and(|code| {
+        (code[0] == b'2' || code[0] == b'3') && code[1].is_ascii_digit() && code[2].is_ascii_digit()
+    });
+    if !(status.starts_with(b"HTTP/1.0 ") || status.starts_with(b"HTTP/1.1 ")) || !ok_code {
         return None;
     }
     let mut window = [0u8; 4];
