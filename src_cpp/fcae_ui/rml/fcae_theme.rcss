@@ -2737,6 +2737,8 @@ select selectbox { max-height: 240dp; overflow-y: auto; }
 #protocol-list .protocol-test-row { display: flex; align-items: center; padding: 2dp 8dp; }
 #transport-dialog #protocol-list .protocol-test-row button { min-width: 54dp; height: 30dp; min-height: 30dp; max-height: 30dp; box-sizing: border-box; padding: 2dp 10dp; color: #e9eef8; background: #26364c; border: 1dp #55728e; border-radius: 6dp; }
 #protocol-list .protocol-test-row span { color: #c3cddd; margin-left: 8dp; }
+#protocol-list .protocol-group-test-row { display: flex; align-items: center; padding: 2dp 8dp; }
+#transport-dialog #protocol-list .protocol-group-test-row button { min-width: 54dp; height: 30dp; min-height: 30dp; max-height: 30dp; box-sizing: border-box; padding: 2dp 10dp; color: #e9eef8; background: #26364c; border: 1dp #55728e; border-radius: 6dp; }
 #transport-dialog #protocol-list .protocol-group-toggle { display: block; width: 100%; height: 34dp; min-height: 34dp; text-align: left; padding: 0 10dp; color: #dceaff; background: #26364c; border: 1dp #55728e; border-radius: 6dp; }
 #title-bar .update-pill { border-radius: 999dp; }
 

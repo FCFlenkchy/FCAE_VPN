@@ -480,6 +480,15 @@ Java_com_fc_fcaevpn_ImGuiBridge_nativeSurface(JNIEnv* env, jclass type, jstring 
     density = std::max(0.5f, scale);
     input->reset();
     input->set_touch_slop(touch_slop / density);
+#if FCAE_RMLUI_COMPILED
+    // A recreated surface means a recreated EGL context: programs, VAOs and
+    // textures the RmlUi layer made in the old one are meaningless here, so
+    // the layer restarts and rebuilds them instead of drawing stale handles.
+    if (fcae_ui_layer::UsingRmlUi()) {
+        rml_cancel_touch();
+        fcae_ui_layer::ShutdownRmlUi();
+    }
+#endif
     if (renderer_initialized) ImGui_ImplOpenGL3_Shutdown();
     for (Texture& texture : textures) texture = {};
     // Every texture this view owns is dropped here, the mark with them: the

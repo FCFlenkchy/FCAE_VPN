@@ -115,7 +115,7 @@ Linux and Android use GL/GLES; the Windows host uses Direct3D 11 and the Apple
 hosts use Metal. The Windows and Apple integrations require platform validation.
 
 RmlUi is a submodule, so the normal `git submodule update --init --recursive`
-step is all the setup it needs. It is off by default in the build:
+step is all the setup it needs. CMake builds it by default; this is how a build asks for it explicitly:
 
 ```bash
 cmake -B build -DAETHER_TARGET=LINUX_X64 -DFCAE_FREETYPE=ON -DFCAE_RMLUI=ON

@@ -1948,6 +1948,38 @@ fn live_runs_config(
     live.chain.iter().filter_map(|hop| hop.core.as_ref()).any(matches)
 }
 
+fn live_profile_gate(
+    rt: &Runtime,
+    backend: FcaeBackend,
+    profile: &fcae_runtime::proxy_cores::CoreProfile,
+) -> Option<Result<Option<u32>, CoreError>> {
+    let live_matches = rt
+        .supervisor
+        .live_config()
+        .as_ref()
+        .map(|live| live_runs_config(live, backend, profile))
+        .unwrap_or(false);
+    match live_session_listener(rt) {
+        LiveListener::Up { listener, socks } if live_matches => Some(Ok(
+            fcae_runtime::proxy_cores::measure_request_rtt(
+                listener,
+                socks,
+                fcae_runtime::proxy_cores::TEST_PROBE_BUDGET,
+            ),
+        )),
+        LiveListener::Starting => Some(Err(CoreError::StartFailed(
+            "the tunnel is still coming up, so there is nothing to test through yet".into(),
+        ))),
+        _ if rt.supervisor.session_attached() => Some(Err(CoreError::StartFailed(
+            "this config is not part of the tunnel that is up, and a test will not \
+             start a core beside the running session; disconnect and test it, or \
+             switch to this config and test it there"
+                .into(),
+        ))),
+        _ => None,
+    }
+}
+
 /// What the live session can offer a test right now.
 enum LiveListener {
     /// Connected, with a listener a probe can be sent through.
@@ -2178,12 +2210,26 @@ pub unsafe extern "C" fn fcae_test_routes_async(
                     let input = text.to_str().map_err(|_| "config is not UTF-8".to_owned())?;
                     let profile = fcae_runtime::saved_configs::check_config(backend, input)
                         .map_err(|error| error.to_string())?;
+                    let gated = match runtime() {
+                        Ok(rt) => live_profile_gate(rt, backend, &profile),
+                        Err(error) => Some(Err(error)),
+                    };
                     config.core.profile = Some(profile);
-                }
-                match test_route_config(config) {
-                    Ok(Some(ms)) => Ok(ms),
-                    Ok(None) => Ok(u32::MAX),
-                    Err(error) => Err(error.to_string()),
+                    match gated {
+                        Some(Ok(ms)) => Ok(ms.unwrap_or(u32::MAX)),
+                        Some(Err(error)) => Err(error.to_string()),
+                        None => match test_route_config(config) {
+                            Ok(Some(ms)) => Ok(ms),
+                            Ok(None) => Ok(u32::MAX),
+                            Err(error) => Err(error.to_string()),
+                        },
+                    }
+                } else {
+                    match idle_route_test(config) {
+                        Ok(Some(ms)) => Ok(ms),
+                        Ok(None) => Ok(u32::MAX),
+                        Err(error) => Err(error.to_string()),
+                    }
                 }
             },
             move |index, result| {
@@ -2229,52 +2275,10 @@ unsafe fn core_test_profile(text: *const c_char, backend: i32, out_ms: *mut u32)
             .map_err(|_| CoreError::InvalidConfig("config is not UTF-8".into()))?;
         let profile = fcae_runtime::saved_configs::check_config(backend, input)
             .map_err(CoreError::InvalidConfig)?;
-        // A live session answers first, exactly as a whole route's test does --
-        // but only for the config the live session is actually running.
-        //
-        // The probe is one request through the tunnel that is up, so it can only
-        // ever measure that tunnel. Answering a *different* saved config with it
-        // would put this tunnel's latency on a row that names another config,
-        // which reads as a measurement of that config and is not one. Every other
-        // config takes the isolated path below, where the number is its own.
         let rt_ref = runtime()?;
-        let live_matches = rt_ref
-            .supervisor
-            .live_config()
-            .as_ref()
-            .map(|live| live_runs_config(live, backend, &profile))
-            .unwrap_or(false);
-        match live_session_listener(rt_ref) {
-            LiveListener::Up { listener, socks } if live_matches => {
-                *out_ms = fcae_runtime::proxy_cores::measure_request_rtt(
-                    listener,
-                    socks,
-                    fcae_runtime::proxy_cores::TEST_PROBE_BUDGET,
-                ).unwrap_or(u32::MAX);
-                return Ok(());
-            }
-            // Still coming up: refuse, in the same words `idle_route_test` uses,
-            // rather than starting a core beside a session that is connecting.
-            LiveListener::Starting => {
-                return Err(CoreError::StartFailed(
-                    "the tunnel is still coming up, so there is nothing to test through yet".into(),
-                ));
-            }
-            // A session is up but it does not run this config, so this row needs
-            // an isolated start -- which is only safe with no session at all, for
-            // the reason `idle_route_test` gives: on the shared engine, one
-            // teardown takes the other's listener down.
-            _ if rt_ref.supervisor.session_attached() => {
-                return Err(CoreError::StartFailed(
-                    "this config is not part of the tunnel that is up, and a test will not \
-                     start a core beside the running session; disconnect and test it, or \
-                     switch to this config and test it there"
-                        .into(),
-                ));
-            }
-            // Nothing is running: the isolated test below is what gives an
-            // honest number for this row.
-            _ => {}
+        if let Some(measured) = live_profile_gate(rt_ref, backend, &profile) {
+            *out_ms = measured?.unwrap_or(u32::MAX);
+            return Ok(());
         }
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()
             .map_err(|e| CoreError::Internal(format!("cannot create test runtime: {e}")))?;

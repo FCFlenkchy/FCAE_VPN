@@ -147,6 +147,26 @@ inline Lane& lane() {
     static Lane* shared = new Lane;
     return *shared;
 }
+inline bool same_press(const Press& a, const Press& b) {
+    return a.domain == b.domain && a.scope == b.scope && a.id == b.id && a.group == b.group;
+}
+inline bool press_covers(const Press& press, const std::vector<int64_t>& owed_rows,
+                         TestDomain domain, TestScope scope, int64_t id, int row_group) {
+    if (press.domain != domain) return false;
+    const auto owed = [&](int64_t row) {
+        return std::find(owed_rows.begin(), owed_rows.end(), row) != owed_rows.end();
+    };
+    switch (press.scope) {
+        case TestScope::All:
+            return scope == TestScope::All ? !owed_rows.empty() : owed(id);
+        case TestScope::One:
+            return scope == TestScope::One && id == press.id && owed(press.id);
+        case TestScope::Group:
+            if (scope == TestScope::Group) return id == press.id && !owed_rows.empty();
+            return id >= 0 && row_group >= 0 && row_group == press.group && owed(id);
+    }
+    return false;
+}
 /// Start the next queued batch when the lane is free. Runs with the lane's
 /// lock held; a batch's completion report comes back through here.
 } // namespace detail
@@ -160,10 +180,9 @@ inline Lane& lane() {
 /// on a row, then another row, then Test All, do all three: each one runs, in
 /// the order they were pressed, and each one's rows come back on their own.
 ///
-/// Only the start is queued; the *gate* is unchanged. A button that the running
-/// press covers is still greyed, and a press on a button outside that press is
-/// taken and queued. The two rules answer different questions: grey means "this
-/// row is being worked on right now", the queue means "your press is remembered".
+/// A button covered by the running press, or by one still waiting in the
+/// queue, is greyed: neither may be pressed into testing the same rows twice.
+/// A press outside both is taken and queued behind them.
 ///
 /// Returns true when the press was taken -- started now or queued -- and false
 /// when it could not be taken at all (nothing to test, or the queue is full).
@@ -171,9 +190,13 @@ inline bool request(const Press& press, std::vector<Config> jobs, uint32_t worke
                     const std::vector<int64_t>& owed, FcaeCoreTestCallback callback = nullptr,
                     void* user_data = nullptr) {
     if (jobs.empty() || jobs.size() > 10000) return false;
+    if (!callback) { callback = on_result; user_data = nullptr; }
     {
         std::lock_guard<std::mutex> lock(detail::lane_mutex());
         detail::Lane& shared = detail::lane();
+        if (shared.running && detail::same_press(shared.running_press, press)) return false;
+        for (const auto& waiting : shared.queue)
+            if (detail::same_press(waiting.press, press)) return false;
         const bool free = !shared.running && !shared.pumping && !busy();
         if (free) {
             shared.pumping = true;
@@ -240,6 +263,16 @@ inline bool request(const Press& press, std::vector<Config> jobs, uint32_t worke
     return request(press, std::move(jobs), workers, owed);
 }
 
+inline bool track_external(const Press& press, const std::vector<int64_t>& owed) {
+    std::lock_guard<std::mutex> lock(detail::lane_mutex());
+    detail::Lane& shared = detail::lane();
+    if (shared.running || shared.pumping || !shared.queue.empty()) return false;
+    shared.running = true;
+    shared.running_press = press;
+    shared.owed.assign(owed.begin(), owed.end());
+    return true;
+}
+
 /// Drop every press that is waiting, when the thing it wanted to test no longer
 /// exists (a session started, the list was replaced).
 ///
@@ -286,40 +319,24 @@ inline void batch_finished() {
     detail::lane().owed.clear();
 }
 
-/// Whether this button is part of the press that is running.
-///
-/// The scope is the whole answer: a Test All greys the entire list it covers,
-/// a group's Test greys that group and the rows in it, and a row's Test greys
-/// that row alone. The buttons outside it keep their normal look, but a press on
-/// one is still refused while the batch runs (see request()) -- the engine
-/// tests one batch at a time. The gate says which row is busy; it is not a lock.
-///
-/// `row_group` is the row's subscription, or -1 for a row that has none; it is
-/// what lets a group press cover its own rows.
+/// Whether a running or queued press covers this button. `row_group` is the
+/// row's subscription, or -1 for a row that has none.
 inline bool covers(TestDomain domain, TestScope scope, int64_t id, int row_group = -1) {
     std::lock_guard<std::mutex> lock(detail::lane_mutex());
     const detail::Lane& shared = detail::lane();
-    if (!shared.running) return false;
-    const Press& press = shared.running_press;
-    if (press.domain != domain) return false;
-    // A button is grey only while the press still owes its row. That is the one
-    // rule behind all three scopes: a row that has reported is not working, so
-    // its button comes back while the rest of the list carries on.
-    const auto owed = [&](int64_t row) {
-        return std::find(shared.owed.begin(), shared.owed.end(), row) != shared.owed.end();
-    };
-    switch (press.scope) {
-        case TestScope::All:
-            // The whole list: the Test All button itself (id 0, no row) is grey
-            // until the list is done, and each row comes back as it reports.
-            return scope == TestScope::All ? !shared.owed.empty() : owed(id);
-        case TestScope::One:
-            return scope == TestScope::One && id == press.id && owed(press.id);
-        case TestScope::Group:
-            if (scope == TestScope::Group) return id == press.id && !shared.owed.empty();
-            return id >= 0 && row_group >= 0 && row_group == press.group && owed(id);
-    }
+    if (shared.running
+        && detail::press_covers(shared.running_press, shared.owed, domain, scope, id, row_group))
+        return true;
+    for (const auto& waiting : shared.queue)
+        if (detail::press_covers(waiting.press, waiting.owed, domain, scope, id, row_group))
+            return true;
     return false;
+}
+
+inline bool active() {
+    std::lock_guard<std::mutex> lock(detail::lane_mutex());
+    const detail::Lane& shared = detail::lane();
+    return shared.running || shared.pumping || !shared.queue.empty() || busy();
 }
 
 /// Whether a press is running at all, whoever asked. The engine is single-batch,

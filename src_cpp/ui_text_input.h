@@ -221,17 +221,17 @@ inline void TooltipV(const char* format, va_list args) {
     const float wrap_width = std::max(1.0f, std::min(ImGui::GetFontSize() * 35.0f,
         outer_width - padding.x * 2.0f - 1.0f * 2.0f));
     ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(outer_width, FLT_MAX));
-    // A *positioned* tooltip, not a free one. ImGui draws a tooltip that has no
-    // position of its own through its constrained-window path, which skips the
-    // rounding the style asks for -- the reason the copy and "latest" hints stayed
-    // square while the panels were round. Anchoring every tooltip to the pointer
-    // puts it on the normal path, with PopupRounding honoured.
     ImGui::SetNextWindowPos(ImGui::GetIO().MousePos);
-    // PopupRounding, not WindowRounding: a tooltip is a popup window in ImGui,
-    // and the rounding it reads is the popup's. Putting the radius on the window
-    // style left every tooltip square-cornered while the panels around it were
-    // rounded, which is how they came out.
-    ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, fcae_paint::radius::kCard);
+    // WindowRounding, not PopupRounding: a tooltip window is not a popup in
+    // ImGui -- BeginTooltipEx() sets ImGuiWindowFlags_Tooltip without
+    // ImGuiWindowFlags_Popup, and Begin() locks WindowRounding from
+    // (Popup && !Modal) ? PopupRounding : WindowRounding, so a tooltip reads
+    // the window radius. The page root pushes WindowRounding to 0 for the
+    // whole frame, so without this push every hint inherited that 0 and came
+    // out sharp-cornered; the popup values pushed here before were never read
+    // for rounding at all. PopupBorderSize is the one popup value a tooltip
+    // does read (its border size test names Tooltip explicitly).
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, fcae_paint::radius::kCard);
     ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, fcae_paint::space::kHairline);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, padding);
     ImGui::PushStyleColor(ImGuiCol_PopupBg, ImGui::ColorConvertU32ToFloat4(fcae_paint::col_surface()));

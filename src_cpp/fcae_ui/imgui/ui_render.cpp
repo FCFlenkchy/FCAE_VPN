@@ -4401,12 +4401,10 @@ bool start_protocol_jobs(const std::vector<int>& transports,
                           fcae_core_test::Press press,
                           bool automatic = false) {
     if (transports.empty()) return false;
-    // Accepted whatever the app is doing: a press is tested now, connected or
-    // not. Nothing here looks at the connection state.
-    if (!fcae_core_test::try_begin()) {
-        // Someone else has the lease: the press has already been queued by the
-        // lane, and the batch that holds it will start this one when it ends.
-        in_flight_clear();
+    if (!fcae_core_test::try_begin()) return false;
+    std::vector<int64_t> owed(transports.begin(), transports.end());
+    if (!fcae_core_test::track_external(press, owed)) {
+        fcae_core_test::finish();
         return false;
     }
     // The lease is ours, so no other batch is running and no other batch can
@@ -6133,8 +6131,9 @@ static bool start_core_batch(const fcae_core_test::Press& press,
 /// that group and the rows inside it, and a row's Test greys that row and
 /// nothing else. A button outside the running press keeps its normal look.
 static bool test_small_button(fcae_core_test::TestDomain domain, fcae_core_test::TestScope scope,
-                              int64_t id = 0, int group = -1, const char* label = "Test") {
-    ImGui::BeginDisabled(fcae_core_test::covers(domain, scope, id, group));
+                              int64_t id = 0, int group = -1, const char* label = "Test",
+                              bool blocked = false) {
+    ImGui::BeginDisabled(blocked || fcae_core_test::covers(domain, scope, id, group));
     const bool pressed = fcae::SmallButton(label);
     ImGui::EndDisabled();
     return pressed;
@@ -6142,8 +6141,9 @@ static bool test_small_button(fcae_core_test::TestDomain domain, fcae_core_test:
 
 /// The wider Test button (Test All), gated the same way.
 static bool test_button(fcae_core_test::TestDomain domain, fcae_core_test::TestScope scope,
-                        int64_t id = 0, int group = -1, const char* label = "Test") {
-    ImGui::BeginDisabled(fcae_core_test::covers(domain, scope, id, group));
+                        int64_t id = 0, int group = -1, const char* label = "Test",
+                        bool blocked = false) {
+    ImGui::BeginDisabled(blocked || fcae_core_test::covers(domain, scope, id, group));
     const bool pressed = fcae::Button(label);
     ImGui::EndDisabled();
     return pressed;
@@ -7203,26 +7203,23 @@ static void render_protocol_editor() {
                     const std::string& group_name = g_app.core_groups[(size_t)group].name;
                     group_open = ImGui::CollapsingHeader(UiText::rtl(group_name));
                     ImGui::PopID();
-                    // A Test on the group's own line, beside its name: it tests
-                    // this group's configs and nothing else. The other groups
-                    // and the hand-added configs keep the results they have,
-                    // and the press queues behind a running batch instead of
-                    // being refused. Opened on the press, so the rows it is
-                    // about are the ones in view while their numbers arrive.
+                    // The group's Test on its own row under the name: on the
+                    // header line it lay over the name and cut it short. It
+                    // tests this group's configs and nothing else, stays
+                    // visible while the group is collapsed, and opens the
+                    // group on the press so the rows it is about are in view
+                    // while their numbers arrive.
                     {
                         const int group_configs = ui_core_group_config_count(group);
-                        ImGui::SameLine();
                         ImGui::PushID(group);
-                        // Two reasons to be grey: nothing in the group to test,
-                        // or this group's own press (or a Test All over the same
-                        // list) is running.
                         ImGui::BeginDisabled(group_configs == 0 ||
                             fcae_core_test::covers(fcae_core_test::TestDomain::Core,
                                                    fcae_core_test::TestScope::Group, group, group));
-                        if (fcae::SmallButton("Test") && ui_core_test_group(group)) group_open = true;
+                        const bool pressed = fcae::SmallButton("Test");
                         ImGui::EndDisabled();
                         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                             UiText::Tooltip("%s", group_test_tooltip(group_configs, group_name.c_str()));
+                        if (pressed && ui_core_test_group(group)) group_open = true;
                         ImGui::PopID();
                     }
 #if defined(FCAE_UI_TESTING)
@@ -7268,7 +7265,8 @@ static void render_protocol_editor() {
         // row is running -- its own, or a Test All over the routes. Routes and
         // saved configs are separate lists, so a press in one never greys a
         // button in the other.
-        if (test_small_button(fcae_core_test::TestDomain::Protocol, fcae_core_test::TestScope::One, i)) {
+        if (test_small_button(fcae_core_test::TestDomain::Protocol, fcae_core_test::TestScope::One, i,
+                              -1, "Test", fcae_core_test::active())) {
             ui_test_protocol(i);
             s_route_card_pressed_excluded = true;
         }
@@ -7297,10 +7295,8 @@ static void render_protocol_editor() {
     if (remove_index >= 0) { s_chain_draft.erase(s_chain_draft.begin() + remove_index); changed = true; }
     if (fcae::Button("+ Add exit")) { s_chain_draft.push_back(s_protocol_draft < 0 ? 0 : s_protocol_draft); changed = true; }
     if (!compact_footer) ImGui::SameLine();
-    // Live whether or not a batch is running: Test All asks for the whole list
-    // again and queues behind whatever is running now. It tests immediately,
-    // connected or not.
-    if (test_button(fcae_core_test::TestDomain::Protocol, fcae_core_test::TestScope::All, 0))
+    if (test_button(fcae_core_test::TestDomain::Protocol, fcae_core_test::TestScope::All, 0,
+                    -1, "Test All", fcae_core_test::active()))
         ui_test_all_protocols();
     ImGui::SameLine();
     if (fcae::Button("Close")) ImGui::CloseCurrentPopup();
@@ -10836,7 +10832,7 @@ void render_ui() {
                     ImGui::SetClipboardText(all.c_str());
                     snprintf(g_app.copy_status, sizeof(g_app.copy_status), "%s", "Copied!");
                 }
-                ImGui::SetItemTooltip("Copy all log lines");
+                UiText::ItemTooltip("Copy all log lines");
                 ImGui::SameLine(0, gap);
                 if (fcae::Button("Latest##logs")) {
                     g_app.auto_scroll = true; follow_tail = true;
@@ -10847,7 +10843,7 @@ void render_ui() {
                 s_preview_latest_pos.x += ImGui::GetItemRectSize().x * 0.5f;
                 s_preview_latest_pos.y += ImGui::GetItemRectSize().y * 0.5f;
 #endif
-                ImGui::SetItemTooltip(at_tail ? "Already at the newest line" : "Jump to the newest line");
+                UiText::ItemTooltip(at_tail ? "Already at the newest line" : "Jump to the newest line");
                 if (compact) ImGui::PopFont();
             }
             ImGui::EndChild();

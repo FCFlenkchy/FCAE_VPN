@@ -147,12 +147,7 @@ android {
                     // for older NDKs.
                     "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON",
                     "-DAETHER_TARGET=${cmakeTarget}",
-                    // The RmlUi layer is switched off for now: its interface is
-                    // being finished against the Dear ImGui one, and the CMake
-                    // default (OFF) is what the desktop builds use. Flip this to
-                    // ON, and the three -DFCAE_RMLUI=ON lines in
-                    // .github/workflows/build_all.yml, to bring it back.
-                    "-DFCAE_RMLUI=OFF"
+                    "-DFCAE_RMLUI=ON"
                 )
             }
         }

@@ -2261,6 +2261,17 @@ private:
                 if (hit->HasAttribute("data-protocol-test-all")) {
                     ui_test_all_protocols(); event.StopPropagation(); ui_request_redraw(); return;
                 }
+                if (hit->HasAttribute("data-protocol-group-test")) {
+                    const int index = hit->GetAttribute<int>("data-protocol-group-test", -1);
+                    if (index >= 0 && (size_t)index < g_app.core_groups.size() && ui_core_test_group(index)) {
+                        const auto& group = g_app.core_groups[(size_t)index];
+                        s_protocol_groups_open.insert(group.url + "\n" + group.name);
+                        auto* list = document->GetElementById("protocol-list");
+                        const float scroll = list ? list->GetScrollTop() : 0;
+                        BuildProtocolMenu(document); if (list) list->SetScrollTop(scroll);
+                    }
+                    event.StopPropagation(); ui_request_redraw(); return;
+                }
                 if (hit->HasAttribute("data-protocol-group")) {
                     int index = hit->GetAttribute<int>("data-protocol-group", -1);
                     if (index >= 0 && (size_t)index < g_app.core_groups.size()) {
@@ -2911,24 +2922,32 @@ bool start_core_batch(const fcae_core_test::Press& press,
                       const std::vector<int64_t>& rows)
 {
     const uint32_t workers = (uint32_t)std::clamp(g_app.test_workers, 0, 32);
-    if (!fcae_core_test::request(press, jobs, workers, rows)) return false;
-
     /// The rows a batch covers, as positions in g_app.core_configs. A core
     /// result is stored by (backend, profile text) and the callback only says
-    /// which batch entry finished; this turns that entry back into the row whose
-    /// button can come back.
+    /// which batch entry finished; this turns that entry back into the row
+    /// whose button can come back. The lane owns the context until the batch's
+    /// end report, which is the one report that frees it.
     struct CoreTestRows {
         std::vector<int64_t> rows;
         static void on_result(uint32_t index, uint32_t ms, const char* error, void* user_data) noexcept {
-            const std::unique_ptr<CoreTestRows> owned(static_cast<CoreTestRows*>(user_data));
-            if (index != UINT32_MAX && index < owned->rows.size())
-                fcae_core_test::arrived(fcae_core_test::TestDomain::Core, owned->rows[index]);
+            auto* context = static_cast<CoreTestRows*>(user_data);
+            if (index != UINT32_MAX && index < context->rows.size())
+                fcae_core_test::arrived(fcae_core_test::TestDomain::Core, context->rows[index]);
             fcae_core_test::on_result(index, ms, error, nullptr);
+            if (index == UINT32_MAX) delete context;
         }
     };
     auto* context = new CoreTestRows{rows};
-    if (!fcae_core_test::start(jobs, workers, &CoreTestRows::on_result, context))
-        delete context; // the press already went out; this only drops the row map
+    if (!fcae_core_test::request(press, jobs, workers, rows, &CoreTestRows::on_result, context)) {
+        delete context;
+        return false;
+    }
+    for (size_t i = 0; i < jobs.size() && i < rows.size(); ++i) {
+        const int64_t row = rows[i];
+        if (row < 0 || (size_t)row >= g_app.core_configs.size()) continue;
+        g_app.core_configs[(size_t)row].last_test_ms = -2;
+        fcae_core_test::put(jobs[i], {-2, {}});
+    }
     return true;
 }
 
@@ -2937,6 +2956,7 @@ bool start_core_batch(const fcae_core_test::Press& press,
 /// page whose state is not moving is not touched at all.
 static void UpdateTestButtons(Rml::ElementDocument* document)
 {
+    const bool lane_active = fcae_core_test::active();
     // The two Test All buttons are the whole list of their own domain.
     for (const auto& [id, domain] : {std::pair<const char*, fcae_core_test::TestDomain>{"core-test-all", fcae_core_test::TestDomain::Core},
                                      {"protocol-test-all", fcae_core_test::TestDomain::Protocol}})
@@ -2944,14 +2964,15 @@ static void UpdateTestButtons(Rml::ElementDocument* document)
         Rml::Element* element = document->GetElementById(id);
         if (!element) continue;
         Rml::ElementFormControl* control = dynamic_cast<Rml::ElementFormControl*>(element);
-        const bool covered = fcae_core_test::covers(domain, fcae_core_test::TestScope::All, 0);
+        const bool covered = (domain == fcae_core_test::TestDomain::Protocol && lane_active)
+            || fcae_core_test::covers(domain, fcae_core_test::TestScope::All, 0);
         if (control && control->IsDisabled() != covered) control->SetDisabled(covered);
     }
     // QuerySelectorAll fills a list rather than returning one. Each button says
     // which row it is, and a saved config's row also says which group it is in,
     // so the same covers() answer the markup uses is available here.
     Rml::ElementList buttons;
-    document->QuerySelectorAll(buttons, "button[data-core-test], button[data-group-test], button[data-protocol-test]");
+    document->QuerySelectorAll(buttons, "button[data-core-test], button[data-group-test], button[data-protocol-test], button[data-protocol-group-test]");
     for (Rml::Element* element : buttons)
     {
         Rml::ElementFormControl* control = dynamic_cast<Rml::ElementFormControl*>(element);
@@ -2965,10 +2986,18 @@ static void UpdateTestButtons(Rml::ElementDocument* document)
                                              fcae_core_test::TestScope::One, row, group);
         } else if (element->HasAttribute("data-group-test")) {
             const int group = element->GetAttribute<int>("data-group-test", -1);
-            covered = fcae_core_test::covers(fcae_core_test::TestDomain::Core,
+            int group_configs = 0;
+            for (const auto& config : g_app.core_configs) if (config.group == group) ++group_configs;
+            covered = group_configs == 0 || fcae_core_test::covers(fcae_core_test::TestDomain::Core,
+                                             fcae_core_test::TestScope::Group, group, group);
+        } else if (element->HasAttribute("data-protocol-group-test")) {
+            const int group = element->GetAttribute<int>("data-protocol-group-test", -1);
+            int group_configs = 0;
+            for (const auto& config : g_app.core_configs) if (config.group == group) ++group_configs;
+            covered = group_configs == 0 || fcae_core_test::covers(fcae_core_test::TestDomain::Core,
                                              fcae_core_test::TestScope::Group, group, group);
         } else if (element->HasAttribute("data-protocol-test")) {
-            covered = fcae_core_test::covers(fcae_core_test::TestDomain::Protocol,
+            covered = lane_active || fcae_core_test::covers(fcae_core_test::TestDomain::Protocol,
                                              fcae_core_test::TestScope::One,
                                              element->GetAttribute<int>("data-protocol-test", -1));
         }
@@ -3190,6 +3219,7 @@ void BuildProtocolMenu(Rml::ElementDocument* document) {
     if (!list) return;
     TransportLabels labels; transport_labels(labels, false);
     const int current = current_transport();
+    const bool lane_active = fcae_core_test::active();
     Rml::String markup;
     auto row = [&](int i) {
         markup += Rml::String("<div class=\"protocol-config-card") + (i == current ? " selected" : "") + "\">";
@@ -3209,7 +3239,7 @@ void BuildProtocolMenu(Rml::ElementDocument* document) {
                 + Rml::String(ms < 0 ? "" : std::to_string(ms) + "ms") + "</span>";
         markup += "</div>";
         markup += "<div class=\"protocol-test-row\"><button data-protocol-test=\"" + Rml::String(std::to_string(i)) + "\"" +
-            test_gated_attr(fcae_core_test::covers(fcae_core_test::TestDomain::Protocol,
+            test_gated_attr(lane_active || fcae_core_test::covers(fcae_core_test::TestDomain::Protocol,
                 fcae_core_test::TestScope::One, i)) + ">Test</button></div>";
         markup += "</div>";
     };
@@ -3225,6 +3255,11 @@ void BuildProtocolMenu(Rml::ElementDocument* document) {
         const bool open = s_protocol_groups_open.count(entry.url + "\n" + entry.name) != 0;
         markup += "<button class=\"protocol-group-toggle\" data-protocol-group=\"" + Rml::String(std::to_string(group)) + "\" aria-expanded=\"" + (open ? "true" : "false") + "\">";
         markup += open ? "v " : "> "; markup += EscapeRouteName(entry.name); markup += "</button>";
+        int group_configs = 0;
+        for (const auto& config : g_app.core_configs) if (config.group == (int)group) ++group_configs;
+        markup += "<div class=\"protocol-group-test-row\"><button data-protocol-group-test=\"" + Rml::String(std::to_string(group)) + "\"" +
+            test_gated_attr(group_configs == 0 || fcae_core_test::covers(fcae_core_test::TestDomain::Core,
+                fcae_core_test::TestScope::Group, (int64_t)group, (int)group)) + ">Test</button></div>";
         if (open) for (size_t i = 0; i < g_app.core_configs.size(); ++i)
             if (g_app.core_configs[i].group == (int)group) row(kCoreTransportBase + (int)i);
     }
