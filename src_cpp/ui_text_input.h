@@ -203,10 +203,16 @@ inline void TextWrapped(const char* format, ...) {
 // came out with square corners over a page of round ones, and the sponsor card's
 // blue ImGuiCol_Border (pushed while the card is drawn) came along with it on
 // the one tooltip opened inside that scope, as a blue outline around nothing
-// else on the screen. So the tooltip states its own surface: the card radius,
-// the panel tone at full strength (BeginTooltipEx has already multiplied the
-// style's alpha by 0.6, which made a dark page's hint grey and see-through),
-// and the hairline the design system uses instead of a coloured border.
+// else on the screen. So the tooltip states its own surface, every time: the
+// card radius, the panel tone at full strength (BeginTooltipEx has already
+// multiplied the style's alpha by 0.6, which made a dark page's hint grey and
+// see-through), and the hairline the design system uses instead of a coloured
+// border.
+//
+// This is the only way a hint is drawn. ImGui::SetTooltip() is never called
+// directly in this tree: it reuses whatever radius, tone and border the caller
+// happens to have pushed, which is what made the corners inconsistent from one
+// page to the next.
 inline void TooltipV(const char* format, va_list args) {
     const float viewport_width = ImGui::GetWindowViewport()->WorkSize.x;
     const auto& style = ImGui::GetStyle();

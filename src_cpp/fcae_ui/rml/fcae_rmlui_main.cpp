@@ -117,6 +117,17 @@ void BuildModeMenu(Rml::ElementDocument* document);
 void BuildTransportDialog(Rml::ElementDocument* document);
 void UpdateTransportLine(Rml::ElementDocument* document);
 
+/// The `disabled` attribute a Test button carries while a press covers it.
+/// Declared up here because the rows that build those buttons sit above it.
+const char* test_gated_attr(bool covered);
+
+/// Starts a core-config batch and remembers which row each entry is, so a row's
+/// button comes back as its own number lands -- the same helper the Dear ImGui
+/// page uses, so the two layers cannot drift apart on when a row ungates.
+bool start_core_batch(const fcae_core_test::Press& press,
+                      std::vector<fcae_core_test::Config> jobs,
+                      const std::vector<int64_t>& rows);
+
 /// Pins the panel to its last line. The panel is rebuilt whole whenever a line
 /// arrives, which resets the scroll offset, so this is also the only thing that
 /// has to run for a live page: the rebuild puts the newest line at the bottom
@@ -1427,7 +1438,9 @@ public:
                 markup += result.ms < 0 ? "<span class=\"core-config-failed\">-1ms</span>" : "<span class=\"core-config-result\">" + Rml::String(std::to_string(result.ms)) + "ms</span>";
             }
             const Rml::String index=std::to_string(i);
-            markup += "</div><button data-core-test=\"" + index + "\">Test</button> ";
+            markup += "</div><button data-core-test=\"" + index + "\"" +
+                test_gated_attr(fcae_core_test::covers(fcae_core_test::TestDomain::Core,
+                    fcae_core_test::TestScope::One, i, entry.group)) + ">Test</button> ";
             markup += "<button data-core-edit=\"" + index + "\">Edit</button> ";
             markup += "<button data-core-remove=\"" + index + "\">Remove</button>";
             if (tested && !result.error.empty()) {
@@ -1450,10 +1463,13 @@ public:
             const Rml::String index=std::to_string(group);
             const bool open=expanded_core_groups.count(item.name)!=0;
             markup += "<div class=\"core-group\">";
-            // A press while a batch runs is queued, so the button stays live.
+            // A group with nothing in it has nothing to test; what a running
+            // press does to the button is decided by covers() below.
             const bool can_test=count>0;
             markup += "<div class=\"core-group-header\"><button class=\"core-group-toggle\" data-group-toggle=\""+index+"\" aria-expanded=\""+(open?"true":"false")+"\"><span class=\"core-group-chevron\">"+(open?"v":">")+"</span><span class=\"core-group-name\">"+name+"</span><span class=\"core-group-count\">"+std::to_string(count)+(count==1?" config":" configs")+"</span></button>";
-            markup += "<div class=\"core-group-actions\"><button data-group-test=\""+index+"\""+(can_test?"":" disabled=\"disabled\"")+">Test</button> ";
+            markup += "<div class=\"core-group-actions\"><button data-group-test=\""+index+"\""+
+                (can_test ? test_gated_attr(fcae_core_test::covers(fcae_core_test::TestDomain::Core,
+                    fcae_core_test::TestScope::Group, (int64_t)group, (int)group)) : " disabled=\"disabled\"")+">Test</button> ";
             markup += "<button data-group-refresh=\""+index+"\">Refresh</button> <button data-group-edit=\""+index+"\">Edit</button></div></div>";
             if (open) {
                 for(size_t i=0; i<g_app.core_configs.size(); ++i) if(g_app.core_configs[i].group==(int)group) append_row(i);
@@ -1464,7 +1480,11 @@ public:
         if (markup.empty()) markup = "<div class=\"dialog-hint\">No configs found.</div>";
         if (list->GetInnerRML()!=markup) list->SetInnerRML(markup);
         if (auto* status=document->GetElementById("core-test-status")) {
-            Rml::String value = fcae_core_test::busy() ? "Testing..." : ui_core_import_status();
+            // No "Testing..." here either: a running batch greys its own
+            // buttons (see test_gated below), and a line of text saying the same
+            // thing a second time is what this replaces. What is left is the
+            // import status, which has nowhere else to appear.
+            Rml::String value = ui_core_import_status();
             Rml::String escaped;
             for (char ch : value) { if (ch=='&') escaped+="&amp;"; else if (ch=='<') escaped+="&lt;"; else if (ch=='>') escaped+="&gt;"; else escaped+=ch; }
             value = escaped;
@@ -2046,11 +2066,19 @@ private:
             if (id == "core-config-close" || (id == "core-config-overlay")) { overlay->SetClass("hidden", true); event.StopPropagation(); return; }
             if (id == "core-test-all") {
                 // The same press the Dear ImGui page makes: the whole list
-                // again, rows with a number included, queued behind a batch
-                // that is already running rather than refused.
+                // again, rows with a number included. Each row's button comes
+                // back as its own number lands.
                 std::vector<fcae_core_test::Config> tests;
-                for (const auto& entry : g_app.core_configs) tests.push_back({AppState::core_backend_id(entry.backend), entry.text});
-                fcae_core_test::request(std::move(tests), (uint32_t)std::clamp(g_app.test_workers, 0, 32)); event.StopPropagation(); return;
+                std::vector<int64_t> rows;
+                for (size_t i = 0; i < g_app.core_configs.size(); ++i) {
+                    const auto& entry = g_app.core_configs[i];
+                    tests.push_back({AppState::core_backend_id(entry.backend), entry.text});
+                    rows.push_back((int64_t)i);
+                }
+                start_core_batch(
+                    {fcae_core_test::TestDomain::Core, fcae_core_test::TestScope::All, 0, -1},
+                    std::move(tests), rows);
+                event.StopPropagation(); return;
             }
             for (auto* walk=clicked; walk && walk->GetId()!="core-config-list"; walk=walk->GetParentNode()) {
                 if (walk->HasAttribute("data-group-toggle")) {
@@ -2093,7 +2121,12 @@ private:
                     int index=walk->GetAttribute<int>("data-core-test", -1);
                     if (index>=0 && (size_t)index<g_app.core_configs.size()) {
                         const auto& entry=g_app.core_configs[(size_t)index];
-                        fcae_core_test::request({{AppState::core_backend_id(entry.backend),entry.text}}, (uint32_t)std::clamp(g_app.test_workers, 0, 32));
+                        // The press names the row it covers, so only that row's
+                        // button greys -- unless a group or whole-list press is
+                        // what is running, which the row's own group answers for.
+                        start_core_batch(
+                            {fcae_core_test::TestDomain::Core, fcae_core_test::TestScope::One, index, entry.group},
+                            {{AppState::core_backend_id(entry.backend),entry.text}}, {index});
                     }
                     event.StopPropagation(); return;
                 }
@@ -2843,6 +2876,94 @@ void BindDocument(Rml::ElementDocument* document)
 // The connect circle and the tunnel button under it. Both are drawn in one
 // colour, so the only thing that changes between states is the word and the
 // half-turn of the ring.
+/// The `disabled` attribute a Test button carries while a press is outstanding,
+/// or nothing at all.
+///
+/// The same rule the Dear ImGui layer follows, and for the same reason: the
+/// button is the state. A press that has been asked for greys its own button
+/// until the last report lands, and no "Testing..." text appears anywhere --
+/// a disabled button over its own name already says it, and two ways of saying
+/// it is one too many.
+///
+/// The rows are markup rebuilt on data changes, so this is also what the
+/// per-frame pass below repaints: a button written into the page while a batch
+/// was running would otherwise stay live after it ended, and one built before a
+/// press would stay live during it.
+const char* test_gated_attr(bool covered)
+{
+    return covered ? " disabled=\"disabled\"" : "";
+}
+
+bool start_core_batch(const fcae_core_test::Press& press,
+                      std::vector<fcae_core_test::Config> jobs,
+                      const std::vector<int64_t>& rows)
+{
+    const uint32_t workers = (uint32_t)std::clamp(g_app.test_workers, 0, 32);
+    if (!fcae_core_test::request(press, jobs, workers, rows)) return false;
+
+    /// The rows a batch covers, as positions in g_app.core_configs. A core
+    /// result is stored by (backend, profile text) and the callback only says
+    /// which batch entry finished; this turns that entry back into the row whose
+    /// button can come back.
+    struct CoreTestRows {
+        std::vector<int64_t> rows;
+        static void on_result(uint32_t index, uint32_t ms, const char* error, void* user_data) noexcept {
+            const std::unique_ptr<CoreTestRows> owned(static_cast<CoreTestRows*>(user_data));
+            if (index != UINT32_MAX && index < owned->rows.size())
+                fcae_core_test::arrived(fcae_core_test::TestDomain::Core, owned->rows[index]);
+            fcae_core_test::on_result(index, ms, error, nullptr);
+        }
+    };
+    auto* context = new CoreTestRows{rows};
+    if (!fcae_core_test::start(jobs, workers, &CoreTestRows::on_result, context))
+        delete context; // the press already went out; this only drops the row map
+    return true;
+}
+
+/// Keeps every Test button in a document in step with the press state between
+/// the markup rebuilds. Called once a frame; it writes only on a change, so a
+/// page whose state is not moving is not touched at all.
+static void UpdateTestButtons(Rml::ElementDocument* document)
+{
+    // The two Test All buttons are the whole list of their own domain.
+    for (const auto& [id, domain] : {std::pair<const char*, fcae_core_test::TestDomain>{"core-test-all", fcae_core_test::TestDomain::Core},
+                                     {"protocol-test-all", fcae_core_test::TestDomain::Protocol}})
+    {
+        Rml::Element* element = document->GetElementById(id);
+        if (!element) continue;
+        Rml::ElementFormControl* control = dynamic_cast<Rml::ElementFormControl*>(element);
+        const bool covered = fcae_core_test::covers(domain, fcae_core_test::TestScope::All, 0);
+        if (control && control->IsDisabled() != covered) control->SetDisabled(covered);
+    }
+    // QuerySelectorAll fills a list rather than returning one. Each button says
+    // which row it is, and a saved config's row also says which group it is in,
+    // so the same covers() answer the markup uses is available here.
+    Rml::ElementList buttons;
+    document->QuerySelectorAll(buttons, "button[data-core-test], button[data-group-test], button[data-protocol-test]");
+    for (Rml::Element* element : buttons)
+    {
+        Rml::ElementFormControl* control = dynamic_cast<Rml::ElementFormControl*>(element);
+        if (!control) continue;
+        bool covered = false;
+        if (element->HasAttribute("data-core-test")) {
+            const int row = element->GetAttribute<int>("data-core-test", -1);
+            const int group = (row >= 0 && (size_t)row < g_app.core_configs.size())
+                ? g_app.core_configs[(size_t)row].group : -1;
+            covered = fcae_core_test::covers(fcae_core_test::TestDomain::Core,
+                                             fcae_core_test::TestScope::One, row, group);
+        } else if (element->HasAttribute("data-group-test")) {
+            const int group = element->GetAttribute<int>("data-group-test", -1);
+            covered = fcae_core_test::covers(fcae_core_test::TestDomain::Core,
+                                             fcae_core_test::TestScope::Group, group, group);
+        } else if (element->HasAttribute("data-protocol-test")) {
+            covered = fcae_core_test::covers(fcae_core_test::TestDomain::Protocol,
+                                             fcae_core_test::TestScope::One,
+                                             element->GetAttribute<int>("data-protocol-test", -1));
+        }
+        if (control->IsDisabled() != covered) control->SetDisabled(covered);
+    }
+}
+
 void UpdateHomeControls(Rml::ElementDocument* document)
 {
     // The action row, as the Android app draws it: the primary verb, the
@@ -3075,7 +3196,9 @@ void BuildProtocolMenu(Rml::ElementDocument* document) {
             markup += "<span class=\"protocol-ping " + Rml::String(ms < 0 ? "failed" : "ok") + "\">"
                 + Rml::String(ms < 0 ? "-1ms" : std::to_string(ms) + "ms") + "</span>";
         markup += "</div>";
-        markup += "<div class=\"protocol-test-row\"><button data-protocol-test=\"" + Rml::String(std::to_string(i)) + "\">Test</button></div>";
+        markup += "<div class=\"protocol-test-row\"><button data-protocol-test=\"" + Rml::String(std::to_string(i)) + "\"" +
+            test_gated_attr(fcae_core_test::covers(fcae_core_test::TestDomain::Protocol,
+                fcae_core_test::TestScope::One, i)) + ">Test</button></div>";
         markup += "</div>";
     };
     markup += Rml::String("<div class=\"protocol-config-card") + (current == -1 ? " selected" : "") + "\"><div class=\"menu-item" + (current == -1 ? " on" : "") + "\" role=\"radio\" aria-checked=\"" + (current == -1 ? "true" : "false") + "\" data-transport=\"-1\"><span class=\"protocol-name\">Auto</span></div></div>";
@@ -3616,6 +3739,10 @@ void UpdateHome(Rml::ElementDocument* document)
     // document's placeholder words -- DISCONNECT and STOP -- with no session
     // behind them.
     UpdateHomeControls(document);
+    // The four Test buttons follow the press state every frame, not only when
+    // the rows around them are rebuilt: a press that starts or ends between two
+    // rebuilds would otherwise leave one live during a batch, or grey after it.
+    UpdateTestButtons(document);
     if (!have)
         return;
 

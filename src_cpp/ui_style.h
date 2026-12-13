@@ -18,7 +18,13 @@ inline void ui_apply_style(float base_font_size) {
     ImGuiStyle& style = ImGui::GetStyle();
     style.FontScaleDpi = 1.0f;
     style.FontSizeBase = base_font_size;
-    style.WindowRounding   = 10.0f;
+    // A tooltip is a plain window to Dear ImGui -- BeginTooltip() sets
+    // ImGuiWindowFlags_Tooltip but not ImGuiWindowFlags_Popup, so the window
+    // radius, not the popup radius, is what rounds it. The page draws its root
+    // window at radius 0, and a tooltip opened inside that scope inherited the
+    // 0: square hints over a page of round corners. The card radius is the
+    // surface radius every other raised panel uses.
+    style.WindowRounding   = fcae_paint::radius::kCard;
     style.FrameRounding    = fcae_paint::radius::kControl;
     style.GrabRounding     = 4.0f;
     // A scrollbar grab is a pill: its ends are semicircles, which means the

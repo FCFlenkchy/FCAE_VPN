@@ -226,7 +226,7 @@ static void render_urnetwork_settings() {
         const auto usage = s_ur_usage.find(account.first);
         if (usage != s_ur_usage.end() && !usage->second.text.empty()) {
             ImGui::TextDisabled("Usage: %s", usage->second.text.c_str());
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Total is the start-of-day balance, or what the account holds now when that is more. Used data excludes open transfers.");
+            if (ImGui::IsItemHovered()) UiText::Tooltip("Total is the start-of-day balance, or what the account holds now when that is more. Used data excludes open transfers.");
         } else if (selected) {
             ImGui::TextDisabled("%s", usage != s_ur_usage.end() && usage->second.refresh_failed
                 ? "Usage: Unavailable" : "Usage: Loading…");

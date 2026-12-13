@@ -462,20 +462,21 @@ endfunction()
 # is the whole setup and there is no path to point at. FCAE_RMLUI_ROOT still
 # overrides the location for a build against a checkout elsewhere.
 #
-# Off by default: RmlUi is a large third-party dependency and a build that does
-# not want it should not pay for it. Without it the executable is ImGui-only and
-# the setting falls back to Dear ImGui rather than failing.
+# On by default: every platform this tree ships is expected to carry both
+# layers, so the App Settings switch has something to switch to. A build that
+# does not want it says -DFCAE_RMLUI=OFF and gets the ImGui-only executable, and
+# the setting then falls back to Dear ImGui rather than failing.
 #
 # FreeType comes from the same vendored target the ImGui build uses, so there
 # is no new system dependency beyond what RmlUi itself needs (zlib).
 # ---------------------------------------------------------------------------
-option(FCAE_RMLUI "Build the RmlUi interface variant" OFF)
+option(FCAE_RMLUI "Build the RmlUi interface variant" ON)
 # Said out loud at configure time, in the same words either way, so a build log
 # answers "is RmlUi in this binary?" without reading the source tree.
 if(FCAE_RMLUI)
-  message(STATUS "RmlUi layer: ON (work in progress, FCAE_RMLUI=ON)")
+  message(STATUS "RmlUi layer: ON (both interfaces in one binary)")
 else()
-  message(STATUS "RmlUi layer: OFF (work in progress; Dear ImGui is the interface this build ships)")
+  message(STATUS "RmlUi layer: OFF (asked for with -DFCAE_RMLUI=OFF; Dear ImGui is the only interface in this build)")
 endif()
 # The submodule is where RmlUi comes from now. A caller can still point
 # FCAE_RMLUI_ROOT somewhere else (a checkout shared between trees, say).

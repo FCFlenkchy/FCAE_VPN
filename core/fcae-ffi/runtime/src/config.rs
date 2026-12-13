@@ -1817,8 +1817,9 @@ fn collapse_aether_layers(cfg: &mut SessionConfig, start: usize, len: usize) -> 
     let route = route_label(&lanes);
     if lanes.iter().filter(|lane| **lane == Lane::Tor).count() > 1 {
         return Err(CoreError::InvalidConfig(format!(
-            "this route ({route}) uses Tor twice: a tunnel is either dialled through Tor or \
-             carries Tor, never both. Keep one Tor hop"
+            "this route ({route}) lists Tor twice. Tor is added once, in the Additional exits \
+             list, and where it goes is decided by where that entry sits: first is dialled \
+             through Tor, last is carried inside the tunnel. Remove the second Tor"
         )));
     }
     let tor_at = lanes.iter().position(|lane| *lane == Lane::Tor);
@@ -1871,8 +1872,9 @@ fn collapse_aether_layers(cfg: &mut SessionConfig, start: usize, len: usize) -> 
         Some(index) if index == lanes.len() - 1 => FcaeTorMode::Chain,
         Some(_) => {
             return Err(CoreError::InvalidConfig(format!(
-                "this route ({route}) puts Tor between two elements, and the engine runs Tor \
-                 either in front of its tunnel or inside it. Move Tor to one end"
+                "this route ({route}) puts Tor between two exits, and the engine runs Tor \
+                 either in front of its tunnel or inside it: move the Tor exit to the start \
+                 or the end of the Additional exits list"
             )))
         }
     };

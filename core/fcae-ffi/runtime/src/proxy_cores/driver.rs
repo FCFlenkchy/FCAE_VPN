@@ -805,7 +805,12 @@ impl Drop for AppRtt {
 fn measure_until_known(probe: &RttProbe, rtt_ms: &AtomicU32, stop: &AtomicBool) {
     let mut failed: u32 = 0;
     loop {
-        if stop.load(Ordering::Acquire) || rtt_measured(rtt_ms.load(Ordering::Acquire)) {
+        // A failed marker is not the end of the loop: the tunnel can come up
+        // late -- a gateway re-dial, a re-handshake, a route that only settles
+        // once the first real packet goes through -- and the first sample that
+        // lands replaces the failure. Only a real measurement stops this.
+        let held = rtt_ms.load(Ordering::Acquire);
+        if stop.load(Ordering::Acquire) || (rtt_measured(held) && held != RTT_FAILED) {
             return;
         }
         if let Some(measured) = probe.measure() {
@@ -820,7 +825,8 @@ fn measure_until_known(probe: &RttProbe, rtt_ms: &AtomicU32, stop: &AtomicBool) 
                 .map(|listener| format!(" through {listener}"))
                 .unwrap_or_default();
             log::warn!(
-                "[core] the tunnel carried nothing: no answer came back{through} ({}); the latency reads as failed until one does",
+                "[core] the tunnel carried nothing: no answer came back{through} ({}) yet; \
+                 still measuring, and the first answer that lands becomes the latency",
                 probe.label()
             );
             record_rtt_failed(rtt_ms);
@@ -837,8 +843,10 @@ fn sleep_until_next_tick(stop: &AtomicBool, rtt_ms: &AtomicU32, wait: Duration) 
     let mut left = wait;
     while !left.is_zero() {
         // Checked before the step as well as after it, so a session that is
-        // already down costs no nap at all.
-        if stop.load(Ordering::Acquire) || rtt_measured(rtt_ms.load(Ordering::Acquire)) {
+        // already down costs no nap at all. A failed marker keeps the loop
+        // alive: it is a statement about earlier samples, not about now.
+        let held = rtt_ms.load(Ordering::Acquire);
+        if stop.load(Ordering::Acquire) || (rtt_measured(held) && held != RTT_FAILED) {
             return false;
         }
         let step = left.min(POLL);
@@ -869,7 +877,10 @@ const RTT_OVERDUE: Duration = Duration::from_secs(8);
 fn record_rtt(rtt_ms: &AtomicU32, measured: u32) {
     let sample = measured.clamp(1, RTT_FAILED - 1);
     let mut held = rtt_ms.load(Ordering::Acquire);
-    while !rtt_measured(held) {
+    // A measured round trip replaces "not measured" and "failed" alike: the
+    // tunnel is carrying traffic, whatever an earlier sample could not do. Only
+    // a real sample is ever sticky.
+    while !rtt_measured(held) || held == RTT_FAILED {
         match rtt_ms.compare_exchange_weak(held, sample, Ordering::AcqRel, Ordering::Acquire) {
             Ok(_) => return,
             Err(current) => held = current,
@@ -905,7 +916,10 @@ fn retry_delay(failed: u32) -> Duration {
     match failed {
         0 | 1 => Duration::from_secs(1),
         2 => Duration::from_secs(2),
-        _ => RTT_INTERVAL,
+        // Kept short even after many failures: this loop is the only thing that
+        // will notice a tunnel that started carrying traffic late, and a
+        // five-second gap is a long time to show a stale number.
+        _ => Duration::from_secs(3),
     }
 }
 
@@ -2434,8 +2448,10 @@ mod tests {
         // first retries are close together; after that it is the keepalive tick.
         assert_eq!(retry_delay(1), Duration::from_secs(1));
         assert_eq!(retry_delay(2), Duration::from_secs(2));
-        assert_eq!(retry_delay(3), RTT_INTERVAL);
-        assert_eq!(retry_delay(60), RTT_INTERVAL);
+        // Short for good: this loop is what notices a tunnel that starts
+        // carrying traffic late, so it must not drift out to the keepalive tick.
+        assert_eq!(retry_delay(3), Duration::from_secs(3));
+        assert_eq!(retry_delay(60), Duration::from_secs(3));
         // A wait that is already satisfied, or whose session is gone, costs no
         // nap at all.
         let stopped = AtomicBool::new(true);
@@ -2459,6 +2475,13 @@ mod tests {
         record_rtt_failed(&rtt);
         record_rtt(&rtt, 80);
         assert_eq!(rtt.load(Ordering::Acquire), 37);
+        // The other order: a late answer replaces the failure marker, because
+        // the tunnel is carrying traffic again.
+        let rtt = AtomicU32::new(0);
+        record_rtt_failed(&rtt);
+        assert_eq!(rtt.load(Ordering::Acquire), RTT_FAILED);
+        record_rtt(&rtt, 91);
+        assert_eq!(rtt.load(Ordering::Acquire), 91);
         // A sample is never zero and never the failure marker.
         let edge = AtomicU32::new(0);
         record_rtt(&edge, 0);

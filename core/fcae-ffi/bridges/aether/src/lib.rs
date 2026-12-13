@@ -59,6 +59,11 @@ const UPSTREAM_MISSES: u32 = 3;
 static LIVE_JOBS: LazyLock<Mutex<HashMap<u64, EngineJob>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// Every job's counters at the moment it started, so a session can subtract its
+/// own baseline from the shared engine (see [`JobBaseline`]).
+static BASELINES: LazyLock<Mutex<HashMap<u64, (u64, u64)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
 /// A job the engine owns, and whether its handle has been handed out.
 ///
 /// Only an unclaimed job may be retired by a later start: a claimed one backs a
@@ -196,19 +201,40 @@ impl Backend for AetherBackend {
         // bound. Start by retiring everything this bridge opened before: the
         // session worker is the only caller, so nothing in the registry is
         // owned by a live handle at this point.
-        retire_outstanding_jobs();
+        retire_outstanding_jobs(socks_addr);
+        // A SOCKS answer on this port that outlives the grace belongs to someone
+        // else -- a live session sharing this engine, or another program. It is
+        // not a reason to fail the route: the engine can start on a port it
+        // picks, and the endpoint it reports is the one that gets used.
         wait_for_release(socks_addr, RELEASE_GRACE).await;
-        if socks_listening(socks_addr).await {
-            return Err(CoreError::StartFailed(format!(
-                "{socks_addr} is still answering, so Aether cannot bind its SOCKS listener; \
-                 another program holds that port, or a previous session has not released it"
-            )));
+        let bound = if socks_listening(socks_addr).await { None } else { Some(socks_addr) };
+        if bound.is_none() {
+            // Still answering after the grace: a job of ours is holding it and
+            // has not let go yet, or something outside this process owns it. The
+            // engine picks its own loopback port, so a start that shares the
+            // engine with a live session can simply ask for another one instead
+            // of failing the whole route.
+            log::debug!(
+                "[aether] {socks_addr} is still bound after {RELEASE_GRACE:?}; \
+                 starting this session on a port the engine picks"
+            );
         }
 
         cx.report(FcaeState::Connecting, "Establishing tunnel…");
-        let job = ffi_start()?;
-        LIVE_JOBS.lock().insert(job, EngineJob { addr: socks_addr, claimed: false });
-        let mut job_guard = EngineJobGuard::new(job, socks_addr);
+        // Taken before the job exists: everything after this point is either
+        // this job's traffic or another session's, and the difference is what
+        // tells the two apart at teardown.
+        let before_start = aether_engine::stats::snapshot();
+        let job = ffi_start(bound)?;
+        // Registered under the address the engine was given, which is the one a
+        // later start on that same port may retire; a job told to pick its own
+        // port owns no port of ours to hand out again.
+        let owned_addr = bound.unwrap_or(socks_addr);
+        LIVE_JOBS.lock().insert(job, EngineJob { addr: owned_addr, claimed: false });
+        BASELINES
+            .lock()
+            .insert(job, (before_start.up, before_start.down));
+        let mut job_guard = EngineJobGuard::new(job, owned_addr);
 
         let timeout = if cfg.tor.is_enabled() { cfg.tor_start_timeout() } else { cfg.start_timeout() };
         let ready = wait_for_socks(socks_addr, timeout, job).await?;
@@ -252,6 +278,23 @@ impl Backend for AetherBackend {
     /// ports for the life of the process and every later connect would fail to
     /// bind them.
     async fn drain(&self) {
+        // The engine is process-wide: a route test running beside this session
+        // starts its own job on it, and a session that is merely reconnecting
+        // still has its previous job registered. Cancelling those took the
+        // other session's tunnel down with this one -- the TUN device went away
+        // mid-test, and the app reconnected from scratch while the test was
+        // still running. Reclaim only what this handle opened; a job nothing
+        // claims any more is still retired, because it has no owner left.
+        // Which jobs this backend opened is the registry's business; a drain is
+        // reached from a cancelled start that may never have had one.
+        if other_sessions_carrying() {
+            log::debug!(
+                "[aether] draining while another session still carries traffic on the \
+                 shared engine; reclaiming only this backend's own jobs"
+            );
+            retire_unowned_jobs();
+            return;
+        }
         // The session is over, so no handle can still own a job -- including
         // one whose handle was never reached.
         retire_every_job();
@@ -279,6 +322,58 @@ impl Backend for AetherBackend {
 }
 
 /// What a drain could not prove was released, said once per session end.
+/// Whether the shared engine is carrying traffic for a session this backend is
+/// not closing.
+///
+/// One Aether engine serves the whole process, and its counters are global, so
+/// a session cannot tell whose bytes are whose by looking at them. What it can
+/// tell apart is the jobs: each records the totals it started from, and a job
+/// whose totals have since moved has carried traffic since it began. More than
+/// one such job therefore means two sessions are or were traffic-carrying at
+/// once -- the case where cancelling everything would take a tunnel down that
+/// is not ours to take down. That is exactly what a route test running beside a
+/// live session produces: the test's own job plus the session's.
+fn other_sessions_carrying() -> bool {
+    let baselines: Vec<u64> = BASELINES
+        .lock()
+        .values()
+        .map(|(up, down)| *up ^ down)
+        .collect();
+    if baselines.is_empty() {
+        return false;
+    }
+    let now = aether_engine::stats::snapshot();
+    let carrying = BASELINES
+        .lock()
+        .iter()
+        .filter(|(_, (up, down))| now.up > *up || now.down > *down)
+        .count();
+    carrying > 1
+}
+
+/// Retire only the registered jobs no handle ever claimed.
+///
+/// A drain that runs while another session is carrying traffic must not cancel
+/// a job that session is using; the ones with no owner are still this
+/// backend's to clean up, or nothing ever will.
+fn retire_unowned_jobs() {
+    let unowned: Vec<(u64, SocketAddr)> = {
+        let mut live = LIVE_JOBS.lock();
+        let ids: Vec<u64> = live
+            .iter()
+            .filter(|(_, job)| !job.claimed)
+            .map(|(id, _)| *id)
+            .collect();
+        ids.into_iter()
+            .filter_map(|id| live.remove(&id).map(|job| (id, job.addr)))
+            .collect()
+    };
+    for (job, addr) in unowned {
+        log::debug!("[aether] retiring job {job} left behind by a cancelled start");
+        retire_job(job, addr);
+    }
+}
+
 fn report_unreleased() {
     let remaining = PENDING.lock().len();
     if remaining != 0 {
@@ -308,13 +403,18 @@ fn retire_every_job() {
     }
 }
 
-/// Cancels every job this bridge opened and never handed to a handle.
-fn retire_outstanding_jobs() {
+/// Cancels the jobs this bridge opened, never handed to a handle, and that are
+/// holding `wanted`.
+///
+/// Scoped to the address on purpose: a route test running beside a live session
+/// opens its own job on the same process-wide engine, and retiring that one took
+/// the other session's tunnel down with the test's start.
+fn retire_outstanding_jobs(wanted: SocketAddr) {
     let outstanding: Vec<(u64, SocketAddr)> = {
         let mut live = LIVE_JOBS.lock();
         let unclaimed: Vec<u64> = live
             .iter()
-            .filter(|(_, job)| !job.claimed)
+            .filter(|(_, job)| !job.claimed && job.addr == wanted)
             .map(|(id, _)| *id)
             .collect();
         unclaimed
@@ -461,8 +561,17 @@ fn ffi_reply(raw: *mut std::ffi::c_char) -> std::result::Result<Value, String> {
     Ok(value)
 }
 
-fn ffi_start() -> Result<u64> {
-    let args = CString::new("[]").expect("static JSON has no NUL");
+/// Start one engine job, pinned to `socks` when this session may bind it.
+///
+/// The engine owns the whole process, so two sessions run as two jobs on it.
+/// Passing the address explicitly is what keeps them apart: a job that is told
+/// where to listen cannot take the port a live session is already using.
+fn ffi_start(socks: Option<SocketAddr>) -> Result<u64> {
+    let args_json = match socks {
+        Some(addr) => format!("[\"--socks\",\"{addr}\"]"),
+        None => "[]".to_string(),
+    };
+    let args = CString::new(args_json).expect("addresses have no NUL");
     let reply = ffi_reply(unsafe { aether_engine::ffi::aether_core_start(args.as_ptr()) })
         .map_err(CoreError::StartFailed)?;
     reply.get("job").and_then(Value::as_u64)
@@ -497,6 +606,7 @@ fn claim(job: u64) {
 /// still owns the ports.
 fn retire_job(job: u64, addr: SocketAddr) {
     LIVE_JOBS.lock().remove(&job);
+    BASELINES.lock().remove(&job);
     ffi_cancel(job);
     queue_pending(job, addr);
 }
@@ -607,6 +717,7 @@ async fn wait_for_socks(addr: SocketAddr, timeout: Duration, job: u64) -> Result
     }
 }
 
+/// Wait for `addr` to stop answering, up to `budget`.
 async fn wait_for_release(addr: SocketAddr, budget: Duration) {
     let deadline = tokio::time::Instant::now() + budget;
     while socks_listening(addr).await {

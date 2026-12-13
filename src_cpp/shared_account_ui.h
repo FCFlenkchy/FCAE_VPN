@@ -50,7 +50,7 @@ static bool account_region_combo(const char* id, std::string& selected,
     ImGui::SetNextItemWidth(-FLT_MIN);
     bool changed = false;
     const bool open = fcae::BeginCombo("##region", preview.c_str());
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", preview.c_str());
+    if (ImGui::IsItemHovered()) UiText::Tooltip("%s", preview.c_str());
     if (open) {
         auto choice = [&](const std::string& value, const std::string& label) {
             ImGui::PushID(value.c_str());

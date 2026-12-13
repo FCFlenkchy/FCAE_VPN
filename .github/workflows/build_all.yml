@@ -90,6 +90,7 @@ jobs:
             cmake_args: >-
               -DCMAKE_BUILD_TYPE=Release
               -DAETHER_TARGET=LINUX_X64
+              -DFCAE_RMLUI=ON
 
           - target: x86_64-pc-windows-gnu
             name: windows-x64
@@ -100,32 +101,32 @@ jobs:
               -DCMAKE_CXX_COMPILER=x86_64-w64-mingw32-g++
               -DCMAKE_C_COMPILER=x86_64-w64-mingw32-gcc
               -DAETHER_TARGET=WIN_X64
-              -DFCAE_RMLUI=OFF
+              -DFCAE_RMLUI=ON
 
           - target: aarch64-linux-android
             name: android-arm64-v8a
             os: ubuntu-latest
             abi: arm64-v8a
-            cmake_args: "-DAETHER_TARGET=ANDROID_ARM64"
+            cmake_args: "-DAETHER_TARGET=ANDROID_ARM64 -DFCAE_RMLUI=ON"
 
           - target: armv7-linux-androideabi
             name: android-armeabi-v7a
             os: ubuntu-latest
             abi: armeabi-v7a
-            cmake_args: "-DAETHER_TARGET=ANDROID_ARM32"
+            cmake_args: "-DAETHER_TARGET=ANDROID_ARM32 -DFCAE_RMLUI=ON"
 
           - target: x86_64-linux-android
             name: android-x86_64
             os: ubuntu-latest
             abi: x86_64
-            cmake_args: "-DAETHER_TARGET=ANDROID_X86_64"
+            cmake_args: "-DAETHER_TARGET=ANDROID_X86_64 -DFCAE_RMLUI=ON"
 
           - target: x86_64-linux-android
             name: android-universal
             os: ubuntu-latest
             abi: ""
             build_type: android_universal
-            cmake_args: "-DAETHER_TARGET=ANDROID_UNIVERSAL"
+            cmake_args: "-DAETHER_TARGET=ANDROID_UNIVERSAL -DFCAE_RMLUI=ON"
 
           - target: aarch64-apple-darwin
             name: macos-arm64
@@ -133,7 +134,7 @@ jobs:
             cmake_args: >-
               -DCMAKE_BUILD_TYPE=Release
               -DAETHER_TARGET=MACOS_ARM64
-              -DFCAE_RMLUI=OFF
+              -DFCAE_RMLUI=ON
 
           - target: x86_64-apple-darwin
             name: macos-x64
@@ -143,7 +144,7 @@ jobs:
               -DCMAKE_OSX_ARCHITECTURES=x86_64
               -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0
               -DAETHER_TARGET=MACOS_X64
-              -DFCAE_RMLUI=OFF
+              -DFCAE_RMLUI=ON
 
           - target: aarch64-apple-ios
             name: ios-arm64

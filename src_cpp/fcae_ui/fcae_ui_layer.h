@@ -7,17 +7,17 @@
 //                 ui_render.cpp.
 //   * RmlUi      -- the documents in fcae_ui/rml, driven by
 //                 fcae_rmlui_main.cpp. Work in progress: it is finished
-//                 against the Dear ImGui page, is not compiled into the builds
-//                 this tree produces (FCAE_RMLUI=OFF), and says so in the
-//                 picker as "RmlUi (WIP)".
+//                 against the Dear ImGui page, and it is compiled into every
+//                 build this tree produces (FCAE_RMLUI is ON by default on
+//                 every target), so the picker can switch to it.
 //
 // Which one runs is `g_app.ui_layer`, stored as `ui_layer` in FCAE_VPN.cfg and
 // set from App Settings in either interface. The GLFW host applies changes at
 // a frame boundary, while the shared engine and active session keep running.
 //
-// The layer selection API is header-only and inline so a build that has only the ImGui layer still compiles: the RmlUi
-// calls disappear when FCAE_RMLUI_COMPILED is 0 -- which is now the default in
-// every build this tree produces (FCAE_RMLUI=OFF), while the layer is finished.
+// The layer selection API is header-only and inline so a build that has only
+// the ImGui layer still compiles: the RmlUi calls disappear when
+// FCAE_RMLUI_COMPILED is 0, which is what -DFCAE_RMLUI=OFF produces.
 // Every test below is `#if FCAE_RMLUI_COMPILED` rather than
 // `#ifdef FCAE_RMLUI_COMPILED`, because the host header always defines it: 0 is
 // "not in this build", and an undefined macro would silently compile the RmlUi

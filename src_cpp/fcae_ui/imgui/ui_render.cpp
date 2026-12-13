@@ -4361,7 +4361,11 @@ static void on_route_test_result(uint32_t index, uint32_t ms, const char* error,
             // context: every earlier report only borrows it.
             std::unique_ptr<const std::shared_ptr<std::vector<RouteTestJob>>> owned(context);
             in_flight_clear();
-            fcae_core_test::finish();
+            // batch_finished(), not finish(): it releases the engine's lease *and*
+            // ends the press in the lane. Calling the lease directly left the
+            // lane's press running with nothing left to end it, which greyed the
+            // Protocol dialog's Test buttons for good after any route test.
+            fcae_core_test::batch_finished();
             ui_request_redraw();
             return;
         }
@@ -4375,13 +4379,18 @@ static void on_route_test_result(uint32_t index, uint32_t ms, const char* error,
             fcae_core_test::put({job.backend, job.text}, {value, error ? error : "Test failed"});
         else
             fcae_route_test_result_put(job.transport, value);
+        // This row has its number, so its button comes back now rather than at
+        // the end of the batch: the rest of the list keeps working.
+        fcae_core_test::arrived(fcae_core_test::TestDomain::Protocol, job.transport);
         ui_request_redraw();
     } catch (...) {
         // A report must never take the pool's thread down.
     }
 }
 
-bool start_protocol_jobs(const std::vector<int>& transports, bool automatic = false) {
+bool start_protocol_jobs(const std::vector<int>& transports,
+                          fcae_core_test::Press press,
+                          bool automatic = false) {
     if (transports.empty()) return false;
     // Accepted whatever the app is doing: a press is tested now, connected or
     // not. Nothing here looks at the connection state.
@@ -4441,7 +4450,7 @@ bool start_protocol_jobs(const std::vector<int>& transports, bool automatic = fa
             jobs.push_back(std::move(job));
         }
         g_app.backend = old_backend; g_app.protocol = old_protocol; g_app.core_selected = old_selected; g_app.h2_enabled = old_h2; g_app.auto_route = old_auto;
-        if (jobs.empty()) { fcae_core_test::finish(); ui_request_redraw(); return false; }
+        if (jobs.empty()) { fcae_core_test::batch_finished(); ui_request_redraw(); return false; }
         if (!automatic) {
             // The app's own Test buttons. The batch runs on Rust's worker pool:
             // it holds the engine barrier once for all of it, runs up to the
@@ -4469,7 +4478,7 @@ bool start_protocol_jobs(const std::vector<int>& transports, bool automatic = fa
             // Refused before anything was taken: the lease is still ours.
             delete context;
             in_flight_clear();
-            fcae_core_test::finish();
+            fcae_core_test::batch_finished();
             ui_request_redraw();
             return false;
         }
@@ -4548,7 +4557,7 @@ bool start_protocol_jobs(const std::vector<int>& transports, bool automatic = fa
                 ui_request_redraw();
                 if (automatic && value >= 0) { chosen = job.transport; break; }
             }
-            fcae_core_test::finish();
+            fcae_core_test::batch_finished();
             if (automatic) auto_route_state().result.store(auto_route_state().cancel.load() ? -3 : chosen);
             ui_request_redraw();
         }).detach();
@@ -4556,13 +4565,16 @@ bool start_protocol_jobs(const std::vector<int>& transports, bool automatic = fa
     } catch (...) {
         g_app.backend = old_backend; g_app.protocol = old_protocol; g_app.core_selected = old_selected; g_app.h2_enabled = old_h2; g_app.auto_route = old_auto;
         if (automatic) { auto_route_state().active.store(false); g_app.start_busy.store(false); }
-        fcae_core_test::finish(); return false;
+        fcae_core_test::batch_finished(); return false;
     }
 }
 }
 static bool ui_auto_route_active() { return auto_route_state().active.load(); }
 
-bool ui_test_protocol(int transport) { return start_protocol_jobs({transport}); }
+bool ui_test_protocol(int transport) {
+    return start_protocol_jobs({transport},
+        fcae_core_test::Press{fcae_core_test::TestDomain::Protocol, fcae_core_test::TestScope::One, transport, -1});
+}
 /// Test every route again -- the ones with a result included. Only a route an
 /// already-running batch is measuring is left out: it is being tested right now,
 /// and starting a second test of the same route would only race the first.
@@ -4570,7 +4582,8 @@ bool ui_test_all_protocols() {
     std::vector<int> jobs;
     for (int i = 0; i < kCoreTransportBase + (int)g_app.core_configs.size(); ++i)
         if (!in_flight_has(i)) jobs.push_back(i);
-    return start_protocol_jobs(jobs);
+    return start_protocol_jobs(jobs,
+        fcae_core_test::Press{fcae_core_test::TestDomain::Protocol, fcae_core_test::TestScope::All, 0, -1});
 }
 bool ui_protocol_test_result(int transport, int64_t& ms) {
     if (transport < 0) return false;
@@ -4794,7 +4807,10 @@ void fcae_preview_run_core_tests(bool all) {
     std::vector<fcae_core_test::Config> jobs;
     for (size_t i = 0; i < g_app.core_configs.size() && (all || i == 0); ++i)
         jobs.push_back({AppState::core_backend_id(g_app.core_configs[i].backend), g_app.core_configs[i].text});
-    fcae_core_test::request(std::move(jobs), (uint32_t)std::clamp(g_app.test_workers, 0, 32));
+    fcae_core_test::request(
+        all ? fcae_core_test::Press{fcae_core_test::TestDomain::Core, fcae_core_test::TestScope::All, 0, -1}
+            : fcae_core_test::Press{fcae_core_test::TestDomain::Core, fcae_core_test::TestScope::One, 0, -1},
+        std::move(jobs), (uint32_t)std::clamp(g_app.test_workers, 0, 32));
     for (int i = 0; i < 200 && fcae_core_test::busy(); ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
 }
@@ -6025,15 +6041,70 @@ static const char* group_test_tooltip(int count, const char* name) {
     return text.c_str();
 }
 
-/// "Testing..." while a batch runs, with the presses waiting behind it, so a
-/// press that was queued is visible instead of looking ignored.
-static const char* test_progress_text() {
-    static std::string text;
-    const size_t waiting = fcae_core_test::queued();
-    if (!fcae_core_test::busy()) return waiting == 0 ? "" : (text = std::to_string(waiting) + " queued").c_str();
-    text = "Testing...";
-    if (waiting != 0) text += " (" + std::to_string(waiting) + " queued)";
-    return text.c_str();
+/// A Test control while a press is outstanding, and the one line that says so.
+///
+/// The button is the state: it greys out while it is working, and the label
+/// stays "Test". No "Testing..." text is printed anywhere -- the disabled button
+/// over its own name is what tells the user the press landed, and the count that
+/// used to follow the label was a second, busier way of saying the same thing.
+///
+/// It applies to every Test button in the app -- a saved config's row, a
+/// subscription group's, a route card's, a core config's, and the two Test All
+/// buttons -- because they all go through here. One disabled button reads as
+/// "this is running"; a button that stays live next to a running batch reads as
+/// "the press did nothing", which is the thing this replaces.
+/// The rows a core-config batch covers, as positions in g_app.core_configs.
+///
+/// A core result is stored by (backend, profile text) and the callback only says
+/// which batch entry finished; these are what turn that entry back into the row
+/// whose button can come back. The lane needs them because a batch's positions
+/// are not the list's: a group press carries only its own configs.
+struct CoreTestRows {
+    std::vector<int64_t> rows;
+    static void on_result(uint32_t index, uint32_t ms, const char* error, void* user_data) noexcept {
+        const std::unique_ptr<CoreTestRows> owned(static_cast<CoreTestRows*>(user_data));
+        if (index != UINT32_MAX && index < owned->rows.size())
+            fcae_core_test::arrived(fcae_core_test::TestDomain::Core, owned->rows[index]);
+        fcae_core_test::on_result(index, ms, error, nullptr);
+        // The end report owns nothing but the rows struct, so the redraw the
+        // lane's callback asked for still happens above.
+    }
+};
+
+/// Starts a core-config batch and remembers which row each entry is, so the
+/// buttons come back one by one as the numbers land.
+static bool start_core_batch(const fcae_core_test::Press& press,
+                             std::vector<fcae_core_test::Config> jobs,
+                             const std::vector<int64_t>& rows) {
+    const uint32_t workers = (uint32_t)std::clamp(g_app.test_workers, 0, 32);
+    if (!fcae_core_test::request(press, jobs, workers, rows)) return false;
+    auto* context = new CoreTestRows{rows};
+    if (!fcae_core_test::start(jobs, workers, &CoreTestRows::on_result, context))
+        delete context; // the request already went out; this only drops the row map
+    return true;
+}
+
+/// A Test button that greys only when the running press covers it.
+///
+/// `scope`/`id`/`group` are the button's own position, so the gate is exactly as
+/// wide as the press: Test All greys every row of its list, a group's Test greys
+/// that group and the rows inside it, and a row's Test greys that row and
+/// nothing else. A button outside the running press keeps its normal look.
+static bool test_small_button(fcae_core_test::TestDomain domain, fcae_core_test::TestScope scope,
+                              int64_t id = 0, int group = -1, const char* label = "Test") {
+    ImGui::BeginDisabled(fcae_core_test::covers(domain, scope, id, group));
+    const bool pressed = fcae::SmallButton(label);
+    ImGui::EndDisabled();
+    return pressed;
+}
+
+/// The wider Test button (Test All), gated the same way.
+static bool test_button(fcae_core_test::TestDomain domain, fcae_core_test::TestScope scope,
+                        int64_t id = 0, int group = -1, const char* label = "Test") {
+    ImGui::BeginDisabled(fcae_core_test::covers(domain, scope, id, group));
+    const bool pressed = fcae::Button(label);
+    ImGui::EndDisabled();
+    return pressed;
 }
 
 /// The hint a Test button carries, said once for all of them: what the press
@@ -6066,7 +6137,16 @@ int ui_core_group_config_count(int group) {
 
 bool ui_core_test_group(int group) {
     if (group<0 || (size_t)group>=g_app.core_groups.size()) return false;
-    return fcae_core_test::request(core_group_test_batch(group), (uint32_t)std::clamp(g_app.test_workers, 0, 32));
+    // The rows this press covers are the group's own configs, by position in the
+    // library, so each one's button comes back as its number lands.
+    std::vector<int64_t> rows;
+    for (size_t i = 0; i < g_app.core_configs.size(); ++i)
+        if (g_app.core_configs[i].group == group) rows.push_back((int64_t)i);
+    // A group press covers the group's own Test and every row inside it, so the
+    // gate is drawn around those and nothing else.
+    return start_core_batch(
+        {fcae_core_test::TestDomain::Core, fcae_core_test::TestScope::Group, group, group},
+        core_group_test_batch(group), rows);
 }
 bool ui_core_group_busy() { return s_core_import_in_progress; }
 bool ui_core_group_fetch(int group, const std::string& raw_url, const std::string& name, std::string& error) {
@@ -6568,11 +6648,13 @@ static void core_config_row(int i, int& edit_row, int& remove_row) {
             IM_ASSERT(ImGui::GetItemRectMax().x <= right + 1.0f && "config action clipped by row");
     };
 #endif
-    // Live while another batch runs: the press is queued rather than refused,
-    // and it tests this config only -- the numbers beside the other rows are
-    // left alone.
-    if (fcae::SmallButton("Test")) fcae_core_test::request({test_config}, (uint32_t)std::clamp(g_app.test_workers, 0, 32));
-    if (ImGui::IsItemHovered())
+    // The button greys while the press it started is running -- this row's own,
+    // or the whole list's if Test All is what is running. A press that arrives
+    // before that frame is refused by the lane rather than queued.
+    if (test_small_button(fcae_core_test::TestDomain::Core, fcae_core_test::TestScope::One, i, entry.group))
+        start_core_batch({fcae_core_test::TestDomain::Core, fcae_core_test::TestScope::One, i, entry.group},
+                         {test_config}, {i});
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         UiText::Tooltip("Test this config. The other configs keep the results they already have.");
 #if defined(FCAE_UI_TESTING)
     check_action_bounds();
@@ -6650,7 +6732,12 @@ static bool core_group_header(int g, int& refresh_group, int& manage_group) {
     }
     bool button_hovered = false;
     if (!compact) ImGui::SameLine(row_x + row_avail - buttons_width);
-    ImGui::BeginDisabled(count == 0);
+    // Empty group, or the press that covers this row is running: grey either
+    // way. A saved config row answers with its own position and its group, so a
+    // group press and a whole-list press both cover it.
+    ImGui::BeginDisabled(count == 0 ||
+        fcae_core_test::covers(fcae_core_test::TestDomain::Core,
+                               fcae_core_test::TestScope::Group, g, g));
     const bool test_pressed=fcae::SmallButton("Test");
 #if defined(FCAE_UI_TESTING)
     if (g==0) { const ImVec2 a=ImGui::GetItemRectMin(), b=ImGui::GetItemRectMax(); s_preview_group_button=ImVec4(a.x,a.y,b.x,b.y); }
@@ -6811,15 +6898,19 @@ static void render_core_library() {
     // Never gated on a running batch: Test All asks for the whole list again,
     // including the rows that already have a number, so it queues behind
     // whatever is running and re-measures every one of them.
-    ImGui::BeginDisabled(g_app.core_configs.empty());
-    if (fcae::Button("Test All")) fcae_core_test::request(core_test_batch(), (uint32_t)std::clamp(g_app.test_workers, 0, 32));
+    ImGui::BeginDisabled(g_app.core_configs.empty() ||
+        fcae_core_test::covers(fcae_core_test::TestDomain::Core, fcae_core_test::TestScope::All, 0));
+    if (fcae::Button("Test All")) {
+        // Every config's own position, in the order core_test_batch() lists them.
+        std::vector<int64_t> rows;
+        rows.reserve(g_app.core_configs.size());
+        for (size_t i = 0; i < g_app.core_configs.size(); ++i) rows.push_back((int64_t)i);
+        start_core_batch({fcae_core_test::TestDomain::Core, fcae_core_test::TestScope::All, 0},
+                         core_test_batch(), rows);
+    }
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         UiText::Tooltip("Test every config in the library again, whether or not it already has a result.");
-    if (fcae_core_test::busy() || fcae_core_test::queued() != 0) {
-        ImGui::SameLine();
-        ImGui::TextDisabled("%s", test_progress_text());
-    }
 
     // Nothing is stored until Save: a config the engine cannot parse is one
     // library that does not start, and a draft is not a config yet. The count
@@ -6946,7 +7037,7 @@ static void render_protocol_editor() {
     if (!fcae_fullscreen_modal("Protocol##protocol-editor", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_HorizontalScrollbar)) return;
 
     bool changed = false;
-    const float footer_width = ImGui::CalcTextSize("+ Add exit").x + ImGui::CalcTextSize("Testing...").x + ImGui::CalcTextSize("Close").x
+    const float footer_width = ImGui::CalcTextSize("+ Add exit").x + ImGui::CalcTextSize("Test All").x + ImGui::CalcTextSize("Close").x
         + 6.0f * ImGui::GetStyle().FramePadding.x + 2.0f * ImGui::GetStyle().ItemSpacing.x;
     const bool compact_footer = ImGui::GetContentRegionAvail().x < footer_width;
     const float footer_height = ImGui::GetFrameHeightWithSpacing() * (compact_footer ? 2.0f : 1.0f) + 8.0f;
@@ -7071,7 +7162,12 @@ static void render_protocol_editor() {
                         const int group_configs = ui_core_group_config_count(group);
                         ImGui::SameLine();
                         ImGui::PushID(group);
-                        ImGui::BeginDisabled(group_configs == 0);
+                        // Two reasons to be grey: nothing in the group to test,
+                        // or this group's own press (or a Test All over the same
+                        // list) is running.
+                        ImGui::BeginDisabled(group_configs == 0 ||
+                            fcae_core_test::covers(fcae_core_test::TestDomain::Core,
+                                                   fcae_core_test::TestScope::Group, group, group));
                         if (fcae::SmallButton("Test") && ui_core_test_group(group)) group_open = true;
                         ImGui::EndDisabled();
                         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
@@ -7117,10 +7213,11 @@ static void render_protocol_editor() {
         ImGui::Indent();
         // One press, one act: the card's own press covers the rest of the card
         // and is submitted below, after this button, so Test is never also a
-        // choice of the route it tests. Never disabled: a press while another
-        // batch runs is queued, and the row keeps the result it has until this
-        // one replaces it.
-        if (fcae::SmallButton("Test")) {
+        // choice of the route it tests. Grey while the press that covers this
+        // row is running -- its own, or a Test All over the routes. Routes and
+        // saved configs are separate lists, so a press in one never greys a
+        // button in the other.
+        if (test_small_button(fcae_core_test::TestDomain::Protocol, fcae_core_test::TestScope::One, i)) {
             ui_test_protocol(i);
             s_route_card_pressed_excluded = true;
         }
@@ -7152,11 +7249,8 @@ static void render_protocol_editor() {
     // Live whether or not a batch is running: Test All asks for the whole list
     // again and queues behind whatever is running now. It tests immediately,
     // connected or not.
-    if (fcae::Button("Test All")) ui_test_all_protocols();
-    if (fcae_core_test::busy() || fcae_core_test::queued() != 0) {
-        ImGui::SameLine();
-        ImGui::TextDisabled("%s", test_progress_text());
-    }
+    if (test_button(fcae_core_test::TestDomain::Protocol, fcae_core_test::TestScope::All, 0))
+        ui_test_all_protocols();
     ImGui::SameLine();
     if (fcae::Button("Close")) ImGui::CloseCurrentPopup();
     if (changed) {
@@ -8341,7 +8435,12 @@ void ui_toggle_connection(double now)
         // Saved and subscription entries retain their displayed order.
         for (int i = kCoreTransportBase; i < kCoreTransportBase + (int)g_app.core_configs.size(); ++i) candidates.push_back(i);
         for (int i = 0; i < kCoreTransportBase; ++i) candidates.push_back(i);
-        if (!start_protocol_jobs(candidates, true))
+        // Auto's own sweep: it is the whole route list, so it greys the list's
+        // Test All and every route card while it runs, exactly as a manual
+        // Test All would.
+        if (!start_protocol_jobs(candidates,
+                fcae_core_test::Press{fcae_core_test::TestDomain::Protocol, fcae_core_test::TestScope::All, 0, -1},
+                true))
             ui_post_connection_error("Auto could not begin testing routes. Stop the current test and try again.");
         else g_app.add_log(FCAE_LOG_INFO, "[auto] Trying routes sequentially");
         return;
@@ -9813,7 +9912,7 @@ void render_ui() {
                             ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.92f, 0.28f, 0.28f, 1.0f));
                             if (fcae::SmallButton("X")) bg_delete = (int)i;
                             ImGui::PopStyleColor(3);
-                            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Delete this picture");
+                            if (ImGui::IsItemHovered()) UiText::Tooltip("Delete this picture");
                             ImGui::PopID();
                         }
                         ImGui::Separator();
@@ -9874,7 +9973,7 @@ void render_ui() {
                 if (touch_slider_int(compact_app_settings ? "##Test workers" : "Test workers", &g_app.test_workers, 0, 32, "%d"))
                     save_config();
                 if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("How many routes or configs the Test buttons test at once.\n0 tests every job of a batch at the same time (up to 32).");
+                    UiText::Tooltip("How many routes or configs the Test buttons test at once.\n0 tests every job of a batch at the same time (up to 32).");
                 fcae::Switch("Auto update check", &g_app.auto_update_check);
                 if (fcae::Switch("Also check for pre-releases", &g_app.check_prereleases)) {
                     // Channel change takes effect immediately, like the Android
@@ -9984,7 +10083,7 @@ void render_ui() {
                     if (fcae::Combo("TUN engine log", &t2s_pos, t2s_logs, 5))
                         g_app.t2s_log = t2s_pos + 1;
                     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
-                        ImGui::SetTooltip("Independent of proxy-core logging. A native TUN engine that attaches to the same already-running core may still share that core's logger.");
+                        UiText::Tooltip("Independent of proxy-core logging. A native TUN engine that attaches to the same already-running core may still share that core's logger.");
 
                     ImGui::Spacing();
                     ImGui::Text("TUN DNS (comma-separated IP addresses)");
@@ -10735,7 +10834,22 @@ void render_ui() {
             ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * std::max(0.72f, inner_width / text_width));
         const ImVec2 text_size = ImGui::CalcTextSize(label);
         const float cx = (min.x + max.x) * 0.5f;
-        const float icon_y = min.y + 2.0f;
+        // The icon and the label are one block, and the block is what has to sit
+        // in the middle of the button. Placing both from a fixed offset from
+        // min.y left more space under the label than above the icon (the button
+        // grows with the font, the offsets did not), so the pair read as sitting
+        // high. Every glyph below is drawn inside a 20px box measured from
+        // icon_y -- the gear is the tallest at +1..+21 -- so the box is centred
+        // as a whole and the two are stacked inside it.
+        const float icon_ink_top = 1.0f;
+        const float icon_ink_bottom = 21.0f;
+        const float icon_ink_h = icon_ink_bottom - icon_ink_top;
+        const float label_h = ImGui::GetTextLineHeight();
+        const float label_gap = 3.0f;
+        const float block_h = icon_ink_h + label_gap + label_h;
+        const float block_top = min.y + std::floor((size.y - block_h) * 0.5f);
+        const float icon_y = block_top - icon_ink_top;
+        const float label_y = block_top + icon_ink_h + label_gap;
         const ImU32 ink = selected || hovered || focused ? IM_COL32_WHITE : IM_COL32(174, 189, 209, 255);
         const float sw = 1.8f;
         if (page == 2) { // Logs: a document with three lines.
@@ -10758,7 +10872,7 @@ void render_ui() {
                 nav_draw->AddLine(ImVec2(cx + x*7, icon_y+11 + y*7), ImVec2(cx+x*10, icon_y+11+y*10), ink, sw);
             }
         }
-        const ImVec2 text_pos(min.x + (size.x - text_size.x) * 0.5f, min.y + 26.0f);
+        const ImVec2 text_pos(std::floor(min.x + (size.x - text_size.x) * 0.5f), label_y);
         const ImVec4 clip(min.x, min.y, max.x, max.y);
         nav_draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(), text_pos,
                           selected || hovered || focused ? IM_COL32_WHITE : IM_COL32(174, 189, 209, 255), label, nullptr, 0.0f, &clip);

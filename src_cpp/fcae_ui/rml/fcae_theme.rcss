@@ -653,11 +653,17 @@ body {
 
 .nav-button {
 	display: flex;
+	/* The icon and the label are one block, stacked, and the block is what sits
+	   in the middle of the button. As a row they sat side by side, which is not
+	   what the Dear ImGui layer draws, and the two layers are meant to show the
+	   same control. Column + centre puts the 20dp icon, the 3dp gap and the 15dp
+	   label at 38dp together, exactly the button's height. */
+	flex-direction: column;
 	align-items: center;
 	justify-content: center;
 	flex: 1;
 	height: 38dp;
-	margin-right: 6dp;
+	margin: 0 6dp 0 0;
 	border-radius: 10dp;
 	background: transparent;
 	border-width: 1dp;
@@ -2786,13 +2792,31 @@ select selectbox { max-height: 240dp; overflow-y: auto; }
 /* Icon-and-label bottom navigation, with a single rounded track. */
 #main { padding-bottom: 84dp; }
 #nav { width: 94%; max-width: 420dp; border-radius: 30dp; padding: 3dp; box-sizing: border-box; }
-.nav-button { height: 48dp; flex-direction: column; border-radius: 24dp; margin-right: 3dp; }
+.nav-button { height: 48dp; flex-direction: column; border-radius: 24dp; margin: 0 3dp 0 0; }
 .nav-button.selected { border-radius: 24dp; }
-.nav-icon { display: block; flex: none; width: 20dp; height: 20dp; margin-top: 2dp; margin-bottom: 1dp; }
+/* ------------------------------------------------------- test buttons -- */
+
+/* A Test button that has been pressed and is waiting on its batch.
+   RmlUi only greys a `button` for `:disabled` through the built-in theme, and
+   these buttons are dressed by the rules above and below, so the state is said
+   here in the same words as the Dear ImGui layer: a flatter, dimmer surface over
+   dimmer ink. The word on it stays "Test" -- a button that renames itself is a
+   second way of saying what its own greyness already says. */
+button[disabled], button:disabled, .core-library-action[disabled], .tool-button[disabled] {
+	opacity: 0.45;
+	color: #6b7891;
+	background: rgba(255, 255, 255, 4%);
+	border-color: rgba(255, 255, 255, 6%);
+}
+
+/* No margins of its own: the 20dp box, the label's 3dp gap and its 15dp line
+   are the block the button centres, so the space above the icon and below the
+   label comes from that centring, not from a number here. */
+.nav-icon { display: block; flex: none; width: 20dp; height: 20dp; margin: 0; }
 .nav-icon-logs { decorator: image( fcae://icon/nav-logs ); }
 .nav-icon-home { decorator: image( fcae://icon/nav-home ); }
 .nav-icon-settings { decorator: image( fcae://icon/nav-settings ); }
-.nav-label { display: block; flex: none; font-size: 12dp; line-height: 15dp; white-space: nowrap; text-align: center; }
+.nav-label { display: block; flex: none; margin-top: 3dp; font-size: 12dp; line-height: 15dp; white-space: nowrap; text-align: center; }
 
 /* The visible switch stays compact; its transparent parent is the touch area. */
 .toggle { background: transparent; border-width: 0; }
