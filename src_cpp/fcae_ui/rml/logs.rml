@@ -27,6 +27,9 @@
 	<div id="log-toolbar">
 		<div class="toggle on" id="auto-scroll"><span class="toggle-track"><span class="knob"></span></span></div>
 		<span class="label">Auto scroll</span>
+		<!-- What was just copied: filled in by UpdateCopyStatus(), which also
+		     fades it out. -->
+		<span id="log-copied"></span>
 		<div class="spacer"></div>
 	</div>
 

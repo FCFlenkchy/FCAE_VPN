@@ -7,6 +7,7 @@
 #include <cfloat>
 #include <cmath>
 #include <cstdio>
+#include <cstdarg>
 #include <vector>
 #include <deque>
 #include <string>
@@ -443,7 +444,36 @@ struct AppState {
     // config is what the startup auto-check uses.
     bool check_prereleases  = false;
     char save_status[128] = {};
+    /// What the Logs page last copied. It is said once and then fades, so a
+    /// copy leaves a word in the toolbar for as long as it takes to read it
+    /// and no longer; `copy_status_at` is when it was written, which is what
+    /// both frontends measure that fade from.
     char copy_status[64] = {};
+    std::chrono::steady_clock::time_point copy_status_at{};
+
+    /// Records what was just copied and starts its fade from the top.
+    void note_copy(const char* fmt, ...) {
+        std::va_list args;
+        va_start(args, fmt);
+        std::vsnprintf(copy_status, sizeof(copy_status), fmt, args);
+        va_end(args);
+        copy_status_at = std::chrono::steady_clock::now();
+    }
+    /// How visible the status is this frame: full while it is read, then a
+    /// short fade, at the end of which the text itself is dropped. Both
+    /// frontends ask once a frame, so the two pages fade identically.
+    float copy_status_alpha() {
+        if (!copy_status[0])
+            return 0.0f;
+        const float age = std::chrono::duration<float>(
+            std::chrono::steady_clock::now() - copy_status_at).count();
+        constexpr float hold = 1.6f, fade = 0.7f;
+        if (age >= hold + fade) {
+            copy_status[0] = '\0';
+            return 0.0f;
+        }
+        return age <= hold ? 1.0f : 1.0f - (age - hold) / fade;
+    }
 
     // Thread-safe: called from Rust FFI callback thread.
     void add_log(int level, const char* msg) {

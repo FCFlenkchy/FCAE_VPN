@@ -306,6 +306,22 @@ pub trait Backend: Send + Sync {
         Ok(())
     }
 
+    /// Whether a start with this configuration could work, answered without
+    /// starting anything.
+    ///
+    /// Some failures are known before the first packet: an account that is not
+    /// signed in, a credential store that holds nothing for this backend. The
+    /// supervisor asks here before it spawns a worker, so such a start is
+    /// refused on the calling thread with the same error the start would have
+    /// ended with -- instead of costing a thread, an async runtime and a
+    /// session's worth of state to learn what a file read already knew.
+    ///
+    /// This is a shortcut, never a gate: an `Ok` here promises nothing, and
+    /// [`Self::start`] still decides.
+    fn preflight(&self, _config: &SessionConfig) -> Result<()> {
+        Ok(())
+    }
+
     /// Drain tasks retained by a cancelled start before destroying their runtime.
     /// Runs on the session worker, never the UI/control thread.
     async fn drain(&self) {}

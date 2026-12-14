@@ -314,10 +314,6 @@ public:
             Rml::Element* clicked = event.GetTargetElement();
             if (clicked && clicked->GetTagName() == "scrollbar")
                 return;
-            // The copy mark takes its own presses: a press on it copies the row
-            // and must not also start a selection behind it.
-            if (clicked && clicked->IsClassSet("log-copy-mark"))
-                return;
             host_button_down = true;
             Begin(index, Caret(row, XInside(event, row)));
             press_time = std::chrono::steady_clock::now();
@@ -338,52 +334,6 @@ public:
             Extend(index, Caret(row, XInside(event, row)));
             Apply();
         }
-    }
-
-    /// Where the copy mark belongs this frame, from the pointer the host passes
-    /// in -- called once per frame, before the page is updated.
-    ///
-    /// The mark is a button in all but name: two hairlines of a sheet of paper
-    /// at the row's right edge, which copy that one line when they are pressed,
-    /// and which go away with the pointer. It lives in the markup rather than in
-    /// a paint call because this layer has no second pass over the document -- a
-    /// row's contents are written by UpdateLogs() and drawn by RmlUi, and there
-    /// is nowhere in between to paint into.
-    ///
-    /// A mouse has a pointer that rests, so the mark follows the row under it. A
-    /// finger has none: it is either touching the page or not touching it at
-    /// all, so the mark appears when a press on a row is held (300ms, half of
-    /// the 550ms that turns the same press into a selection of the row) and goes
-    /// when the finger lifts. Both are the same rule -- "the row the pointer is
-    /// on" -- read from two different pointers.
-    ///
-    /// Returns true when the row changed, which is what makes the caller rewrite
-    /// the panel; a mark that does not move costs nothing.
-    bool TickCopyMark(Rml::Context* context, Rml::Element* panel)
-    {
-        int row = -1;
-        if (context && panel)
-        {
-            if (dragging && !moved && press_time.time_since_epoch().count() != 0 &&
-                std::chrono::steady_clock::now() - press_time >= std::chrono::milliseconds(300))
-                row = anchor_row;                       // a finger, held on a row
-            else if (!context->IsMouseInteracting() && !dragging)
-            {
-                Rml::Element* hovered = context->GetHoverElement();
-                for (Rml::Element* element = hovered; element && element != panel;
-                     element = element->GetParentNode())
-                {
-                    if (!element->IsClassSet("log-line"))
-                        continue;
-                    row = IndexOf(element);
-                    break;
-                }
-            }
-        }
-        if (row == copy_row)
-            return false;
-        copy_row = row;
-        return true;
     }
 
     /// Ends the gesture and takes what it covered.
@@ -420,24 +370,40 @@ private:
         dragging = false;
         host_button_down = false;
         const auto elapsed = std::chrono::steady_clock::now() - press_time;
-        if (!moved && elapsed >= std::chrono::milliseconds(550) && rows &&
-            anchor_row >= 0 && anchor_row < (int)rows->size()) {
-            // A stationary long press selects the complete row. A normal tap
-            // clears selection and a drag continues to select a range.
-            anchor_col = 0;
-            focus_row = anchor_row;
-            focus_col = CharacterCount((*rows)[(size_t)anchor_row].second);
-        } else if (focus_row == anchor_row && focus_col == anchor_col) {
+        const bool on_row = rows && anchor_row >= 0 && anchor_row < (int)rows->size();
+        if (!moved && on_row) {
+            // A press that did not travel is a click on a line, and a click on
+            // a line copies it: the line is what a reader takes out of a log,
+            // so the gesture that takes it is the one they already make. Held
+            // for half a second it also leaves the row selected, so it stays
+            // marked after the release.
+            const std::string& line = (*rows)[(size_t)anchor_row].second;
+            if (!line.empty()) {
+                fcae_rmlui::CopyToClipboard(line.c_str());
+                g_app.note_copy("Line copied");
+            }
+            if (elapsed >= std::chrono::milliseconds(550)) {
+                anchor_col = 0;
+                focus_row = anchor_row;
+                focus_col = CharacterCount(line);
+                Apply();
+            } else {
+                Clear();
+            }
+            return;
+        }
+        if (focus_row == anchor_row && focus_col == anchor_col) {
             Clear();
             return;
         }
         Apply();
-        copied = Selected();
-        if (!copied.empty())
-        {
-            // Do not copy a trailing empty line after a range ending at row start.
-            while (!copied.empty() && copied.back() == '\n') copied.pop_back();
-            if (!copied.empty()) fcae_rmlui::CopyToClipboard(copied.c_str());
+        std::string picked = Selected();
+        // Do not copy a trailing empty line after a range ending at row start.
+        while (!picked.empty() && picked.back() == '\n') picked.pop_back();
+        if (!picked.empty()) {
+            fcae_rmlui::CopyToClipboard(picked.c_str());
+            const int count = std::abs(focus_row - anchor_row) + 1;
+            g_app.note_copy(count == 1 ? "Line copied" : "%d lines copied", count);
         }
     }
 
@@ -449,13 +415,6 @@ public:
     bool host_button_down = false;
     int anchor_row = -1, anchor_col = 0;
     int focus_row = -1, focus_col = 0;
-    /// What the last gesture copied, so the footer can say so next to the
-    /// buttons the way the Dear ImGui page does.
-    std::string copied;
-    /// The row the copy mark is on, or -1. Read by UpdateLogs(), which writes the
-    /// mark into the markup it is building.
-    int copy_row = -1;
-
 private:
     void Clear()
     {
@@ -718,36 +677,7 @@ public:
             s_log_wheel_frames = 0;
             return;
         }
-        Rml::Element* target = event.GetTargetElement();
-        // The copy mark on a log row: the press belongs to it, not to the
-        // selection under it. Only the mark itself or its own box counts -- it
-        // has no children, and walking further up would turn the whole panel
-        // into a copy button.
-        if (target && target->IsClassSet("log-copy-mark"))
-        {
-            for (Rml::Element* row = target->GetParentNode(); row; row = row->GetParentNode())
-            {
-                if (!row->IsClassSet("log-line"))
-                    continue;
-                Rml::ElementList kids;
-                row->GetElementsByClassName(kids, "log-text");
-                const Rml::String line = kids.empty() ? Rml::String() : kids[0]->GetInnerRML();
-                if (!line.empty())
-                {
-                    fcae_rmlui::CopyToClipboard(line.c_str());
-                    if (Rml::Element* status = document ? document->GetElementById("log-follow") : nullptr)
-                    {
-                        status->SetInnerRML("copied");
-                        status->SetClass("copied", true);
-                    }
-                }
-                event.StopPropagation();
-                ui_request_redraw();
-                return;
-            }
-            return;
-        }
-        Rml::Element* button = target;
+        Rml::Element* button = event.GetTargetElement();
         while (button && button->GetId() != "log-clear" && button->GetId() != "log-copy"
                && button->GetId() != "auto-scroll")
             button = button->GetParentNode();
@@ -771,11 +701,7 @@ public:
         if (text.empty())
             return;
         fcae_rmlui::CopyToClipboard(text.c_str());
-        if (Rml::Element* status = document ? document->GetElementById("log-follow") : nullptr)
-        {
-            status->SetInnerRML("copied");
-            status->SetClass("copied", true);
-        }
+        g_app.note_copy("Copied!");
         ui_request_redraw();
     }
 
@@ -3950,6 +3876,26 @@ void UpdateActivity(Rml::ElementDocument* document)
 
 void UpdateLogFooter(Rml::ElementDocument* document, size_t total);
 
+// What the page just copied, said once beside the switch and then faded out,
+// the way the Dear ImGui page does it. The text is written only when it
+// changes -- rewriting an unchanged text node every frame leaves it unlaid
+// out -- while the opacity is this frame's, so the fade is smooth.
+void UpdateCopyStatus(Rml::ElementDocument* document)
+{
+    Rml::Element* status = document ? document->GetElementById("log-copied") : nullptr;
+    if (!status)
+        return;
+    const float alpha = g_app.copy_status_alpha();
+    if (alpha <= 0.0f) {
+        if (!status->GetInnerRML().empty()) status->SetInnerRML("");
+        return;
+    }
+    const Rml::String text(g_app.copy_status);
+    if (status->GetInnerRML() != text) status->SetInnerRML(text);
+    status->SetProperty(Rml::PropertyId::Opacity, Rml::Property(alpha, Rml::Unit::NUMBER));
+    ui_request_redraw();
+}
+
 void ScrollLogToTail(Rml::Element* panel)
 {
     if (!panel)
@@ -4055,15 +4001,10 @@ void UpdateLogs(Rml::ElementDocument* document, LogSelection* selection)
     // and the selection listener attached to nothing.
     static uint64_t rendered_revision = ~0ull;
     static Rml::ElementDocument* rendered_document = nullptr;
-    // The copy mark is the second reason to rebuild: it moves as the pointer
-    // moves, and a row that is already on screen still has to gain or lose it.
-    static bool mark_rendered = false;
-    const bool mark_now = selection && selection->copy_row >= 0;
-    if (revision == rendered_revision && document == rendered_document && mark_now == mark_rendered)
+    if (revision == rendered_revision && document == rendered_document)
         return;
     rendered_revision = revision;
     rendered_document = document;
-    mark_rendered = mark_now;
 
     // One <div class="log-line"> per entry, so the panel scrolls like a list.
     // Log text is data: it is escaped so a message containing markup stays text.
@@ -4085,35 +4026,6 @@ void UpdateLogs(Rml::ElementDocument* document, LogSelection* selection)
         markup += "</span><span class=\"log-text\">";
         markup += escaped;
         markup += "</span></div>";
-    }
-    // The copy mark belongs to the row the pointer was last seen over. It is put
-    // in the same build as the rows -- it is markup, not paint -- and the
-    // selection host is the only part of this file that watches the pointer.
-    if (selection && selection->copy_row >= 0 && selection->copy_row < (int)lines.size())
-    {
-        // Placed by walking the rows of the markup just built: the row order is
-        // the line order, which is what the selection already indexes by. The
-        // mark goes before the closing tag of the row it belongs to, positioned
-        // at the row's right edge by the stylesheet.
-        const std::string needle = "<div class=\"log-line\">";
-        size_t cursor = 0;
-        int row = 0;
-        while (cursor < markup.size() && row <= selection->copy_row)
-        {
-            const size_t start = markup.find(needle, cursor);
-            if (start == Rml::String::npos)
-                break;
-            const size_t end = markup.find("</div>", start);
-            if (end == Rml::String::npos)
-                break;
-            if (row == selection->copy_row)
-            {
-                markup.insert(end, "<span class=\"log-copy-mark\" aria-label=\"Copy this line\"></span>");
-                break;
-            }
-            cursor = end + 6;
-            ++row;
-        }
     }
     panel->SetInnerRML(markup);
 
@@ -4436,16 +4348,7 @@ void Frame(double delta_time)
     // left to an event. A pointer that is not down is the answer either way,
     // and it is the same answer for a finger and for a mouse.
     if (g_state.page == 2)
-    {
         g_host.pages.LogSelectionHost().Tick(g_host.context->IsMouseInteracting());
-        // Where the copy mark belongs, from the pointer this frame. The panel is
-        // rebuilt below in UpdateLogs() when it moves, which is the same pass
-        // that writes the rows it sits on.
-        if (Rml::ElementDocument* document = g_host.pages.Get())
-            if (g_host.pages.LogSelectionHost().TickCopyMark(
-                    g_host.context, document->GetElementById("log-panel")))
-                ui_request_redraw();
-    }
 
     // Content first, layout second.
     //
@@ -4554,7 +4457,10 @@ void Frame(double delta_time)
             // closed until the Info button is pressed.
             UpdateConnectionInfo(document, g_host.pages.InfoOpen());
             break;
-        case 2: UpdateLogs(document, &g_host.pages.LogSelectionHost()); break;
+        case 2:
+            UpdateLogs(document, &g_host.pages.LogSelectionHost());
+            UpdateCopyStatus(document);
+            break;
         default: break;
         }
     }

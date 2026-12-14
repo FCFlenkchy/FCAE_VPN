@@ -122,6 +122,22 @@ impl Backend for FirefoxBackend {
         }
     }
 
+    /// The account this start would run on, resolved without starting
+    /// anything.
+    ///
+    /// A Firefox route with no signed-in account fails the same way every
+    /// time, and it fails on the first thing the engine does: reading the
+    /// account store. Answering that here keeps a connect that cannot work --
+    /// and every candidate of an Auto sweep that uses this backend -- from
+    /// spawning a session worker to discover it.
+    fn preflight(&self, config: &fcae_runtime::config::SessionConfig) -> Result<()> {
+        let data_dir = PathBuf::from(config.data_dir.clone().unwrap_or_else(|| "fcae-data".into()));
+        fcae_firefox::AccountStore::new(data_dir)
+            .and_then(|store| store.resolve(config.firefox.account_id.as_deref()))
+            .map(|_| ())
+            .map_err(engine_error)
+    }
+
     async fn start(&self, cx: BackendContext) -> Result<Box<dyn BackendHandle>> {
         let config = cx.config.clone();
         if config.routing.rules_file.is_some() || !config.routing.direct.is_empty() || !config.routing.block.is_empty() {
@@ -182,8 +198,7 @@ impl Backend for FirefoxBackend {
             .await
             .map_err(|error| {
                 log::error!("[firefox] connection startup failed: {error}");
-                if error.is_transient() { CoreError::StartFailed(error.to_string()) }
-                else { CoreError::InvalidConfig(error.to_string()) }
+                engine_error(error)
             })?;
         let peers = engine.peers();
         let peer_ip = (!peers.selected.is_empty()).then(|| {
@@ -206,6 +221,13 @@ impl Backend for FirefoxBackend {
             rates: parking_lot::Mutex::new(RateSample { at: Instant::now(), rx: 0, tx: 0, rates: (0, 0) }),
         }))
     }
+}
+
+/// How an engine error reads to the session: a transient one may be retried,
+/// anything else is something the user has to fix first.
+fn engine_error(error: fcae_firefox::FirefoxError) -> CoreError {
+    if error.is_transient() { CoreError::StartFailed(error.to_string()) }
+    else { CoreError::InvalidConfig(error.to_string()) }
 }
 
 fn parse_bind(host: &str, port: u16) -> Result<SocketAddr> {

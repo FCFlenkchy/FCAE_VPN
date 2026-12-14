@@ -506,6 +506,12 @@ impl Supervisor {
                 drain_backends.push(downstream);
             }
         }
+        // A start that cannot work is refused here, on the caller's thread:
+        // a backend that already knows why (no account, nothing signed in)
+        // says so before a worker exists to attempt it.
+        for provider in &drain_backends {
+            provider.preflight(&config)?;
+        }
         for provider in &drain_backends {
             provider.recover_stale_state();
         }

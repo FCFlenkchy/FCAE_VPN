@@ -949,6 +949,14 @@ input.text-field.narrow {
 	margin: 0 14dp 0 10dp;
 }
 
+/* What the page just copied, in the same green the Dear ImGui page uses for
+   it. The host owns the opacity, which is what fades the word out. */
+#log-toolbar #log-copied {
+	font-size: 14dp;
+	color: #4de66a;
+	opacity: 0;
+}
+
 .tool-button {
 	display: block;
 	height: 32dp;
@@ -1046,6 +1054,10 @@ input.text-field.narrow {
    host, which marks the rows it covers. */
 .log-line { position: relative; }
 
+/* A row is a control: a click on it copies that line, so it answers the
+   pointer the way every other control on the page does. */
+.log-line:hover { background: rgba(77, 156, 245, 15%); cursor: pointer; }
+
 /* The selection itself: a band positioned over the characters that are
    selected, drawn behind them. Its left and width are set by the host, which is
    the only code that knows where a character starts in a line. */
@@ -1060,30 +1072,6 @@ input.text-field.narrow {
 }
 
 .log-line.err .text, .log-line.err .log-text { color: #ffb3ac; }
-
-/* The copy mark: a sheet of paper at the row's right edge, while the pointer is
-   over the row. It is drawn from two borders rather than from a glyph, because
-   the document's font is the log's monospace face, which has no such character
-   -- and RmlUi has no icon font here. Pressing it copies the whole line, which
-   is the one thing a reader wants from a log they cannot select with a finger
-   drag (that drag scrolls, see LogSelection). #log-panel is the positioned
-   ancestor the rows are inside, so the mark stays put while the panel scrolls. */
-.log-line .log-copy-mark {
-	display: block;
-	/* RmlUi draws a box's border inside its box, so 16dp of box is 13dp of
-	   paper; the two innermost corners are rounded, like the mark the Dear ImGui
-	   page draws with AddRect. */
-	position: absolute;
-	right: 6dp;
-	top: 4dp;
-	width: 16dp;
-	height: 16dp;
-	box-sizing: border-box;
-	border: 1.5dp solid #7f93b0;
-	border-radius: 3dp;
-	cursor: pointer;
-}
-.log-line .log-copy-mark:hover { border-color: #9cc8ff; background: rgba(77, 156, 245, 22%); }
 
 #log-footer {
 	display: flex;

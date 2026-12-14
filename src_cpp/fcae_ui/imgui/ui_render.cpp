@@ -267,8 +267,8 @@ struct LogSelection
     float focus_x = 0.0f;
     bool dragging = false;
     /// True between the press and the release. Distinct from `dragging`: a
-    /// press on a row and letting go without moving is a click, which clears
-    /// the selection rather than copying one character.
+    /// press on a row and letting go without moving is a click, which copies
+    /// that line rather than selecting one character of it.
     bool pressed = false;
 
     bool empty() const { return anchor_row < 0 || focus_row < 0; }
@@ -296,6 +296,9 @@ struct LogSelection
 };
 
 static LogSelection s_log_selection;
+// A double click takes the word under the pointer, so the release that ends it
+// must not also take the line the way a click does.
+static bool s_log_word_taken = false;
 #if defined(FCAE_UI_TESTING)
 static ImVec2 s_preview_latest_pos(-1, -1);
 bool fcae_preview_latest_button(float* x, float* y) {
@@ -10593,9 +10596,14 @@ void render_ui() {
             // beats one two hundred pixels away from it.
             if (fcae::Switch("Auto scroll", &g_app.auto_scroll))
                 follow_tail = g_app.auto_scroll;
-            if (g_app.copy_status[0]) {
+            // What was just copied is said once, then fades: held long enough
+            // to be read, eased out over a few frames, and gone. The redraw is
+            // kept alive for as long as there is something left to fade.
+            const float copied = g_app.copy_status_alpha();
+            if (copied > 0.0f) {
                 ImGui::SameLine(0, 12);
-                UiText::TextColoredWrapped(ImVec4(0.3f, 0.9f, 0.4f, 1.0f), "%s", g_app.copy_status);
+                UiText::TextColoredWrapped(ImVec4(0.3f, 0.9f, 0.4f, copied), "%s", g_app.copy_status);
+                ui_request_redraw();
             }
             ImGui::Spacing();
 
@@ -10679,7 +10687,7 @@ void render_ui() {
                             s_log_selection, logs_snapshot, ImGui::GetFont(), ImGui::GetFontSize());
                         if (!picked.empty()) {
                             ImGui::SetClipboardText(picked.c_str());
-                            snprintf(g_app.copy_status, sizeof(g_app.copy_status), "Selection copied");
+                            g_app.note_copy("Selection copied");
                             ui_request_redraw();
                         }
                     }
@@ -10753,8 +10761,10 @@ void render_ui() {
                     // panel its sideways scroll.
                     const float row_span = ImMax(ImMax(ImGui::GetContentRegionAvail().x, 1.0f), wide_px);
                     ImGui::PushStyleColor(ImGuiCol_Header, IM_COL32(0, 0, 0, 0));
-                    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, IM_COL32(255, 255, 255, 10));
-                    ImGui::PushStyleColor(ImGuiCol_HeaderActive, IM_COL32(255, 255, 255, 16));
+                    // The row answers the pointer, because it is a control now:
+                    // a click on it copies the line.
+                    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, IM_COL32(77, 156, 245, 38));
+                    ImGui::PushStyleColor(ImGuiCol_HeaderActive, IM_COL32(77, 156, 245, 64));
                     ImGui::Selectable("##row", false, ImGuiSelectableFlags_AllowOverlap,
                                       ImVec2(row_span, row_h));
                     ImGui::PopStyleColor(3);
@@ -10762,40 +10772,11 @@ void render_ui() {
                     const bool row_active = ImGui::IsItemActive();
                     const ImGuiIO& lio = ImGui::GetIO();
 
-                    // The copy mark, at the row's right edge while the pointer is
-                    // over the row. It is hit-tested by hand rather than
-                    // submitted as a widget: the row's Selectable owns the whole
-                    // row and has already taken this frame's press, so an item
-                    // added after it could be drawn but never pressed. A mouse
-                    // sees the mark under its pointer; a finger, which has no
-                    // resting pointer, sees it on the row it is holding -- the
-                    // same press that selects a line, 300ms before it does.
-                    const float mark_size = ImGui::GetTextLineHeight() * 0.78f;
-                    const float mark_right = ImGui::GetWindowPos().x + ImGui::GetWindowSize().x
-                        - ImGui::GetStyle().ScrollbarSize - 4.0f;
-                    const ImVec2 mark_min(mark_right - mark_size,
-                        row_min.y + (row_h - mark_size) * 0.5f);
-                    const ImRect mark_rect(mark_min, ImVec2(mark_min.x + mark_size, mark_min.y + mark_size));
-                    const bool holding_row = ImGui::IsMouseDown(0)
-                        && lio.MouseDownDuration[0] >= 0.30f && s_log_selection.anchor_row == i;
-                    const bool mark_visible = row_h >= mark_size
-                        && (row_hovered || (holding_row && s_log_selection.pressed));
-                    const bool mark_hot = mark_visible && mark_rect.Contains(lio.MousePos);
-                    if (mark_hot) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                    if (mark_visible)
-                        UiText::Detail::DrawCopyMark(ImGui::GetWindowDrawList(), mark_min, mark_size,
-                            mark_hot ? IM_COL32(156, 200, 255, 255) : IM_COL32(127, 147, 176, 255));
-                    // The press belongs to the mark, not to the line under it:
-                    // the line is copied once, and no selection starts.
-                    if (mark_hot && ImGui::IsMouseClicked(0)) {
-                        ImGui::SetClipboardText(msg.c_str());
-                        snprintf(g_app.copy_status, sizeof(g_app.copy_status), "Line copied");
-                        s_log_selection.clear();
-                        ui_request_redraw();
-                        ImGui::PopID();
-                        ImGui::PopStyleColor();
-                        continue;
-                    }
+                    // The row is its own copy control: a press that does not
+                    // travel takes the line when it is released. There is no
+                    // separate mark to aim at, which is the whole point on a
+                    // phone, where a finger has no resting pointer to aim with.
+                    if (row_hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
 
                     // The character under the pointer, measured inside the row.
                     const float caret_x = lio.MousePos.x - row_min.x;
@@ -10837,10 +10818,11 @@ void render_ui() {
                     // button is down, whichever row is under the pointer is its
                     // moving end. `pressed` keeps the press from being restarted
                     // by the next row in the same frame.
-                    if (row_hovered && !mark_hot && ImGui::IsMouseClicked(0) && !s_log_selection.pressed) {
+                    if (row_hovered && ImGui::IsMouseClicked(0) && !s_log_selection.pressed) {
                         s_log_selection.begin(i, caret_x);
                         s_log_selection.pressed = true;
                         s_log_selection.dragging = false;
+                        s_log_word_taken = false;
                     }
                     if (s_log_selection.pressed && (row_hovered || row_active)) {
                         s_log_selection.extend(i, caret_x);
@@ -10863,18 +10845,19 @@ void render_ui() {
                         while (hi < shown.size() && word(shown[hi])) ++hi;
                         if (hi > lo) {
                             ImGui::SetClipboardText(shown.substr(lo, hi - lo).c_str());
-                            snprintf(g_app.copy_status, sizeof(g_app.copy_status), "Word copied");
+                            g_app.note_copy("Word copied");
+                            s_log_word_taken = true;
                         }
                     }
                     if (ImGui::BeginPopupContextItem("log_ctx")) {
                         if (ImGui::MenuItem("Copy line")) {
                             ImGui::SetClipboardText(msg.c_str());
-                            snprintf(g_app.copy_status, sizeof(g_app.copy_status), "Line copied");
+                            g_app.note_copy("Line copied");
                         }
                         if (ImGui::MenuItem("Copy all")) {
                             std::string all = g_app.logs_as_text();
                             ImGui::SetClipboardText(all.c_str());
-                            snprintf(g_app.copy_status, sizeof(g_app.copy_status), "Copied!");
+                            g_app.note_copy("Copied!");
                         }
                         ImGui::EndPopup();
                     }
@@ -10891,14 +10874,31 @@ void render_ui() {
             if (s_log_selection.pressed && !ImGui::IsMouseDown(0)) {
                 s_log_selection.pressed = false;
                 const ImGuiIO& pointer_io = ImGui::GetIO();
-                if (!s_log_selection.dragging && pointer_io.MouseDownDurationPrev[0] >= 0.55f &&
-                    pointer_io.MouseDragMaxDistanceSqr[0] < 64.0f && s_log_selection.anchor_row >= 0 &&
-                    s_log_selection.anchor_row < (int)logs_snapshot.size()) {
-                    s_log_selection.focus_row = s_log_selection.anchor_row;
-                    s_log_selection.anchor_x = 0.0f;
-                    s_log_selection.focus_x = FLT_MAX;
-                    s_log_selection.dragging = true;
+                const int row = s_log_selection.anchor_row;
+                const bool on_row = row >= 0 && row < (int)logs_snapshot.size();
+                // A press that did not travel is a click on a line, and a click
+                // on a line copies it: the line is what a reader takes out of a
+                // log, so the gesture that takes it is the one they already
+                // make. Held for half a second it becomes a selection of the
+                // whole row instead, which stays marked and copies on release.
+                if (!s_log_selection.dragging && !s_log_word_taken && on_row &&
+                    pointer_io.MouseDragMaxDistanceSqr[0] < 64.0f) {
+                    if (pointer_io.MouseDownDurationPrev[0] < 0.55f) {
+                        const std::string& line = logs_snapshot[(size_t)row].second;
+                        if (!line.empty()) {
+                            ImGui::SetClipboardText(line.c_str());
+                            g_app.note_copy("Line copied");
+                            ui_request_redraw();
+                        }
+                        s_log_selection.clear();
+                    } else {
+                        s_log_selection.focus_row = row;
+                        s_log_selection.anchor_x = 0.0f;
+                        s_log_selection.focus_x = FLT_MAX;
+                        s_log_selection.dragging = true;
+                    }
                 }
+                s_log_word_taken = false;
                 if (s_log_selection.dragging) {
                     const std::string picked = log_selection_text(
                         s_log_selection, logs_snapshot, ImGui::GetFont(), ImGui::GetFontSize());
@@ -10907,8 +10907,7 @@ void render_ui() {
                     s_log_selection.ordered(r0, x0, r1, x1);
                     if (!picked.empty()) {
                         ImGui::SetClipboardText(picked.c_str());
-                        snprintf(g_app.copy_status, sizeof(g_app.copy_status),
-                                 "%d line%s copied", r1 - r0 + 1, r1 == r0 ? "" : "s");
+                        g_app.note_copy(r1 == r0 ? "Line copied" : "%d lines copied", r1 - r0 + 1);
                         ui_request_redraw();
                     }
                 }
@@ -10953,7 +10952,7 @@ void render_ui() {
                 if (fcae::Button("Copy##log_copyall")) {
                     std::string all = g_app.logs_as_text();
                     ImGui::SetClipboardText(all.c_str());
-                    snprintf(g_app.copy_status, sizeof(g_app.copy_status), "%s", "Copied!");
+                    g_app.note_copy("Copied!");
                 }
                 UiText::ItemTooltip("Copy all log lines");
                 ImGui::SameLine(0, gap);

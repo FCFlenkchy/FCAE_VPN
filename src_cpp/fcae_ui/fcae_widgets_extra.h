@@ -159,8 +159,13 @@ inline bool RadioButton(const char* label, int* v, int v_button) {
 /// because a settings slider that cannot be tabbed to or typed into is a
 /// decoration, not a control. Only the drawing is replaced: the stock one's
 /// filled frame and rectangular grab are what read as dated next to the rest
-/// of the page. The value is still printed over the track, in the caller's
-/// format, exactly where the stock widget prints it.
+/// of the page.
+///
+/// The value is read, not dragged, so it is not printed across the track the
+/// way the stock widget prints it: a number over the middle of a thin track
+/// and a round thumb crosses both. It has a column of its own at the right of
+/// the frame, as wide as the widest value the range can format, so it never
+/// moves while the value changes and the thumb never runs under it.
 inline bool SliderInt(const char* label, int* v, int v_min, int v_max, const char* format = "%d",
                       ImGuiSliderFlags flags = 0) {
     const UiText::FieldStyle field;
@@ -179,15 +184,33 @@ inline bool SliderInt(const char* label, int* v, int v_min, int v_max, const cha
                           detail::Offset(window->DC.CursorPos, w, label_size.y + style.FramePadding.y * 2.0f));
     const ImRect total_bb(frame_bb.Min,
                           detail::Offset(frame_bb.Max, label_size.x > 0.0f ? style.ItemInnerSpacing.x + label_size.x : 0.0f, 0.0f));
-
-    const bool temp_input_allowed = (flags & ImGuiSliderFlags_NoInput) == 0;
-    ImGui::ItemSize(total_bb, style.FramePadding.y);
-    if (!ImGui::ItemAdd(total_bb, id, &frame_bb, temp_input_allowed ? ImGuiItemFlags_Inputable : 0))
-        return false;
     if (format == nullptr)
         format = "%d";
 
-    const bool hovered = ImGui::ItemHoverable(frame_bb, id, g.LastItemData.ItemFlags);
+    char value_buf[64];
+    const char* value_buf_end = value_buf + ImGui::DataTypeFormatString(value_buf, IM_COUNTOF(value_buf),
+                                                                        ImGuiDataType_S32, v, format);
+    char bound_buf[64];
+    const float readout_w = detail::MaxF(
+        ImGui::CalcTextSize(value_buf, value_buf_end).x,
+        detail::MaxF(ImGui::CalcTextSize(bound_buf, bound_buf + ImGui::DataTypeFormatString(
+                                             bound_buf, IM_COUNTOF(bound_buf), ImGuiDataType_S32, &v_min, format)).x,
+                     ImGui::CalcTextSize(bound_buf, bound_buf + ImGui::DataTypeFormatString(
+                                             bound_buf, IM_COUNTOF(bound_buf), ImGuiDataType_S32, &v_max, format)).x));
+    const float thumb_reach = frame_bb.GetHeight() * 0.46f;
+    ImRect slider_bb(frame_bb.Min, detail::Offset(frame_bb.Max, -readout_w - thumb_reach - 3.0f, 0.0f));
+    // A slider too narrow to spare a column keeps the whole frame for the
+    // track, and the value goes back over it -- all a slider that small can do.
+    const bool readout = slider_bb.GetWidth() >= frame_bb.GetHeight() * 2.0f;
+    if (!readout)
+        slider_bb = frame_bb;
+
+    const bool temp_input_allowed = (flags & ImGuiSliderFlags_NoInput) == 0;
+    ImGui::ItemSize(total_bb, style.FramePadding.y);
+    if (!ImGui::ItemAdd(total_bb, id, &slider_bb, temp_input_allowed ? ImGuiItemFlags_Inputable : 0))
+        return false;
+
+    const bool hovered = ImGui::ItemHoverable(slider_bb, id, g.LastItemData.ItemFlags);
     bool temp_input_is_active = temp_input_allowed && ImGui::TempInputIsActive(id);
     if (!temp_input_is_active)
     {
@@ -217,10 +240,10 @@ inline bool SliderInt(const char* label, int* v, int v_min, int v_max, const cha
                                       clamp_enabled ? &v_min : nullptr, clamp_enabled ? &v_max : nullptr);
     }
 
-    ImGui::RenderNavCursor(frame_bb, id);
+    ImGui::RenderNavCursor(slider_bb, id);
 
     ImRect grab_bb;
-    const bool value_changed = ImGui::SliderBehavior(frame_bb, id, ImGuiDataType_S32, v, &v_min, &v_max,
+    const bool value_changed = ImGui::SliderBehavior(slider_bb, id, ImGuiDataType_S32, v, &v_min, &v_max,
                                                      format, flags, &grab_bb);
     if (value_changed)
         ImGui::MarkItemEdited(id);
@@ -230,12 +253,12 @@ inline bool SliderInt(const char* label, int* v, int v_min, int v_max, const cha
     ImDrawList* draw = window->DrawList;
     const float center_y = frame_bb.GetCenter().y;
     const float track_h = detail::MaxF(4.0f, frame_bb.GetHeight() * 0.26f);
-    const ImRect track_bb(ImVec2(frame_bb.Min.x, center_y - track_h * 0.5f),
-                          ImVec2(frame_bb.Max.x, center_y + track_h * 0.5f));
+    const ImRect track_bb(ImVec2(slider_bb.Min.x, center_y - track_h * 0.5f),
+                          ImVec2(slider_bb.Max.x, center_y + track_h * 0.5f));
     draw->AddRectFilled(track_bb.Min, track_bb.Max,
                         disabled ? detail::Track() : (active || hovered ? detail::TrackHover() : detail::Track()),
                         track_h * 0.5f);
-    const float grab_x = grab_bb.Max.x > grab_bb.Min.x ? grab_bb.GetCenter().x : frame_bb.Min.x;
+    const float grab_x = grab_bb.Max.x > grab_bb.Min.x ? grab_bb.GetCenter().x : slider_bb.Min.x;
     if (!disabled && grab_x > track_bb.Min.x)
         draw->AddRectFilled(track_bb.Min, ImVec2(grab_x, track_bb.Max.y),
                             active ? detail::AccentLow() : (hovered ? detail::AccentHover() : detail::Accent()),
@@ -244,14 +267,19 @@ inline bool SliderInt(const char* label, int* v, int v_min, int v_max, const cha
     draw->AddCircleFilled(ImVec2(grab_x, center_y), thumb_r,
                           disabled ? detail::InkFaint() : detail::KnobOff(), 32);
     draw->AddCircle(ImVec2(grab_x, center_y), thumb_r,
-                    disabled || !active && !hovered ? detail::Outline() : detail::AccentEdge(), 32, 1.5f);
+                    (disabled || (!active && !hovered)) ? detail::Outline() : detail::AccentEdge(), 32, 1.5f);
 
-    char value_buf[64];
-    const char* value_buf_end = value_buf + ImGui::DataTypeFormatString(value_buf, IM_COUNTOF(value_buf),
-                                                                        ImGuiDataType_S32, v, format);
     if (g.LogEnabled)
         ImGui::LogSetNextTextDecoration("{", "}");
-    ImGui::RenderTextClipped(frame_bb.Min, frame_bb.Max, value_buf, value_buf_end, nullptr, ImVec2(0.5f, 0.5f));
+    if (readout) {
+        const ImU32 ink = disabled ? detail::InkFaint() : (active || hovered ? detail::KnobOff() : detail::InkMuted());
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(ink));
+        ImGui::RenderTextClipped(ImVec2(frame_bb.Max.x - readout_w, frame_bb.Min.y), frame_bb.Max,
+                                 value_buf, value_buf_end, nullptr, ImVec2(1.0f, 0.5f));
+        ImGui::PopStyleColor();
+    } else {
+        ImGui::RenderTextClipped(frame_bb.Min, frame_bb.Max, value_buf, value_buf_end, nullptr, ImVec2(0.5f, 0.5f));
+    }
 
     if (label_size.x > 0.0f)
         ImGui::RenderText(ImVec2(frame_bb.Max.x + style.ItemInnerSpacing.x, frame_bb.Min.y + style.FramePadding.y),

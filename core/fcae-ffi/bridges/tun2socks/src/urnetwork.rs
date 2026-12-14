@@ -89,6 +89,54 @@ fn call(request: &str) -> std::result::Result<Value, String> {
 pub fn register() {
     fcae_runtime::registry::register(FcaeBackend::URnetwork, || Arc::new(UrBackend));
 }
+
+/// One device transition at a time.
+///
+/// A URnetwork device is closed by one synchronous Go call that waits for the
+/// device itself, so a shutdown outlives whatever asked for it as soon as that
+/// caller stops waiting first. A start that overlaps it re-points the
+/// process-global egress seam and opens its listeners while the previous
+/// device is still tearing its own down. Every start, stop and stop-all takes
+/// this gate, and a start waits here for a shutdown that is still completing
+/// instead of racing it.
+struct Transition {
+    busy: parking_lot::Mutex<bool>,
+    idle: parking_lot::Condvar,
+}
+static TRANSITION: OnceLock<Transition> = OnceLock::new();
+fn transition() -> &'static Transition {
+    TRANSITION.get_or_init(|| Transition {
+        busy: parking_lot::Mutex::new(false),
+        idle: parking_lot::Condvar::new(),
+    })
+}
+/// Held for the length of one Go call that starts or stops a device.
+struct TransitionGuard(&'static Transition);
+impl Transition {
+    fn enter(&self) -> TransitionGuard {
+        let mut busy = self.busy.lock();
+        while *busy {
+            self.idle.wait(&mut busy);
+        }
+        *busy = true;
+        TransitionGuard(transition())
+    }
+}
+impl Drop for TransitionGuard {
+    fn drop(&mut self) {
+        *self.0.busy.lock() = false;
+        self.0.idle.notify_all();
+    }
+}
+
+/// How long a device may take to close.
+///
+/// The Go side bounds its own wait for the device at ten seconds. The
+/// session's stop budget is a quarter of a second -- shorter than a normal
+/// close -- so a stop that waited only that long reported every URnetwork
+/// disconnect as a hop that "did not release its engine", and left the
+/// shutdown running with nothing tracking it.
+const SHUTDOWN_BUDGET: Duration = Duration::from_secs(12);
 // The supervisor reclaims every registered backend on every disconnect. An
 // unused URnetwork backend has no sessions to stop, so do not cross into Go
 // merely to ask it to stop an empty session map. Never reset this bit: after
@@ -103,6 +151,7 @@ impl Backend for UrBackend {
     }
     fn reclaim_blocking(&self) {
         if SESSION_START_ATTEMPTED.load(Ordering::Acquire) {
+            let _transition = transition().enter();
             let _ = call(r#"{"op":"stop-all"}"#);
         }
     }
@@ -154,6 +203,7 @@ impl Backend for UrBackend {
         // cancelled before the native request returns.
         SESSION_START_ATTEMPTED.store(true, Ordering::Release);
         let handle = tokio::task::spawn_blocking(move || {
+            let _transition = transition().enter();
             let v = call(&request).map_err(CoreError::StartFailed)?;
             let id = v.get("id").and_then(Value::as_u64).ok_or_else(|| {
                 CoreError::StartFailed("URnetwork did not allocate an instance".into())
@@ -208,6 +258,7 @@ impl UrHandle {
             let _ = std::thread::Builder::new()
                 .name("urnetwork-stop".into())
                 .spawn(move || {
+                    let _transition = transition().enter();
                     let _ = call(&json!({"op":"stop","id":id}).to_string());
                 });
         }
@@ -236,13 +287,15 @@ impl BackendHandle for UrHandle {
         if !self.stopped.swap(true, Ordering::AcqRel) {
             let id = self.id;
             let worker = tokio::task::spawn_blocking(move || {
+                let _transition = transition().enter();
                 call(&json!({"op":"stop","id":id}).to_string())
             });
-            tokio::time::timeout(timeout, worker)
+            // A close that outlives even this budget keeps the transition gate
+            // until it returns, so the next start waits for it.
+            let budget = timeout.max(SHUTDOWN_BUDGET);
+            tokio::time::timeout(budget, worker)
                 .await
-                .map_err(|_| {
-                    CoreError::StartFailed("URnetwork shutdown is still completing".into())
-                })?
+                .map_err(|_| CoreError::Timeout(budget))?
                 .map_err(|_| CoreError::StartFailed("URnetwork shutdown worker failed".into()))?
                 .map_err(CoreError::StartFailed)?;
         }
