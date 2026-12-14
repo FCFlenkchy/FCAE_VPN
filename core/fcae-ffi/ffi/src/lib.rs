@@ -1816,28 +1816,51 @@ fn test_route_config(mut candidate: config::SessionConfig) -> Result<Option<u32>
         }
     }
     let psiphon_route = route_engines(&candidate).contains(&FcaeBackend::Psiphon);
-    if psiphon_route {
-        if let Ok(rt) = runtime() {
+    if let Ok(rt) = runtime() {
+        // A session in the slot that has not published its listener yet
+        // cannot answer a probe, and an engine started beside it is how a
+        // test once took the live tunnel down with its own teardown. Every
+        // single-test caller checks this state before pressing; this is the
+        // backstop for the gap between that check and this start -- a batch
+        // reads the state once per profile, and a session can come up in
+        // between. The numbers stay as they were.
+        if matches!(live_session_listener(rt), LiveListener::Starting) {
+            return Err(CoreError::StartFailed(
+                "the tunnel is still coming up, so there is nothing to test through yet".into(),
+            ));
+        }
+        if psiphon_route {
             // Psiphon is one controller per process, on every platform. Beside
             // the live one a second start is refused by the shim on desktop,
             // and on Android the host answers a new attach by stopping the
             // binding the tunnel is on. Neither is a test's to do: it is
-            // refused here, and the tunnel the user is on is left alone.
+            // refused here, and the tunnel the user is on is left alone. The
+            // connected route itself never lands here -- the caller measures
+            // it through the live listener, one generate-204 through the
+            // tunnel that is already up.
             if rt.supervisor.live_config().is_some_and(|live| route_engines(&live).contains(&FcaeBackend::Psiphon)) {
                 return Err(CoreError::StartFailed(
                     "the live tunnel already runs Psiphon, and one process carries one Psiphon tunnel; \
-                     disconnect to test a different Psiphon route".into(),
+                     the connected route is tested through it, so disconnect to test a different Psiphon route".into(),
                 ));
             }
             // On Android the tunnel core is out of this process's reach: it
-            // lives in the app's VPN service, which only a connected session
-            // owns and which is what turns an attach request into a tunnel.
-            // With no session there is nothing to ask, so say so instead of
-            // waiting for a port nobody was told to bind.
-            if cfg!(target_os = "android") && !rt.supervisor.session_attached() {
+            // lives in the app's VPN service, whose poll loop runs only while
+            // a session is alive and unpaused, and which is what turns an
+            // attach request into a tunnel. Outside that window nothing will
+            // ever pick the request up, so say so instead of waiting for a
+            // port nobody was told to bind. Linked builds (desktop, iOS) hold
+            // the controller in this process and start with nothing attached,
+            // so there is no such window to guard there.
+            if cfg!(target_os = "android") && !(rt.supervisor.is_running() && !rt.supervisor.tun_is_paused()) {
                 return Err(CoreError::StartFailed(
-                    "Psiphon runs inside the Android VPN service, which only a connected session owns; \
-                     connect first, then test this route through the live tunnel".into(),
+                    if rt.supervisor.tun_is_paused() {
+                        "the Android VPN service is paused, so nothing picks up a Psiphon attach request; \
+                         resume the session, then test this route through the live tunnel"
+                    } else {
+                        "Psiphon runs inside the Android VPN service, which only a connected session owns; \
+                         connect first, then test this route through the live tunnel"
+                    }.into(),
                 ));
             }
         }
