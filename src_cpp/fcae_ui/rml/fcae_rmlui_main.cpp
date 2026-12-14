@@ -3253,7 +3253,7 @@ void BuildProtocolMenu(Rml::ElementDocument* document) {
         const bool open = s_protocol_groups_open.count(entry.url + "\n" + entry.name) != 0;
         int group_configs = 0;
         for (const auto& config : g_app.core_configs) if (config.group == (int)group) ++group_configs;
-        markup += "<div class=\"protocol-group-header\"><button class=\"protocol-group-toggle\" data-protocol-group=\"" + Rml::String(std::to_string(group)) + "\" aria-expanded=\"" + (open ? "true" : "false") + "\">";
+        markup += "<div class=\"protocol-group\"><div class=\"protocol-group-header\"><button class=\"protocol-group-toggle\" data-protocol-group=\"" + Rml::String(std::to_string(group)) + "\" aria-expanded=\"" + (open ? "true" : "false") + "\">";
         markup += "<span class=\"protocol-group-chevron\">" + Rml::String(open ? "v" : ">") + "</span><span class=\"protocol-group-name\">";
         markup += EscapeRouteName(entry.name); markup += "</span>";
         markup += "<span class=\"protocol-group-count\">" + Rml::String(std::to_string(group_configs)) + (group_configs == 1 ? " config" : " configs") + "</span></button>";
@@ -3262,6 +3262,7 @@ void BuildProtocolMenu(Rml::ElementDocument* document) {
                 fcae_core_test::TestScope::Group, (int64_t)group, (int)group)) + ">Test</button></div></div>";
         if (open) for (size_t i = 0; i < g_app.core_configs.size(); ++i)
             if (g_app.core_configs[i].group == (int)group) row(kCoreTransportBase + (int)i);
+        markup += "</div>";
     }
     list->SetInnerRML(markup);
 }

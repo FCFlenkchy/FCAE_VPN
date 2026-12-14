@@ -454,7 +454,11 @@ async fn start_impl<D: Dialect>(cx: &BackendContext, session: bool) -> CoreResul
 /// Caller must serialize this against session start, stop and cleanup.
 /// Native documents can contain extra listeners or services and are rejected
 /// until their isolation can be guaranteed without changing their semantics.
-pub async fn test_saved_profile<D: Dialect>(backend: FcaeBackend, profile: CoreProfile) -> CoreResult<Option<u32>> {
+pub async fn test_saved_profile<D: Dialect>(
+    backend: FcaeBackend,
+    profile: CoreProfile,
+    upstream: Option<UpstreamProxy>,
+) -> CoreResult<Option<u32>> {
     if !matches!(profile, CoreProfile::Link(_)) {
         return Err(CoreError::InvalidConfig("Testing native core documents safely is not supported yet".into()));
     }
@@ -464,6 +468,10 @@ pub async fn test_saved_profile<D: Dialect>(backend: FcaeBackend, profile: CoreP
     config.http_port = 0;
     config.internal_socks = true;
     config.lan_sharing = false;
+    // Beside a live tunnel, the caller hands over its listener as the
+    // upstream: this instance then connects through the connection that is
+    // already up, and halting it stops only this instance, by its handle.
+    config.upstream_proxy = upstream;
     config.core.profile = Some(profile);
     let telemetry = crate::telemetry::TelemetrySink::new(Arc::new(crate::telemetry::TelemetryCell::new()));
     let cx = BackendContext::new(config, telemetry, crate::backend::CancelToken::new());

@@ -4401,51 +4401,32 @@ static void on_route_test_result(uint32_t index, uint32_t ms, const char* error,
     }
 }
 
-bool start_protocol_jobs(const std::vector<int>& transports,
-                          fcae_core_test::Press press,
-                          bool automatic = false) {
-    if (transports.empty()) return false;
-    if (!fcae_core_test::try_begin()) return false;
-    std::vector<int64_t> owed(transports.begin(), transports.end());
-    if (!fcae_core_test::track_external(press, owed)) {
-        fcae_core_test::finish();
-        return false;
-    }
-    // The lease is ours, so no other batch is running and no other batch can
-    // start: this is the one moment the board can be emptied without erasing a
-    // live run's results. Everything below this line belongs to the new batch,
-    // including the -1 a route that cannot even be prepared reports.
-    const uint32_t generation = s_route_test_generation.fetch_add(1, std::memory_order_acq_rel) + 1;
-    // Only a *replaced* batch loses its reports: the new generation is what
-    // marks the previous worker's late answers as belonging to a board that has
-    // moved on. A batch that starts while another is still running (the app's
-    // Test buttons queue, and each press takes the lease in turn) is not
-    // replaced by this one -- it keeps whatever it has already reported.
-    in_flight_clear();
-    // The rows this press is about lose their old numbers now.
-    //
-    // A test replaces the number beside a row, but nothing removed the number
-    // first, so a press looked like it had done nothing: the row kept showing
-    // the result of the last run while this one was still climbing through its
-    // handshake, and a route that has not been measured in a week looked as
-    // current as one measured a minute ago. Clearing them here -- while the
-    // lease is ours, so no other batch is reporting -- is what makes the press
-    // visible from its first frame.
-    for (int transport : transports) {
-        if (transport < 0) continue;
-        if (transport < kCoreTransportBase)
-            fcae_route_test_result_put(transport, -2);   // -2 is "not tested", not "-1 failed"
-        else if (const auto* entry = g_app.core_config_at(transport))
-            fcae_core_test::put({AppState::core_backend_id(entry->backend), entry->text}, {-2, {}});
-    }
+/// One route-test press, built: the routes it will test, as the press
+/// described them, and how many of them may run at once.
+///
+/// A press is built when it is made, not when it starts. The app's Test
+/// buttons queue behind a running batch, and a press that waits must still
+/// test what it named when it was pressed -- not whatever the list has become
+/// by the time its turn comes. Building only snapshots the app state (each
+/// route's config is parsed on the test worker, never here), so it is safe to
+/// do while another batch is running.
+struct ProtocolBatch {
+    std::vector<RouteTestJob> jobs;
+    uint32_t workers = 0;
+    bool automatic = false;
+};
+
+static std::shared_ptr<ProtocolBatch> build_protocol_batch(const std::vector<int>& transports,
+                                                           bool automatic) {
+    auto batch = std::make_shared<ProtocolBatch>();
+    batch->automatic = automatic;
+    batch->workers = (uint32_t)std::clamp(g_app.test_workers, 0, 32);
+    batch->jobs.reserve(transports.size());
     const int old_backend = g_app.backend, old_protocol = g_app.protocol, old_selected = g_app.core_selected;
     const bool old_h2 = g_app.h2_enabled, old_auto = g_app.auto_route;
-    std::vector<RouteTestJob> jobs;
-    jobs.reserve(transports.size());
     try {
         for (int transport : transports) {
             if (transport < 0 || transport >= kCoreTransportBase + (int)g_app.core_configs.size()) continue;
-            s_routes_in_flight.push_back(transport);
             apply_transport(transport);
             FcaeConfig cfg = g_app.to_config();
             // Match the normal connection's portable paths. The Rust prepare
@@ -4462,7 +4443,7 @@ bool start_protocol_jobs(const std::vector<int>& transports,
             cfg.config_path = config_path.c_str(); cfg.data_dir = root.c_str();
             cfg.psiphon.data_root_dir = psi_dir.empty() ? nullptr : psi_dir.c_str();
             cfg.psiphon.embedded_server_list = embedded.empty() ? nullptr : embedded.c_str();
-            RouteTestJob job{transport, 0, {}, generation};
+            RouteTestJob job{transport, 0, {}, 0};
             if (transport >= kCoreTransportBase) {
                 const auto& entry = g_app.core_configs[(size_t)(transport - kCoreTransportBase)];
                 job.backend = AppState::core_backend_id(entry.backend); job.text = entry.text;
@@ -4474,10 +4455,52 @@ bool start_protocol_jobs(const std::vector<int>& transports,
             job.psiphon_root = std::move(psi_dir);
             job.embedded_list = std::move(embedded);
             job.config = cfg;
-            jobs.push_back(std::move(job));
+            batch->jobs.push_back(std::move(job));
         }
+    } catch (...) {
         g_app.backend = old_backend; g_app.protocol = old_protocol; g_app.core_selected = old_selected; g_app.h2_enabled = old_h2; g_app.auto_route = old_auto;
-        if (jobs.empty()) { fcae_core_test::batch_finished(); ui_request_redraw(); return false; }
+        return nullptr;
+    }
+    g_app.backend = old_backend; g_app.protocol = old_protocol; g_app.core_selected = old_selected; g_app.h2_enabled = old_h2; g_app.auto_route = old_auto;
+    if (batch->jobs.empty()) return nullptr;
+    return batch;
+}
+
+/// Submit a built batch. The caller holds the engine's test lease and the
+/// lane's press is already marked: this is the one moment the board can be
+/// emptied without erasing a live run's results. Everything below this line
+/// belongs to the new batch, including the -1 a route that cannot even be
+/// prepared reports.
+static bool launch_protocol_batch(const std::shared_ptr<ProtocolBatch>& batch) {
+    const bool automatic = batch->automatic;
+    try {
+        // Only a *replaced* batch loses its reports: the new generation is what
+        // marks the previous worker's late answers as belonging to a board that
+        // has moved on. A batch that starts while another is still running (the
+        // app's Test buttons queue, and each press takes the lease in turn) is
+        // not replaced by this one -- it keeps whatever it has already reported.
+        const uint32_t generation = s_route_test_generation.fetch_add(1, std::memory_order_acq_rel) + 1;
+        in_flight_clear();
+        for (auto& job : batch->jobs) {
+            job.generation = generation;
+            s_routes_in_flight.push_back(job.transport);
+        }
+        // The rows this press is about lose their old numbers now.
+        //
+        // A test replaces the number beside a row, but nothing removed the number
+        // first, so a press looked like it had done nothing: the row kept showing
+        // the result of the last run while this one was still climbing through its
+        // handshake, and a route that has not been measured in a week looked as
+        // current as one measured a minute ago. Clearing them here -- while the
+        // lease is ours, so no other batch is reporting -- is what makes the press
+        // visible from its first frame.
+        for (const auto& job : batch->jobs) {
+            if (job.transport < kCoreTransportBase)
+                fcae_route_test_result_put(job.transport, -2);   // -2 is "not tested", not "-1 failed"
+            else
+                fcae_core_test::put({job.backend, job.text}, {-2, {}});
+        }
+        std::vector<RouteTestJob> jobs = std::move(batch->jobs);
         if (!automatic) {
             // The app's own Test buttons. The batch runs on Rust's worker pool:
             // it holds the engine barrier once for all of it, runs up to the
@@ -4485,22 +4508,21 @@ bool start_protocol_jobs(const std::vector<int>& transports,
             // core, waiting for it to connect, then timing one generate-204
             // request through its SOCKS5 or HTTP proxy -- and releases the test
             // lease when it reports completion.
-            auto batch = std::make_shared<std::vector<RouteTestJob>>(std::move(jobs));
+            auto routes_batch = std::make_shared<std::vector<RouteTestJob>>(std::move(jobs));
             // The batch copies every route out of this array before it returns,
             // so the strings each config leans on stay live exactly as long as
             // that copy needs them.
             std::vector<FcaeRouteJob> routes;
-            routes.reserve(batch->size());
-            for (auto& job : *batch) {
+            routes.reserve(routes_batch->size());
+            for (auto& job : *routes_batch) {
                 job.point_config_at_strings();
                 FcaeRouteJob route{job.config,
                                    job.text.empty() || job.transport < kCoreTransportBase ? nullptr : job.text.c_str(),
                                    job.backend};
                 routes.push_back(route);
             }
-            auto* context = new std::shared_ptr<std::vector<RouteTestJob>>(batch);
-            const uint32_t workers = (uint32_t)std::clamp(g_app.test_workers, 0, 32);
-            if (fcae_test_routes_async(routes.data(), (uint32_t)routes.size(), workers, on_route_test_result, context) == FCAE_OK)
+            auto* context = new std::shared_ptr<std::vector<RouteTestJob>>(routes_batch);
+            if (fcae_test_routes_async(routes.data(), (uint32_t)routes.size(), batch->workers, on_route_test_result, context) == FCAE_OK)
                 return true;
             // Refused before anything was taken: the lease is still ours.
             delete context;
@@ -4509,17 +4531,15 @@ bool start_protocol_jobs(const std::vector<int>& transports,
             ui_request_redraw();
             return false;
         }
-        if (automatic) {
-            auto& state = auto_route_state();
-            state.signature = config_signature(false);
-            state.cancel.store(false); state.result.store(-2); state.active.store(true);
-            g_app.start_busy.store(true);
-        }
+        auto& state = auto_route_state();
+        state.signature = config_signature(false);
+        state.cancel.store(false); state.result.store(-2); state.active.store(true);
+        g_app.start_busy.store(true);
         std::string routing;
 #if !defined(ANDROID) && !defined(FCAE_IOS)
-        if (automatic) routing = PlatformAppRouting::connection_policy();
+        routing = PlatformAppRouting::connection_policy();
 #endif
-        std::thread([jobs = std::move(jobs), automatic, routing = std::move(routing)]() mutable {
+    std::thread([jobs = std::move(jobs), automatic, routing = std::move(routing)]() mutable {
             int chosen = -1;
             for (auto& job : jobs) {
                 if (automatic && auto_route_state().cancel.load()) break;
@@ -4590,10 +4610,59 @@ bool start_protocol_jobs(const std::vector<int>& transports,
         }).detach();
         return true;
     } catch (...) {
-        g_app.backend = old_backend; g_app.protocol = old_protocol; g_app.core_selected = old_selected; g_app.h2_enabled = old_h2; g_app.auto_route = old_auto;
         if (automatic) { auto_route_state().active.store(false); g_app.start_busy.store(false); }
-        fcae_core_test::batch_finished(); return false;
+        fcae_core_test::batch_finished();
+        return false;
     }
+}
+
+/// The lane's starter for a queued route-test press: the lane has marked the
+/// press and let go of its lock, so the lease can be taken here the same way
+/// an unqueued press takes it.
+static bool start_protocol_batch(void* raw) {
+    const auto& batch = *static_cast<const std::shared_ptr<ProtocolBatch>*>(raw);
+    if (!fcae_core_test::try_begin()) {
+        fcae_core_test::abandon_external();
+        return false;
+    }
+    return launch_protocol_batch(batch);
+}
+
+static void destroy_protocol_batch(void* raw) {
+    delete static_cast<std::shared_ptr<ProtocolBatch>*>(raw);
+}
+
+bool start_protocol_jobs(const std::vector<int>& transports,
+                          fcae_core_test::Press press,
+                          bool automatic = false) {
+    if (transports.empty()) return false;
+    auto batch = build_protocol_batch(transports, automatic);
+    if (!batch) return false;
+    std::vector<int64_t> owed;
+    owed.reserve(batch->jobs.size());
+    for (const auto& job : batch->jobs) owed.push_back(job.transport);
+    if (automatic) {
+        // Auto's own sweep is a connection attempt, not a Test press: it does
+        // not wait in the Test lane's line, and it still refuses to start over
+        // a batch that is running or queued ahead of it.
+        if (!fcae_core_test::try_begin()) return false;
+        if (!fcae_core_test::track_external(press, owed)) {
+            fcae_core_test::finish();
+            return false;
+        }
+        return launch_protocol_batch(batch);
+    }
+    // A Test press goes through the lane like every other: taken at once when
+    // the lane is free, queued behind the running batch when it is not, and
+    // gating its buttons either way. It is never dropped for arriving while
+    // another test is running.
+    auto* context = new std::shared_ptr<ProtocolBatch>(batch);
+    if (!fcae_core_test::request_external(press, owed, &start_protocol_batch, context,
+                                          &destroy_protocol_batch)) {
+        delete context;
+        return false;
+    }
+    return true;
 }
 }
 static bool ui_auto_route_active() { return auto_route_state().active.load(); }
@@ -7195,13 +7264,40 @@ static void render_protocol_editor() {
             if (core_config_group(g_app.core_configs[(size_t)(i - kCoreTransportBase)]) == group) rows.push_back(i);
     int heading = -2;
     bool group_open = true;
+    // A subscription group is one surface, the way the saved-configs list
+    // draws it: the framed bar and every config under it sit inside a single
+    // background, so the group's configs read as one set rather than as loose
+    // cards under a heading. The surface opens with the group's heading and
+    // closes where the next heading begins.
+    bool protocol_group_surface = false;
+    auto end_protocol_group_surface = [&] {
+        if (!protocol_group_surface) return;
+        ImGui::EndChild();
+        ImGui::PopStyleVar(2);
+        ImGui::PopStyleColor(2);
+        ImGui::PopID();
+        ImGui::PopID();
+        protocol_group_surface = false;
+        ImGui::Spacing();
+    };
     for (int i : rows) {
         if (i >= kCoreTransportBase) {
             const int group = core_config_group(g_app.core_configs[(size_t)(i - kCoreTransportBase)]);
             if (group != heading) {
+                end_protocol_group_surface();
                 heading = group;
                 if (group < 0) { ImGui::SeparatorText("Saved configs"); group_open = true; }
                 else {
+                    ImGui::PushID("protocol_list_group");
+                    ImGui::PushID(group);
+                    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.055f, 0.095f, 0.15f, 1.0f));
+                    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.24f, 0.43f, 0.61f, 0.9f));
+                    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 7.0f);
+                    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f, 6.0f));
+                    ImGui::BeginChild("##protocol_group_surface", ImVec2(0, 0), ImGuiChildFlags_Borders
+                        | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding,
+                        ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+                    protocol_group_surface = true;
                     const std::string& group_name = g_app.core_groups[(size_t)group].name;
                     const int group_configs = ui_core_group_config_count(group);
                     if (s_protocol_group_open.size() != g_app.core_groups.size())
@@ -7301,6 +7397,7 @@ static void render_protocol_editor() {
         end_route_card();
         ImGui::PopID();
     }
+    end_protocol_group_surface();
     ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
 
     // Additional exits are shown in the order the session walks them.

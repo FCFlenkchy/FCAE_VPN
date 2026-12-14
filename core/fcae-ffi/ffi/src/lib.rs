@@ -1782,6 +1782,22 @@ fn test_route_config(mut candidate: config::SessionConfig) -> Result<Option<u32>
     // is the one the probe is sent through.
     candidate.socks_port = 0;
     candidate.internal_socks = true;
+    // Beside a live tunnel, the test goes through it: the candidate's own
+    // connection is dialled through the session's final listener, so testing
+    // a new core uses the connection that is already up instead of asking for
+    // room beside it -- and the isolated teardown below only ever stops the
+    // instances this test started, by handle. A candidate that already
+    // carries an upstream of its own (or that *is* the live route, which the
+    // caller has already answered through the listener) keeps it untouched.
+    if candidate.upstream_proxy.is_none() {
+        if let Ok(rt) = runtime() {
+            if let LiveListener::Up { listener, socks } = live_session_listener(rt) {
+                if !same_route(rt.supervisor.live_config().as_ref(), &candidate) {
+                    candidate.upstream_proxy = Some(live_upstream(listener, socks));
+                }
+            }
+        }
+    }
     let _engines = EngineGates::hold(&candidate);
     let telemetry = std::sync::Arc::new(fcae_runtime::telemetry::TelemetryCell::new());
     let mut supervisor_config = fcae_runtime::session::SupervisorConfig::default();
@@ -1842,6 +1858,11 @@ fn test_route_config(mut candidate: config::SessionConfig) -> Result<Option<u32>
 /// for -- testing must not touch the tunnel they are on -- and it is also the
 /// only shape that cannot go wrong the way an isolated start can: no second TUN
 /// to bring down, no second job on a shared engine to retire.
+///
+/// A different route is still tested beside the tunnel, never instead of it:
+/// its own core starts on ports of its own, dials out through the live
+/// listener, and is stopped by its own handle. The session is not stopped,
+/// drained or reclaimed to make room for it.
 ///
 /// # Which tests may take that path
 ///
@@ -1969,14 +1990,31 @@ fn live_profile_gate(
         )),
         // Connected, but to something else: no answer from here, so the caller
         // starts a core of the test's own beside the session -- a second
-        // instance on ports of its own, stopped by its own handle when the
-        // probe is done. The connection that is up is never the thing a test
-        // tears down, which is what makes this safe to allow.
+        // instance on ports of its own, dialled through the live listener and
+        // stopped by its own handle when the probe is done. The connection
+        // that is up is never the thing a test tears down, which is what makes
+        // this safe to allow.
         LiveListener::Up { .. } => None,
         LiveListener::Starting => Some(Err(CoreError::StartFailed(
             "the tunnel is still coming up, so there is nothing to test through yet".into(),
         ))),
         LiveListener::None => None,
+    }
+}
+
+/// The live session's final listener as an upstream proxy: what a test core
+/// dials through when it is tested beside the tunnel that is already up.
+fn live_upstream(listener: std::net::SocketAddr, socks: bool) -> fcae_runtime::upstream::UpstreamProxy {
+    if socks {
+        fcae_runtime::upstream::UpstreamProxy::loopback(listener)
+    } else {
+        fcae_runtime::upstream::UpstreamProxy {
+            kind: fcae_runtime::upstream::ProxyKind::Http,
+            host: listener.ip().to_string(),
+            port: listener.port(),
+            user: None,
+            password: None,
+        }
     }
 }
 
@@ -2280,6 +2318,15 @@ unsafe fn core_test_profile(text: *const c_char, backend: i32, out_ms: *mut u32)
             *out_ms = measured?.unwrap_or(u32::MAX);
             return Ok(());
         }
+        // Not the live route: the test core starts beside the session, on its
+        // own ports and stopped by its own handle, with its connection
+        // dialled through the live tunnel's listener. The session itself is
+        // never stopped, drained or reclaimed to make room for it.
+        #[cfg(any(feature = "xray", feature = "singbox", feature = "mihomo"))]
+        let upstream = match live_session_listener(rt_ref) {
+            LiveListener::Up { listener, socks } => Some(live_upstream(listener, socks)),
+            _ => None,
+        };
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()
             .map_err(|e| CoreError::Internal(format!("cannot create test runtime: {e}")))?;
         #[cfg(feature = "mihomo")]
@@ -2288,11 +2335,11 @@ unsafe fn core_test_profile(text: *const c_char, backend: i32, out_ms: *mut u32)
         }
         let result: Result<Option<u32>, CoreError> = match backend {
             #[cfg(feature = "xray")]
-            FcaeBackend::Xray => rt.block_on(fcae_runtime::proxy_cores::test_saved_profile::<fcae_bridge_xray::XrayDialect>(backend, profile)),
+            FcaeBackend::Xray => rt.block_on(fcae_runtime::proxy_cores::test_saved_profile::<fcae_bridge_xray::XrayDialect>(backend, profile, upstream.clone())),
             #[cfg(feature = "singbox")]
-            FcaeBackend::SingBox => rt.block_on(fcae_runtime::proxy_cores::test_saved_profile::<fcae_bridge_singbox::SingBoxDialect>(backend, profile)),
+            FcaeBackend::SingBox => rt.block_on(fcae_runtime::proxy_cores::test_saved_profile::<fcae_bridge_singbox::SingBoxDialect>(backend, profile, upstream.clone())),
             #[cfg(feature = "mihomo")]
-            FcaeBackend::Mihomo => rt.block_on(fcae_runtime::proxy_cores::test_saved_profile::<fcae_bridge_mihomo::MihomoDialect>(backend, profile)),
+            FcaeBackend::Mihomo => rt.block_on(fcae_runtime::proxy_cores::test_saved_profile::<fcae_bridge_mihomo::MihomoDialect>(backend, profile, upstream)),
             _ => Err(CoreError::BackendUnavailable("selected test core")),
         };
         if let Some(ms) = result? { *out_ms = ms; }

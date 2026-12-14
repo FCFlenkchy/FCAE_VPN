@@ -2738,7 +2738,13 @@ select selectbox { max-height: 240dp; overflow-y: auto; }
 #protocol-list .protocol-test-row { display: flex; align-items: center; padding: 2dp 8dp; }
 #transport-dialog #protocol-list .protocol-test-row button { min-width: 54dp; height: 30dp; min-height: 30dp; max-height: 30dp; box-sizing: border-box; padding: 2dp 10dp; color: #e9eef8; background: #26364c; border: 1dp #55728e; border-radius: 6dp; }
 #protocol-list .protocol-test-row span { color: #c3cddd; margin-left: 8dp; }
+/* A subscription group is one bounded surface containing its header and its
+   rows, the same shape the library gives its groups: the configs of a sublink
+   sit inside one background rather than loose under a heading bar. */
+#protocol-list .protocol-group { display: block; width: 100%; box-sizing: border-box; background: #0e1928; border: 1dp #3d6e9c; border-radius: 8dp; padding: 6dp; margin: 6dp 0; }
 #protocol-list .protocol-group-header { display: flex; flex-direction: row; align-items: center; width: 100%; box-sizing: border-box; background: #1b2e46; border: 1dp #3d6e9c; border-radius: 6dp; padding: 3dp 6dp; margin: 6dp 0 4dp; }
+#protocol-list .protocol-group .protocol-group-header { margin: 0 0 4dp; }
+#protocol-list .protocol-group .protocol-config-card { margin-left: 0; margin-right: 0; }
 #transport-dialog #protocol-list .protocol-group-toggle { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: row; align-items: center; height: 30dp; min-height: 30dp; text-align: left; padding: 0; margin: 0; color: #dceaff; background: transparent; border-width: 0; }
 #transport-dialog #protocol-list .protocol-group-toggle:hover, #transport-dialog #protocol-list .protocol-group-toggle:focus { color: #ffffff; }
 #protocol-list .protocol-group-chevron { flex: none; margin-right: 6dp; }

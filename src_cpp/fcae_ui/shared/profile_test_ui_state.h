@@ -94,20 +94,13 @@ inline std::mutex& lane_mutex() {
     static std::mutex* mutex = new std::mutex;
     return *mutex;
 }
-/// The lane has no queue.
-///
-/// A press starts now or is refused; nothing waits behind a running batch. A
-/// Test button that is greyed cannot be pressed at all, so a queue could only
-/// ever collect presses from buttons that had not caught up yet -- and a press
-/// that lands minutes later, on a list the user has since looked away from, is
-/// not what they asked for when they clicked.
-///
 /// A press is kept as the set of rows it is still owed, not as a flag. Rust
 /// publishes each row's number the moment that row is done and only signals the
 /// end of the batch once every worker has joined, so a greyed button that waited
 /// for the end report stayed grey long after it had its number. The set is what
 /// comes off one row at a time: a row's button is live again the instant its own
 /// result lands, and the press is over when the set is empty.
+///
 /// One press waiting for the batch in front of it to finish.
 ///
 /// A queued press keeps everything the engine needs to run it later: the
@@ -115,6 +108,19 @@ inline std::mutex& lane_mutex() {
 /// callback context the caller allocated for those rows. Nothing is re-derived
 /// at pump time, so a press that waits never lands on a list that has changed
 /// since it was pressed.
+///
+/// A press whose batch is not a set of saved profiles at all -- a route test,
+/// which is built and submitted by the page that owns it -- waits in the same
+/// line as an `external` press: the lane holds only what it needs to gate the
+/// buttons and to start the batch when its turn comes. The starter borrows the
+/// context for the length of the call (the batch it submits owns its own copy
+/// of everything by then) and must leave the lane ungated if it could not
+/// start: `abandon_external()` when it never took the engine's lease,
+/// `batch_finished()` when it did. The destroy callback, when given, runs once
+/// the context is no longer needed -- after the starter returns, or when a
+/// still-queued press is dropped.
+using ExternalStart = bool (*)(void*);
+using ExternalDestroy = void (*)(void*);
 struct Queued {
     std::vector<Config> jobs;
     uint32_t workers = 0;
@@ -122,6 +128,9 @@ struct Queued {
     Press press;
     FcaeCoreTestCallback callback = nullptr;
     void* user_data = nullptr;
+    ExternalStart external_start = nullptr;
+    void* external_context = nullptr;
+    ExternalDestroy external_destroy = nullptr;
 };
 
 struct Lane {
@@ -223,29 +232,129 @@ inline bool request(const Press& press, std::vector<Config> jobs, uint32_t worke
 
 /// Start the press at the head of the queue if the lane is free.
 ///
-/// Every page calls this once a frame. It runs the head press with the lock
+/// Every page calls this once a frame. A profile press runs with the lock
 /// held, which is the same thing `request()` does for a press that starts
-/// immediately -- the engine is single-batch either way.
+/// immediately -- the engine is single-batch either way. An external press
+/// cannot: its starter takes the engine's lease and marks the lane itself, so
+/// the lane marks the press first, lets go of the lock, and only then calls
+/// it. Presses are initiated from the one UI thread, so nothing else can take
+/// the lane in between.
 inline void pump() {
-    std::lock_guard<std::mutex> lock(detail::lane_mutex());
-    detail::Lane& shared = detail::lane();
-    while (!shared.running && !shared.pumping && !busy() && !shared.queue.empty()) {
-        detail::Queued next = std::move(shared.queue.front());
-        shared.queue.erase(shared.queue.begin());
-        shared.pumping = true;
-        shared.running_press = next.press;
-        shared.owed = std::move(next.owed);
-        const bool started = start(next.jobs, next.workers, next.callback, next.user_data);
-        if (started) {
-            shared.running = true;
-        } else {
-            // The engine would not take it. Drop it and try the next one rather
-            // than leaving a press that can never run at the head of the line.
+    for (;;) {
+        detail::Queued next;
+        bool external = false;
+        {
+            std::lock_guard<std::mutex> lock(detail::lane_mutex());
+            detail::Lane& shared = detail::lane();
+            if (shared.running || shared.pumping || busy() || shared.queue.empty()) return;
+            next = std::move(shared.queue.front());
+            shared.queue.erase(shared.queue.begin());
+            shared.running_press = next.press;
+            shared.owed = next.owed;
+            if (next.external_start) {
+                shared.running = true;
+                external = true;
+            } else {
+                shared.pumping = true;
+                const bool started = start(next.jobs, next.workers, next.callback, next.user_data);
+                if (started) {
+                    shared.running = true;
+                } else {
+                    // The engine would not take it. Drop it and try the next one
+                    // rather than leaving a press that can never run at the head
+                    // of the line.
+                    shared.running_press = Press{};
+                    shared.owed.clear();
+                }
+                shared.pumping = false;
+            }
+        }
+        if (!external) continue;
+        const bool started = next.external_start(next.external_context);
+        if (next.external_destroy) next.external_destroy(next.external_context);
+        if (!started) {
+            // The starter's contract is to ungate its own press on failure; if
+            // it did not, no button it greys may stay grey for a batch that
+            // never ran.
+            std::lock_guard<std::mutex> lock(detail::lane_mutex());
+            detail::Lane& shared = detail::lane();
+            if (shared.running && detail::same_press(shared.running_press, next.press)) {
+                shared.running = false;
+                shared.running_press = Press{};
+                shared.owed.clear();
+            }
+        }
+    }
+}
+
+/// Start an external press, or put it in line behind the one that is running.
+///
+/// The route tests are the external presses: their batches are built and
+/// submitted by the page that owns them, not from a list of saved profiles, so
+/// the lane cannot start one the way it starts a profile press. What it can do
+/// is everything around that: refuse a press that is already running or
+/// waiting, gate the buttons it covers while it waits, and call the starter
+/// the moment the lane is free. A press made while another batch runs is
+/// therefore taken and queued, exactly like a profile press -- it is not
+/// dropped for arriving second.
+///
+/// The context is the caller's until this returns true; from then on the lane
+/// owns it and runs `destroy` when it is done with it. The starter only
+/// borrows it. Returns false when the press could not be taken at all (a
+/// duplicate, or the queue is full), or when a starter called immediately
+/// could not start.
+inline bool request_external(const Press& press, const std::vector<int64_t>& owed,
+                             detail::ExternalStart start, void* context,
+                             detail::ExternalDestroy destroy = nullptr) {
+    if (!start) return false;
+    {
+        std::lock_guard<std::mutex> lock(detail::lane_mutex());
+        detail::Lane& shared = detail::lane();
+        if (shared.running && detail::same_press(shared.running_press, press)) return false;
+        for (const auto& waiting : shared.queue)
+            if (detail::same_press(waiting.press, press)) return false;
+        if (shared.running || shared.pumping || !shared.queue.empty() || busy()) {
+            // Busy: remember it, in the order it was pressed.
+            if (shared.queue.size() >= detail::kQueueLimit) return false;
+            detail::Queued queued;
+            queued.owed.assign(owed.begin(), owed.end());
+            queued.press = press;
+            queued.external_start = start;
+            queued.external_context = context;
+            queued.external_destroy = destroy;
+            shared.queue.push_back(std::move(queued));
+            return true;
+        }
+        // Free: the press is the lane's from here, so its buttons gate before
+        // the starter runs, and the starter finds the lane already marked.
+        shared.running = true;
+        shared.running_press = press;
+        shared.owed.assign(owed.begin(), owed.end());
+    }
+    const bool started = start(context);
+    if (destroy) destroy(context);
+    if (!started) {
+        std::lock_guard<std::mutex> lock(detail::lane_mutex());
+        detail::Lane& shared = detail::lane();
+        if (shared.running && detail::same_press(shared.running_press, press)) {
+            shared.running = false;
             shared.running_press = Press{};
             shared.owed.clear();
         }
-        shared.pumping = false;
     }
+    return started;
+}
+
+/// End an external press that was marked but never took the engine's lease,
+/// so there is no lease to finish: its buttons come back and nothing else is
+/// touched. A starter that did take the lease ends with `batch_finished()`
+/// instead, which releases both.
+inline void abandon_external() {
+    std::lock_guard<std::mutex> lock(detail::lane_mutex());
+    detail::Lane& shared = detail::lane();
+    shared.running = false;
+    shared.running_press = Press{};
+    shared.owed.clear();
 }
 
 /// How many presses are waiting, which is what a page shows beside Test All.
@@ -280,6 +389,9 @@ inline bool track_external(const Press& press, const std::vector<int64_t>& owed)
 /// its own buttons, exactly as before.
 inline void clear_queue() {
     std::lock_guard<std::mutex> lock(detail::lane_mutex());
+    for (auto& waiting : detail::lane().queue)
+        if (waiting.external_destroy && waiting.external_context)
+            waiting.external_destroy(waiting.external_context);
     detail::lane().queue.clear();
 }
 

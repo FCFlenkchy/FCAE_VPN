@@ -195,10 +195,13 @@ pub struct SupervisorConfig {
     /// The real session reclaims every engine the process can carry, because
     /// "the session used it" and "the process still holds it" are different
     /// questions when one session runs at a time. A route test is a second,
-    /// temporary session running beside other tests on other engines: a
-    /// teardown that reached past its own backends would stop another test's
-    /// core mid-measurement. Tests take the engine barrier for their whole
-    /// batch, so no real session can be running beside them.
+    /// temporary session, and it may run beside a live one: the test lane
+    /// deliberately does not stop a connected tunnel to make room for a test.
+    /// A teardown that reached past its own handles would therefore not just
+    /// stop another test's core mid-measurement -- it would take the user's
+    /// tunnel down. Every engine an isolated session starts is owned by a
+    /// handle or a start guard that stops exactly that instance, so its
+    /// teardown needs no process-wide reclaim at all, and must not do one.
     pub isolated: bool,
 }
 
@@ -575,29 +578,32 @@ impl Supervisor {
                 // after it -- the runtime shutdown, the remaining engines, the
                 // state the UI waits for -- leaving an engine with nothing left
                 // that knows it is running.
-                guarded("the TUN engine reclaim", || tun_bridge.reclaim(stop_timeout));
-                // A cancelled start may not have returned a BackendHandle.
-                // Drain every provider while its runtime is still alive, not
-                // just the carrier. Dropping the runtime early force-cancelled
-                // Tor despite the no-abort policy in BackendHandle::stop, and
-                // let the reaper release the next-start barrier too soon.
-                //
-                // An isolated session (a route test) drains only what it
-                // started: the engines it did not touch may belong to another
-                // test running beside it.
-                let targets = if isolated { drain_backends.clone() } else { reclaim_targets(drain_backends.clone()) };
-                for provider in &targets {
-                    let name = provider.id().as_str();
-                    guarded(&format!("the {name} drain"), || {
-                        let released = rt.block_on(async {
-                            tokio::time::timeout(RECLAIM_BUDGET, provider.drain()).await
+                // An isolated session (a route test) reclaims nothing here.
+                // Its handles and start guards have already stopped every
+                // instance it started, by handle; a provider drain is a
+                // process-wide stop of that provider's engine, and beside a
+                // live session that engine is the tunnel the user is on.
+                if !isolated {
+                    guarded("the TUN engine reclaim", || tun_bridge.reclaim(stop_timeout));
+                    // A cancelled start may not have returned a BackendHandle.
+                    // Drain every provider while its runtime is still alive, not
+                    // just the carrier. Dropping the runtime early force-cancelled
+                    // Tor despite the no-abort policy in BackendHandle::stop, and
+                    // let the reaper release the next-start barrier too soon.
+                    let targets = reclaim_targets(drain_backends.clone());
+                    for provider in &targets {
+                        let name = provider.id().as_str();
+                        guarded(&format!("the {name} drain"), || {
+                            let released = rt.block_on(async {
+                                tokio::time::timeout(RECLAIM_BUDGET, provider.drain()).await
+                            });
+                            if released.is_err() {
+                                log::warn!(
+                                    "[session] an engine did not release itself within {RECLAIM_BUDGET:?}"
+                                );
+                            }
                         });
-                        if released.is_err() {
-                            log::warn!(
-                                "[session] an engine did not release itself within {RECLAIM_BUDGET:?}"
-                            );
-                        }
-                    });
+                    }
                 }
                 // Bounded, because this thread *is* the next session's gate: the
                 // reaper clears the start barrier when it ends, so waiting here
@@ -613,15 +619,10 @@ impl Supervisor {
                 // The net under the net: whatever a drain could not release is
                 // released without the runtime this thread just gave up, so a
                 // teardown that lost a step above still ends with every engine
-                // closed. An isolated session closes only its own: the rest of
-                // the process's engines are not its to reclaim.
-                if isolated {
-                    guarded("the TUN engine reclaim", || tun_bridge.reclaim(stop_timeout));
-                    for provider in &targets {
-                        let name = provider.id().as_str();
-                        guarded(&format!("the {name} reclaim"), || provider.reclaim_blocking());
-                    }
-                } else {
+                // closed. An isolated session closes nothing here: the rest of
+                // the process's engines are not its to reclaim, and beside a
+                // live session they are the tunnel it must never stop.
+                if !isolated {
                     reclaim_engines(tun_bridge.as_ref(), stop_timeout);
                 }
 
@@ -663,6 +664,10 @@ impl Supervisor {
     /// cleanup. A background reaper retains the reconnect barrier until that
     /// worker exits. This is a fast control path, not a hard realtime deadline.
     pub fn stop(&self) -> Result<()> {
+        // An isolated supervisor (a route test) never runs the process-wide
+        // reclaim below: its worker has stopped the instances it owned, and
+        // the engines a reclaim closes may be a live session's tunnel.
+        let isolated = self.cfg.isolated;
         let (running, already_stopping) = {
             let mut slot = self.running.lock();
             let Some(running) = slot.take() else {
@@ -695,7 +700,9 @@ impl Supervisor {
             let _ = running.thread.join();
             // The worker's own teardown has run; this is the net under it, and
             // it is cheap because every engine is already closed.
-            reclaim_engines(self.cfg.tun_bridge.as_ref(), self.cfg.stop_timeout);
+            if !isolated {
+                reclaim_engines(self.cfg.tun_bridge.as_ref(), self.cfg.stop_timeout);
+            }
             self.stopping.store(false, Ordering::SeqCst);
         } else {
             // No polling/sleep budget on the UI thread. Keep the barrier set
@@ -720,7 +727,9 @@ impl Supervisor {
                     // After the join and before the barrier lifts: a connect
                     // waits behind `stopping`, so nothing can be starting an
                     // engine while this closes the ones left behind.
-                    reclaim_engines(bridge.as_ref(), stop_timeout);
+                    if !isolated {
+                        reclaim_engines(bridge.as_ref(), stop_timeout);
+                    }
                     flag.store(false, Ordering::SeqCst);
                 });
             if spawned.is_err() {
@@ -728,7 +737,9 @@ impl Supervisor {
                 if let Some(running) = worker.lock().take() {
                     let _ = running.thread.join();
                 }
-                reclaim_engines(self.cfg.tun_bridge.as_ref(), self.cfg.stop_timeout);
+                if !isolated {
+                    reclaim_engines(self.cfg.tun_bridge.as_ref(), self.cfg.stop_timeout);
+                }
                 self.stopping.store(false, Ordering::SeqCst);
             }
         }
@@ -742,6 +753,12 @@ impl Supervisor {
     /// arrives meanwhile waits for the reclaim instead of racing it, and a
     /// process that is exiting waits for it through [`Self::wait_stopped`].
     fn reclaim_when_idle(&self) {
+        if self.cfg.isolated {
+            // Nothing of this supervisor's is running, and an isolated
+            // supervisor owns nothing process-wide to reclaim.
+            self.stopping.store(false, Ordering::SeqCst);
+            return;
+        }
         if self.stopping.swap(true, Ordering::SeqCst) {
             // A teardown owns the barrier and will reclaim on its own path.
             return;
