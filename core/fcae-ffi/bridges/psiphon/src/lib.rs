@@ -242,6 +242,26 @@ fn listener_disabled(config: &fcae_runtime::config::SessionConfig, key: &str) ->
         .unwrap_or(false)
 }
 
+/// The upstream the Android host must dial the exit through, if any.
+///
+/// The session's own proxy comes first, exactly as the desktop build injects
+/// it over whatever the config carries; a URL the config already names (a
+/// chain hop) is the fallback.
+///
+/// A route tested beside a live tunnel is handed the session's upstream proxy
+/// and nothing in its Psiphon config. Without this the host was never asked
+/// for a tunnel at all, and the start waited out its whole grace on a port
+/// nothing had been told to bind.
+#[cfg(any(test, not(all(feature = "enabled", psiphon_linked))))]
+fn host_upstream(config: &fcae_runtime::config::SessionConfig, json: &serde_json::Value) -> Option<String> {
+    config.upstream_proxy.as_ref().map(|proxy| proxy.url()).or_else(|| {
+        json.get("UpstreamProxyURL")
+            .or_else(|| json.get("UpstreamProxyUrl"))
+            .and_then(|value| value.as_str())
+            .map(str::to_string)
+    })
+}
+
 async fn wait_for_local_proxy(port: u16, cancel: &CancelToken) -> Result<()> {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let deadline = tokio::time::Instant::now() + PROXY_READY_GRACE;
@@ -309,7 +329,7 @@ impl Backend for PsiphonBackend {
         let mut lease = None;
         let mut socks = if listener_disabled(&cx.config, "DisableLocalSocksProxy") { 0 } else { cx.config.psiphon.socks_port };
         let mut http = if listener_disabled(&cx.config, "DisableLocalHTTPProxy") { 0 } else { cx.config.psiphon.http_port };
-        if let Some(upstream) = json.get("UpstreamProxyURL").or_else(|| json.get("UpstreamProxyUrl")).and_then(|v| v.as_str()) {
+        if let Some(upstream) = host_upstream(&cx.config, &json) {
             let id = NEXT_HOST_ATTACH.fetch_add(1, Ordering::SeqCst);
             let request = serde_json::json!({
                 "requestId": id, "upstreamProxy": upstream,
@@ -356,8 +376,8 @@ impl Backend for PsiphonBackend {
                 "a Psiphon tunnel is already starting".into(),
             ));
         }
-        // From here on every exit path must clear STARTING. Once armed, an
-        // incomplete start also owns a stop request for the Go controller.
+        // From here on every exit path must clear STARTING. The guard stops
+        // the Go controller only once this start has launched one.
         let mut guard = StartGuard { armed: false, abandoned: Arc::new(AtomicBool::new(false)) };
         {
             ffi::wait_previous_stop().await?;
@@ -400,20 +420,25 @@ impl Backend for PsiphonBackend {
         // tunnel. Kick it off, then poll for the handshake.
         let launch = inputs.clone();
         let use_binder = cfg!(target_os = "android");
-        guard.armed = true;
         let abandoned = guard.abandoned.clone();
-        tokio::task::spawn_blocking(move || {
+        let started = tokio::task::spawn_blocking(move || {
+            let _launch = ffi::LAUNCH.lock();
             let result = ffi::start(&launch, use_binder);
-            if abandoned.load(Ordering::SeqCst) {
-                // The stop requested by StartGuard may have run before this
-                // blocking start returned. Repeat it after the start so no
-                // controller can survive its abandoned Rust owner.
+            if result.is_ok() && abandoned.load(Ordering::SeqCst) {
+                // The owner went away while this start was in flight. Only a
+                // controller this call launched may be stopped, and only here,
+                // under the launch lock: a start that found one already
+                // running -- the tunnel the user is on -- owns nothing.
                 ffi::stop();
             }
             result
         })
             .await
-            .map_err(|e| CoreError::Internal(format!("psiphon start task panicked: {e}")))??;
+            .map_err(|e| CoreError::Internal(format!("psiphon start task panicked: {e}")))?;
+        // The controller is this start's own from here: every later exit path
+        // stops it, through the guard.
+        guard.armed = started.is_ok();
+        started?;
 
         cx.report(FcaeState::Connecting, "Establishing tunnel…");
 
@@ -537,6 +562,10 @@ impl Backend for PsiphonBackend {
 }
 
 /// Clears [`STARTING`] and stops an incomplete Go start, however `start` exits.
+///
+/// `armed` means this start launched a controller, and so owns it. A start
+/// that found one already running owns nothing, and stopping it would take
+/// down the tunnel that is already carrying the user's traffic.
 #[cfg(all(feature = "enabled", psiphon_linked))]
 struct StartGuard {
     armed: bool,
@@ -547,8 +576,11 @@ struct StartGuard {
 impl Drop for StartGuard {
     fn drop(&mut self) {
         STARTING.store(false, Ordering::SeqCst);
+        // An owner that went away mid-launch leaves the stop to the launch
+        // itself: it knows whether it started a controller, and this guard
+        // does not.
+        self.abandoned.store(true, Ordering::SeqCst);
         if self.armed {
-            self.abandoned.store(true, Ordering::SeqCst);
             let _ = ffi::request_stop();
         }
     }
@@ -986,6 +1018,14 @@ mod ffi {
 
     pub(super) const STATE_STOPPED: i32 = 0;
     pub(super) const STATE_CONNECTED: i32 = 2;
+
+    /// Serialises one launch with the stop that abandons it.
+    ///
+    /// A start that is abandoned while `psi_start` is still running stops its
+    /// own controller once that call returns. Holding this across both keeps
+    /// a later start from claiming the controller in between and having the
+    /// abandoned start's stop take it down.
+    pub(super) static LAUNCH: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
     /// Forwards Psiphon's notices into the host log.
     unsafe extern "C" fn log_trampoline(level: c_int, message: *const c_char) {
@@ -1450,6 +1490,31 @@ mod tests {
             serde_json::from_str(&validate(&cfg).unwrap().config_json).unwrap();
         assert_eq!(local["DisableTactics"], true);
         assert_eq!(local["LimitTunnelProtocols"][0], "QUIC-OSSH");
+    }
+
+    /// A route tested beside a live tunnel carries the session's upstream
+    /// proxy and nothing in its Psiphon config, and the host is what turns an
+    /// attach request into a tunnel: the proxy has to reach the request.
+    #[test]
+    fn the_sessions_upstream_proxy_reaches_the_host_attach() {
+        let mut cfg = make_config(Some("{}"), Some("/tmp/psi"));
+        assert_eq!(host_upstream(&cfg, &serde_json::json!({})), None);
+        cfg.upstream_proxy = Some("socks5://127.0.0.1:1080".parse().unwrap());
+        assert_eq!(
+            host_upstream(&cfg, &serde_json::json!({})).as_deref(),
+            Some("socks5://127.0.0.1:1080")
+        );
+        // The session's proxy wins over a URL the config names, as on desktop.
+        assert_eq!(
+            host_upstream(&cfg, &serde_json::json!({"UpstreamProxyUrl": "http://old:1"})).as_deref(),
+            Some("socks5://127.0.0.1:1080")
+        );
+        // A chain hop carries no session proxy: the URL in its config is used.
+        cfg.upstream_proxy = None;
+        assert_eq!(
+            host_upstream(&cfg, &serde_json::json!({"UpstreamProxyURL": "socks5://127.0.0.1:1819"})).as_deref(),
+            Some("socks5://127.0.0.1:1819")
+        );
     }
 
     #[test]

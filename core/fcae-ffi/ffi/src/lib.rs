@@ -1712,6 +1712,17 @@ pub unsafe extern "C" fn fcae_probe_loopback_socks(port: u16, out_ms: *mut u32) 
 /// state for a moment; a route that never leaves it has nothing to measure.
 const TEST_LISTENER_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// How long a connected route may take to bring its own exit up before the
+/// test is sent through it anyway.
+///
+/// Connected is published as soon as a backend is up, and a backend that
+/// finds its exit afterwards -- URnetwork's device has no provider yet --
+/// answers nothing until it has one, so a request sent at once measures the
+/// wait and not the route. This is the time a chain gives a hop to bring its
+/// exit up before it is built on; past it the measurement is taken as it is,
+/// and the number, or the lack of one, is the route's.
+const TEST_EXIT_GRACE: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// One gate per backend: an isolated route test owns its engines exclusively.
 ///
 /// The engines are process-global -- one Aether engine, one Psiphon controller,
@@ -1782,6 +1793,12 @@ fn test_route_config(mut candidate: config::SessionConfig) -> Result<Option<u32>
     // is the one the probe is sent through.
     candidate.socks_port = 0;
     candidate.internal_socks = true;
+    // Psiphon binds its own local proxies from the candidate's fixed ports,
+    // which are the app's. A test takes ports of its own like every other
+    // core here, and the ports its controller announces are the ones its
+    // handle and the probe use.
+    candidate.psiphon.socks_port = 0;
+    candidate.psiphon.http_port = 0;
     // Beside a live tunnel, the test goes through it: the candidate's own
     // connection is dialled through the session's final listener, so testing
     // a new core uses the connection that is already up instead of asking for
@@ -1795,6 +1812,33 @@ fn test_route_config(mut candidate: config::SessionConfig) -> Result<Option<u32>
                 if !same_route(rt.supervisor.live_config().as_ref(), &candidate) {
                     candidate.upstream_proxy = Some(live_upstream(listener, socks));
                 }
+            }
+        }
+    }
+    let psiphon_route = route_engines(&candidate).contains(&FcaeBackend::Psiphon);
+    if psiphon_route {
+        if let Ok(rt) = runtime() {
+            // Psiphon is one controller per process, on every platform. Beside
+            // the live one a second start is refused by the shim on desktop,
+            // and on Android the host answers a new attach by stopping the
+            // binding the tunnel is on. Neither is a test's to do: it is
+            // refused here, and the tunnel the user is on is left alone.
+            if rt.supervisor.live_config().is_some_and(|live| route_engines(&live).contains(&FcaeBackend::Psiphon)) {
+                return Err(CoreError::StartFailed(
+                    "the live tunnel already runs Psiphon, and one process carries one Psiphon tunnel; \
+                     disconnect to test a different Psiphon route".into(),
+                ));
+            }
+            // On Android the tunnel core is out of this process's reach: it
+            // lives in the app's VPN service, which only a connected session
+            // owns and which is what turns an attach request into a tunnel.
+            // With no session there is nothing to ask, so say so instead of
+            // waiting for a port nobody was told to bind.
+            if cfg!(target_os = "android") && !rt.supervisor.session_attached() {
+                return Err(CoreError::StartFailed(
+                    "Psiphon runs inside the Android VPN service, which only a connected session owns; \
+                     connect first, then test this route through the live tunnel".into(),
+                ));
             }
         }
     }
@@ -1827,7 +1871,12 @@ fn test_route_config(mut candidate: config::SessionConfig) -> Result<Option<u32>
         let since = *connected_at.get_or_insert_with(std::time::Instant::now);
         match temporary.final_listener() {
             Some((listener, socks)) => {
-            break Ok(fcae_runtime::proxy_cores::measure_request_rtt(listener, socks, fcae_runtime::proxy_cores::TEST_PROBE_BUDGET));
+            // The exit behind the listener has to be passing traffic before a
+            // request through it means anything: a backend that is up before
+            // its exit is answers nothing, and that silence is not a ping.
+            if temporary.exit_up() || since.elapsed() >= TEST_EXIT_GRACE {
+                break Ok(fcae_runtime::proxy_cores::measure_request_rtt(listener, socks, fcae_runtime::proxy_cores::TEST_PROBE_BUDGET));
+            }
             }
             None if since.elapsed() >= TEST_LISTENER_GRACE => {
             break Err(CoreError::StartFailed("The route opened no local SOCKS5 or HTTP listener to test through".into()));
@@ -1891,11 +1940,7 @@ fn idle_route_test(candidate: config::SessionConfig) -> Result<Option<u32>, Core
                 // connection it is not part of, so it needs the isolated start.
                 return rt.supervisor.with_idle_engines_best_effort(|| test_route_config(candidate));
             }
-            return Ok(fcae_runtime::proxy_cores::measure_request_rtt(
-                listener,
-                socks,
-                fcae_runtime::proxy_cores::TEST_PROBE_BUDGET,
-            ));
+            return Ok(measure_through_exit(&rt.supervisor, listener, socks));
         }
         LiveListener::Starting => {
             return Err(CoreError::StartFailed(
@@ -1921,6 +1966,24 @@ fn idle_route_test(candidate: config::SessionConfig) -> Result<Option<u32>, Core
         ));
     }
     rt.supervisor.with_idle_engines_best_effort(|| test_route_config(candidate))
+}
+
+/// Measure through a published listener once the route behind it is passing
+/// traffic, or once the wait for that has run out.
+///
+/// The live tunnel's listener is published as soon as its backend is up, and
+/// a backend that finds its exit afterwards carries nothing until it has one.
+/// A probe sent in that gap reports a route that is not there.
+fn measure_through_exit(
+    supervisor: &fcae_runtime::session::Supervisor,
+    listener: std::net::SocketAddr,
+    socks: bool,
+) -> Option<u32> {
+    let deadline = std::time::Instant::now() + TEST_EXIT_GRACE;
+    while !supervisor.exit_up() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    fcae_runtime::proxy_cores::measure_request_rtt(listener, socks, fcae_runtime::proxy_cores::TEST_PROBE_BUDGET)
 }
 
 /// Whether a candidate route is the route the live session is running.

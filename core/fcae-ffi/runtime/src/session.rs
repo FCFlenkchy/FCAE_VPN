@@ -233,6 +233,9 @@ struct Running {
 struct LiveTun {
     config: SessionConfig,
     endpoints: Endpoints,
+    /// The route's final hop, kept so a caller can ask whether the exit is
+    /// passing traffic and not only whether a listener was published.
+    exit: Option<Arc<dyn BackendHandle>>,
 }
 
 /// A listener on this machine, from what a backend published: an unspecified
@@ -323,6 +326,19 @@ impl Supervisor {
             .map(|listener| (listener, true))
             .or_else(|| endpoints.http.map(|listener| (listener, false)))?;
         Some((local_listener(listener)?, socks))
+    }
+
+    /// Whether the route's final hop is passing traffic right now.
+    ///
+    /// A session is Connected as soon as its backend is up, and a backend
+    /// that finds its exit afterwards (URnetwork's device has no provider
+    /// yet) reports the gap here while its listener is already published. A
+    /// caller about to send a request through [`Self::final_listener`] waits
+    /// for this first. The handle is asked outside the lock, since answering
+    /// can cross into the engine.
+    pub fn exit_up(&self) -> bool {
+        let exit = self.live_tun.lock().as_ref().and_then(|live| live.exit.clone());
+        exit.is_some_and(|handle| handle.carrier_up())
     }
 
     /// The config the live session is running, if one is published.
@@ -1018,7 +1034,7 @@ async fn run_session(
 
         let tun_start = {
             let _control = tun_control.lock();
-            *live_tun.lock() = Some(LiveTun { config: config.clone(), endpoints: endpoints.clone() });
+            *live_tun.lock() = Some(LiveTun { config: config.clone(), endpoints: endpoints.clone(), exit: handles.last().cloned() });
             if config.is_tun() && !cancel.is_cancelled() && !tun_paused.load(Ordering::SeqCst) {
                 let started = tun_bridge.start_cancellable(&config, &endpoints, &cancel);
                 if started.is_ok() {
@@ -1176,7 +1192,7 @@ async fn run_session(
                                 }
                             }
                             endpoints = rebuilt;
-                            *live_tun.lock() = Some(LiveTun { config: config.clone(), endpoints: endpoints.clone() });
+                            *live_tun.lock() = Some(LiveTun { config: config.clone(), endpoints: endpoints.clone(), exit: handles.last().cloned() });
                             hop_up = vec![true; handles.len()];
                             sink.set_state(
                                 FcaeState::Connected,
@@ -1855,7 +1871,7 @@ mod tests {
             socks: Some("0.0.0.0:12345".parse().unwrap()), http: None,
             peer_ip: None, udp: false, psiphon_dns: false,
         };
-        *supervisor.live_tun.lock() = Some(LiveTun { config: SessionConfig::default(), endpoints });
+        *supervisor.live_tun.lock() = Some(LiveTun { config: SessionConfig::default(), endpoints, exit: None });
         assert_eq!(supervisor.final_socks_endpoint().unwrap(), "127.0.0.1:12345".parse().unwrap());
         supervisor.live_tun.lock().as_mut().unwrap().endpoints.socks = Some("192.0.2.1:1080".parse().unwrap());
         assert!(supervisor.final_socks_endpoint().is_none());
@@ -2603,7 +2619,7 @@ mod tests {
             socks: Some(socks), http: Some(http),
             peer_ip: None, udp: false, psiphon_dns: false,
         };
-        *supervisor.live_tun.lock() = Some(LiveTun { config: SessionConfig::default(), endpoints: endpoints.clone() });
+        *supervisor.live_tun.lock() = Some(LiveTun { config: SessionConfig::default(), endpoints: endpoints.clone(), exit: None });
         // SOCKS5 first, with an unspecified bind address read as the local one.
         assert_eq!(supervisor.final_listener(), Some(("127.0.0.1:12345".parse().unwrap(), true)));
         // No SOCKS5 listener: the route is exercised through its HTTP proxy.
@@ -2633,6 +2649,26 @@ mod tests {
         }
         async fn stop(&self, _: Duration) -> Result<()> { Ok(()) }
         fn carrier_up(&self) -> bool { self.up.load(Ordering::SeqCst) }
+    }
+
+    #[test]
+    fn a_published_listener_is_not_an_exit_that_carries_traffic() {
+        let supervisor = Supervisor::new(Arc::new(TelemetryCell::new()), SupervisorConfig::default());
+        assert!(!supervisor.exit_up(), "no session has no exit");
+        let late = Arc::new(LateExit { up: AtomicBool::new(false), ended: AtomicBool::new(false) });
+        let endpoints = Endpoints {
+            socks: Some("127.0.0.1:12345".parse().unwrap()), http: None,
+            peer_ip: None, udp: false, psiphon_dns: false,
+        };
+        *supervisor.live_tun.lock() = Some(LiveTun {
+            config: SessionConfig::default(), endpoints, exit: Some(late.clone()),
+        });
+        // The listener a probe would be sent through is up; the exit behind it
+        // is not, and a request through it would measure the wait.
+        assert!(supervisor.final_listener().is_some());
+        assert!(!supervisor.exit_up());
+        late.up.store(true, Ordering::SeqCst);
+        assert!(supervisor.exit_up());
     }
 
     #[test]
