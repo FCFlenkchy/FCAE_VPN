@@ -1696,6 +1696,8 @@ private:
                 continue;
             const bool open = (Rml::String(field_id) == id);
             menu->SetClass("hidden", !open);
+            if (Rml::Element* field = document->GetElementById(field_id))
+                field->SetClass("open", open);
             if (!open)
                 continue;
             // A height, not a max-height. RmlUi lays a block out to its content
@@ -1743,7 +1745,7 @@ private:
     // beside it starts and stops the tunnel.
     void WireHomeControls()
     {
-        for (const char* id : { "exit-ip-refresh", "settings-exit-ip-refresh" })
+        for (const char* id : { "exit-ip-refresh" })
             if (Rml::Element* button = document->GetElementById(id))
                 button->AddEventListener("click", &g_exit_ip_refresh);
 
@@ -2856,7 +2858,8 @@ public:
                     fcae_settings::Read(*binding.entry) == "1" ? "0" : "1");
                 if (std::strcmp(binding.entry->field, "prereleases") == 0)
                     ui_update_channel_changed();
-                if (std::strcmp(binding.entry->field, "show_disconnected_real_ip") == 0)
+                if (std::strcmp(binding.entry->field, "show_disconnected_real_ip") == 0
+                    && g_app.show_disconnected_real_ip)
                     (void)fcae_refresh_exit_ip();
                 break;
 
@@ -3187,50 +3190,18 @@ void UpdateExitIpCard(Rml::ElementDocument* document)
     (void)exit_ip_generation;
     if (exit_ip_status != FCAE_OK) exit_ip_state = FCAE_EXIT_IP_FAILED;
     const bool ready = exit_ip_status == FCAE_OK && exit_ip_state == FCAE_EXIT_IP_READY;
+    const bool hidden_disconnected = exit_ip_state == FCAE_EXIT_IP_DISCONNECTED
+        && !g_app.show_disconnected_real_ip;
     SetExitIpText(document->GetElementById("exit-ip"), ready && exit_ip4[0] ? std::string(exit_ip4) : std::string("-"));
     SetExitIpText(document->GetElementById("exit-ip6"), ready && exit_ip6[0] ? std::string(exit_ip6) : std::string("-"));
     SetExitIpText(document->GetElementById("exit-cc"), ready ? std::string(exit_country) : std::string());
     const std::string flag = ready ? RegionUi::flag(RegionUi::upper(exit_country)) : std::string();
     const std::string flag_text = !flag.empty() ? flag
-        : (ready || exit_ip_state == FCAE_EXIT_IP_FAILED ? std::string(u8"❔") : std::string());
+        : (ready || exit_ip_state == FCAE_EXIT_IP_FAILED || hidden_disconnected
+            ? std::string(u8"❔") : std::string());
     SetExitIpText(document->GetElementById("exit-flag-glyph"), flag_text);
     if (Rml::Element* element = document->GetElementById("exit-flag"))
         element->SetClass("empty", flag_text.empty());
-}
-
-/// The App Settings readout is a second view of the very same snapshot, not a
-/// second fetch. It remains live while the settings page is open.
-void UpdateExitIpSettings(Rml::ElementDocument* document)
-{
-    uint64_t exit_ip_generation = 0;
-    uint32_t exit_ip_state = FCAE_EXIT_IP_DISCONNECTED;
-    char exit_ip4[46] = {};
-    char exit_ip6[46] = {};
-    char exit_country[4] = {};
-    const FcaeStatus exit_ip_status = fcae_poll_exit_ip(
-        &exit_ip_generation, &exit_ip_state, g_app.show_disconnected_real_ip,
-        exit_ip4, sizeof(exit_ip4), exit_ip6, sizeof(exit_ip6),
-        exit_country, sizeof(exit_country));
-    (void)exit_ip_generation;
-    if (exit_ip_status != FCAE_OK) exit_ip_state = FCAE_EXIT_IP_FAILED;
-    const bool ready = exit_ip_status == FCAE_OK && exit_ip_state == FCAE_EXIT_IP_READY;
-    std::string text;
-    if (ready) {
-        if (!exit_ip4[0] && !exit_ip6[0]) {
-            text = "-";
-        } else {
-            text = !exit_ip4[0] ? std::string(exit_ip6) : std::string(exit_ip4);
-            if (exit_ip4[0] && exit_ip6[0]) text += " / " + std::string(exit_ip6);
-        }
-        if (exit_country[0]) text += " (" + std::string(exit_country) + ")";
-    } else if (exit_ip_state == FCAE_EXIT_IP_LOADING) {
-        text = "Looking up...";
-    } else if (exit_ip_state == FCAE_EXIT_IP_FAILED) {
-        text = "-";
-    } else {
-        text = g_app.show_disconnected_real_ip ? "Not connected" : "Hidden while disconnected";
-    }
-    SetExitIpText(document->GetElementById("settings-exit-ip"), text);
 }
 
 void UpdateHomeControls(Rml::ElementDocument* document)
@@ -4830,7 +4801,6 @@ void Frame(double delta_time)
                 if (message->GetInnerRML()!=text) message->SetInnerRML(text);
             }
             RefreshBindingsIfChanged();
-            UpdateExitIpSettings(document);
             g_host.pages.SyncPsiphonRegions();
             UpdateBackgroundPicker(document);
             break;

@@ -5288,7 +5288,7 @@ dialog button, #connection-error-close, #update-dialog-buttons button {
 #sponsor-card .sponsor-center { flex: 1; display: flex; justify-content: center; align-items: center; }
 #sponsor-card .sponsor-link { font-size: 16dp; font-weight: 600; color: #8bc1ff; }
 #sponsor-card .icon-refresh, #sponsor-card .icon-sound,
-#wedge .ip-row .icon-refresh, #settings-exit-ip-refresh {
+#wedge .ip-row .icon-refresh {
 	width: 26dp; height: 26dp; border-radius: 6dp;
 	background: #1f2b3a; border: 0;
 }
@@ -6454,42 +6454,11 @@ body { background-color: transparent; }
    viewport centerline instead of centering the octagon in its old side inset. */
 #main #page-header .transport-row { margin-left: auto; margin-right: auto; }
 
-/* The exit-IP action is the sponsor refresh button's surface and decorator,
-   moved onto the existing IP row. Only its row margin differs. */
-#wedge .ip-row .icon-refresh, #settings-exit-ip-refresh {
+/* The exit-IP action uses the sponsor refresh button's surface and decorator. */
+#wedge .ip-row .icon-refresh {
     margin-left: 0;
     flex: none;
 }
-#settings .row.exit-ip-row {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 4dp;
-}
-#settings .row.exit-ip-row > .label {
-    flex: none;
-    width: 100%;
-    min-width: 0;
-    margin-bottom: 0;
-    white-space: normal;
-}
-#settings .exit-ip-value-row {
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    gap: 8dp;
-    min-width: 0;
-}
-#settings .exit-ip-value-row .settings-exit-ip {
-    flex: 1 1 auto;
-    min-width: 0;
-    color: #e8edf5;
-    font-family: FCAECode;
-    font-size: 11dp;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-#settings .exit-ip-value-row #settings-exit-ip-refresh { flex: 0 0 26dp; }
 
 /* RmlUi 6.3 select widgets generate their own children. Style those boxes
    explicitly instead of relying on the old, pre-widget select appearance. */
@@ -6557,3 +6526,10 @@ select.text-field selectbox option {
 }
 select.text-field selectbox option:hover,
 select.text-field selectbox option:checked { background: #1b2531; }
+
+/* Native selects mark their generated arrow checked while the list is open.
+   The custom Home mode menu uses the same visual state through its field. */
+select selectarrow:checked,
+#mode-combo.open .chevron {
+    decorator: image( fcae://icon/chevron-up );
+}

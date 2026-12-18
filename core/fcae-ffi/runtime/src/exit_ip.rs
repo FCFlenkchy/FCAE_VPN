@@ -575,4 +575,103 @@ mod tests {
         assert!(!looks_v6("185.213.154.66"));
         assert!(!looks_v6("not-an-address"));
     }
+
+    fn route(generation: u64, listener: Option<(&str, bool)>, connected: bool, starting: bool) -> RouteSnapshot {
+        RouteSnapshot {
+            generation,
+            listener: listener.map(|(address, socks)| (address.parse().unwrap(), socks)),
+            connected,
+            starting,
+        }
+    }
+
+    #[test]
+    fn disabled_disconnected_poll_does_not_start_a_lookup() {
+        let cache = Arc::new(Cache::new());
+        let disconnected = route(7, None, false, false);
+        let poll = cache.poll(&disconnected, false);
+        assert_eq!(poll.state, FCAE_EXIT_IP_DISCONNECTED);
+        assert!(poll.info.ip4.is_empty() && poll.info.ip6.is_empty());
+        let state = cache.state.lock();
+        assert!(state.in_flight.is_none(), "a hidden disconnected poll spawned a worker");
+        assert!(state.result_key.is_none());
+        assert!(state.info.ip4.is_empty() && state.info.ip6.is_empty());
+    }
+
+    #[test]
+    fn attached_routes_use_the_listener_and_never_fall_back_to_direct() {
+        let listener = ("127.0.0.1:12346", true);
+        for attached in [
+            route(8, Some(listener), true, false),
+            route(8, Some(listener), false, true),
+            route(8, Some(listener), false, false),
+        ] {
+            let key = RouteKey::for_route(&attached, true).expect("attached route key");
+            assert!(!key.direct);
+            let proxy = key.worker_proxy().expect("active listener proxy");
+            assert_eq!(proxy.listener, "127.0.0.1:12346".parse().unwrap());
+            assert!(proxy.socks);
+        }
+
+        // Even an explicit real-IP preference cannot turn an attached session
+        // without a published listener into a direct Internet request.
+        let waiting = route(9, None, true, true);
+        assert!(RouteKey::for_route(&waiting, true).is_none());
+        let cache = Arc::new(Cache::new());
+        let poll = cache.poll(&waiting, true);
+        assert_eq!(poll.state, FCAE_EXIT_IP_LOADING);
+        assert!(cache.state.lock().in_flight.is_none());
+
+        let detached = route(10, None, false, false);
+        let direct = RouteKey::for_route(&detached, true).expect("opt-in direct route");
+        assert!(direct.direct);
+        assert!(direct.worker_proxy().is_none());
+        assert!(RouteKey::for_route(&detached, false).is_none());
+    }
+
+    #[test]
+    fn unchanged_ready_route_is_reused_without_another_worker() {
+        let cache = Arc::new(Cache::new());
+        let connected = route(11, Some(("127.0.0.1:12347", false)), true, false);
+        let key = RouteKey::for_route(&connected, false).unwrap();
+        let expected = ExitIp {
+            ip4: "203.0.113.10".into(),
+            ip6: "2001:db8::10".into(),
+            country: "NL".into(),
+        };
+        {
+            let mut state = cache.state.lock();
+            state.key = Some(key.clone());
+            state.result_key = Some(key);
+            state.status = FCAE_EXIT_IP_READY;
+            state.info = expected.clone();
+        }
+        let poll = cache.poll(&connected, false);
+        assert_eq!(poll.state, FCAE_EXIT_IP_READY);
+        assert_eq!(poll.info, expected);
+        assert!(cache.state.lock().in_flight.is_none());
+    }
+
+    #[test]
+    fn stale_completion_cannot_publish_over_a_new_route() {
+        let cache = Arc::new(Cache::new());
+        let old_route = route(12, Some(("127.0.0.1:12348", true)), true, false);
+        let old_key = RouteKey::for_route(&old_route, false).unwrap();
+        let new_route = route(13, None, false, false);
+        {
+            let mut state = cache.state.lock();
+            state.key = RouteKey::for_route(&new_route, false);
+            state.in_flight = Some(old_key.clone());
+            state.status = FCAE_EXIT_IP_LOADING;
+        }
+        cache.finish(
+            Request { key: old_key, epoch: 0 },
+            Ok(ExitIp { ip4: "198.51.100.99".into(), ..ExitIp::default() }),
+        );
+        let state = cache.state.lock();
+        assert_eq!(state.status, FCAE_EXIT_IP_LOADING);
+        assert!(state.result_key.is_none());
+        assert!(state.info.ip4.is_empty() && state.info.ip6.is_empty());
+        assert!(state.in_flight.is_none());
+    }
 }

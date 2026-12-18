@@ -1977,6 +1977,86 @@ mod tests {
     }
 
     #[test]
+    fn route_snapshot_marks_provisioning_and_stopping_as_starting() {
+        let cell = Arc::new(TelemetryCell::new());
+        let supervisor = Supervisor::new(cell.clone(), SupervisorConfig::default());
+
+        // begin_session publishes this state before inserting the worker into
+        // `running`; a concurrent exit-IP poll must not see a disconnected route.
+        cell.set_state(FcaeState::Provisioning, "Provisioning…".into());
+        let provisioning = supervisor.route_snapshot();
+        assert!(!provisioning.connected);
+        assert!(provisioning.starting);
+        assert!(provisioning.listener.is_none());
+
+        cell.set_state(FcaeState::Disconnected, "Disconnected".into());
+        supervisor.stopping.store(true, Ordering::SeqCst);
+        assert!(supervisor.route_snapshot().starting);
+        supervisor.stopping.store(false, Ordering::SeqCst);
+        assert!(!supervisor.route_snapshot().starting);
+
+        // Connected without a published listener is still a transition, not a
+        // reason to fall back to the device's direct Internet address.
+        cell.set_state(FcaeState::Connected, "Connected".into());
+        let connecting = supervisor.route_snapshot();
+        assert!(connecting.connected);
+        assert!(connecting.starting);
+    }
+
+    #[test]
+    fn route_generation_tracks_publication_removal_and_reset() {
+        let supervisor = Supervisor::new(
+            Arc::new(TelemetryCell::new()),
+            SupervisorConfig::default(),
+        );
+        let initial = supervisor.route_snapshot().generation;
+        let endpoints = Endpoints {
+            socks: None,
+            http: Some("0.0.0.0:12346".parse().unwrap()),
+            peer_ip: None,
+            udp: false,
+            psiphon_dns: false,
+        };
+        publish_route(
+            &supervisor.live_tun,
+            LiveTun {
+                config: SessionConfig::default(),
+                endpoints,
+                exit: None,
+            },
+        );
+        let published = supervisor.route_snapshot();
+        assert!(published.generation > initial);
+        assert_eq!(published.listener, Some(("127.0.0.1:12346".parse().unwrap(), false)));
+
+        clear_route(&supervisor.live_tun);
+        let cleared = supervisor.route_snapshot();
+        assert!(cleared.generation > published.generation);
+        assert!(cleared.listener.is_none());
+
+        reset_route(&supervisor.live_tun);
+        assert!(supervisor.route_snapshot().generation > cleared.generation);
+    }
+
+    #[test]
+    fn route_snapshot_does_not_stay_starting_after_worker_finishes() {
+        let cell = Arc::new(TelemetryCell::new());
+        cell.set_state(FcaeState::Disconnected, "Disconnected".into());
+        let supervisor = Supervisor::new(cell, SupervisorConfig::default());
+        let worker = std::thread::spawn(|| {});
+        while !worker.is_finished() { std::thread::yield_now(); }
+        *supervisor.running.lock() = Some(Running { cancel: CancelToken::new(), thread: worker });
+
+        let snapshot = supervisor.route_snapshot();
+        assert!(!snapshot.connected);
+        assert!(!snapshot.starting, "a reaped-pending worker is not a starting route");
+        assert!(snapshot.listener.is_none());
+
+        let finished = supervisor.running.lock().take().unwrap();
+        finished.thread.join().unwrap();
+    }
+
+    #[test]
     fn idle_test_reaps_an_already_finished_session() {
         let supervisor = Supervisor::new(Arc::new(TelemetryCell::new()), SupervisorConfig::default());
         let worker = std::thread::spawn(|| {});

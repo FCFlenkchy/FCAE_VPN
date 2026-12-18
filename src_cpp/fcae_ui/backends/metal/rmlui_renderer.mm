@@ -73,7 +73,7 @@ struct BlurUniforms { float step_x, step_y, sigma; int radius; };
 // One compiled box-shadow blur: the sigma RmlUi derived from the radius.
 struct FilterData { float sigma=1.0f; };
 class RendererMetal : public Rml::RenderInterface {
-    id<MTLRenderPipelineState> pipeline=nil;
+    id<MTLRenderPipelineState> pipeline=nil, pipeline_layer=nil;
     id<MTLSamplerState> sampler=nil;
     id<MTLTexture> white=nil;
     Rml::Matrix4f projection=Rml::Matrix4f::Identity(), transform=Rml::Matrix4f::Identity();
@@ -106,7 +106,7 @@ public:
         FCAE_RELEASE(quad); FCAE_RELEASE(stencil_tex); FCAE_RELEASE(queue);
         FCAE_RELEASE(pipeline_opaque); FCAE_RELEASE(pipeline_blur); FCAE_RELEASE(pipeline_mask);
         FCAE_RELEASE(dss_bypass); FCAE_RELEASE(dss_mask_write); FCAE_RELEASE(dss_mask_incr); FCAE_RELEASE(dss_mask_test);
-        FCAE_RELEASE(white); FCAE_RELEASE(sampler); FCAE_RELEASE(pipeline);
+        FCAE_RELEASE(white); FCAE_RELEASE(sampler); FCAE_RELEASE(pipeline_layer); FCAE_RELEASE(pipeline);
     }
     bool Initialise() {
         if(!device) return false;
@@ -125,8 +125,15 @@ public:
         vertex.attributes[2].format=MTLVertexFormatUChar4Normalized;vertex.attributes[2].offset=offsetof(Rml::Vertex,colour);vertex.attributes[2].bufferIndex=0;
         vertex.layouts[0].stride=sizeof(Rml::Vertex);desc.vertexDescriptor=vertex;
         pipeline=[device newRenderPipelineStateWithDescriptor:desc error:&error];
+        if(!pipeline) { NSLog(@"RmlUi Metal pipeline: %@",error);FCAE_RELEASE(desc);FCAE_RELEASE(vs);FCAE_RELEASE(fs);FCAE_RELEASE(library);return false; }
+        // Layer passes attach the same combined depth/stencil texture to both
+        // attachment descriptors. Their pipelines must declare that format;
+        // the host and postprocess passes remain color-only.
+        desc.depthAttachmentPixelFormat=MTLPixelFormatDepth32Float_Stencil8;
+        desc.stencilAttachmentPixelFormat=MTLPixelFormatDepth32Float_Stencil8;
+        pipeline_layer=[device newRenderPipelineStateWithDescriptor:desc error:&error];
         FCAE_RELEASE(desc);
-        if(!pipeline) { NSLog(@"RmlUi Metal pipeline: %@",error);FCAE_RELEASE(vs);FCAE_RELEASE(fs);FCAE_RELEASE(library);return false; }
+        if(!pipeline_layer) { NSLog(@"RmlUi Metal layer pipeline: %@",error);FCAE_RELEASE(vs);FCAE_RELEASE(fs);FCAE_RELEASE(library);return false; }
         MTLSamplerDescriptor* samplerDesc=[[MTLSamplerDescriptor alloc] init];
         samplerDesc.minFilter=MTLSamplerMinMagFilterLinear;samplerDesc.magFilter=MTLSamplerMinMagFilterLinear;
         samplerDesc.sAddressMode=MTLSamplerAddressModeClampToEdge;samplerDesc.tAddressMode=MTLSamplerAddressModeClampToEdge;
@@ -138,7 +145,7 @@ public:
         id<MTLLibrary> blur_lib=[device newLibraryWithSource:[NSString stringWithUTF8String:shader_blur] options:nil error:&error];
         if(!blur_lib) { NSLog(@"RmlUi Metal blur shader: %@",error); return false; }
         id<MTLFunction> blur_fs=[blur_lib newFunctionWithName:@"fragment_blur"];
-        auto make_pipe=[&](id<MTLFunction> ff,bool blend,MTLColorWriteMask wmask)->id<MTLRenderPipelineState>{
+        auto make_pipe=[&](id<MTLFunction> ff,bool blend,MTLColorWriteMask wmask,bool layer_pass)->id<MTLRenderPipelineState>{
             MTLRenderPipelineDescriptor* d=[[MTLRenderPipelineDescriptor alloc] init];
             d.vertexFunction=vs; d.fragmentFunction=ff;
             d.colorAttachments[0].pixelFormat=MTLPixelFormatBGRA8Unorm;
@@ -150,6 +157,10 @@ public:
                 d.colorAttachments[0].destinationAlphaBlendFactor=MTLBlendFactorOneMinusSourceAlpha;
             }
             d.colorAttachments[0].writeMask=wmask;
+            if(layer_pass) {
+                d.depthAttachmentPixelFormat=MTLPixelFormatDepth32Float_Stencil8;
+                d.stencilAttachmentPixelFormat=MTLPixelFormatDepth32Float_Stencil8;
+            }
             MTLVertexDescriptor* v=[MTLVertexDescriptor vertexDescriptor];
             v.attributes[0].format=MTLVertexFormatFloat2;v.attributes[0].offset=offsetof(Rml::Vertex,position);v.attributes[0].bufferIndex=0;
             v.attributes[1].format=MTLVertexFormatFloat2;v.attributes[1].offset=offsetof(Rml::Vertex,tex_coord);v.attributes[1].bufferIndex=0;
@@ -159,9 +170,9 @@ public:
             if(!p) NSLog(@"RmlUi Metal pipeline: %@",e);
             FCAE_RELEASE(d); return p;
         };
-        pipeline_opaque=make_pipe([library newFunctionWithName:@"fragment_main"],false,MTLColorWriteMaskAll);
-        pipeline_mask=make_pipe([library newFunctionWithName:@"fragment_main"],false,MTLColorWriteMaskNone);
-        pipeline_blur=make_pipe(blur_fs,true,MTLColorWriteMaskAll);
+        pipeline_opaque=make_pipe([library newFunctionWithName:@"fragment_main"],false,MTLColorWriteMaskAll,true);
+        pipeline_mask=make_pipe([library newFunctionWithName:@"fragment_main"],false,MTLColorWriteMaskNone,true);
+        pipeline_blur=make_pipe(blur_fs,true,MTLColorWriteMaskAll,false);
         FCAE_RELEASE(blur_lib);
         if(!pipeline_opaque || !pipeline_mask || !pipeline_blur) return false;
 
@@ -217,7 +228,8 @@ public:
         projection=Rml::Matrix4f::ProjectOrtho(0.f,float(w),float(h),0.f,-10000.f,10000.f);
         transform=Rml::Matrix4f::Identity();scissor_enabled=false;clip_empty=false;
         clip_mask_enabled=false;
-        if(encoder) { [encoder setRenderPipelineState:pipeline]; active_pipeline=pipeline; [encoder setFragmentSamplerState:sampler atIndex:0];
+        auto* frame_pipeline=layers_size>0 ? pipeline_layer : pipeline;
+        if(encoder) { [encoder setRenderPipelineState:frame_pipeline]; active_pipeline=frame_pipeline; [encoder setFragmentSamplerState:sampler atIndex:0];
             [encoder setScissorRect:MTLScissorRect{0,0,NSUInteger(pw),NSUInteger(ph)}]; }
     }
     Rml::CompiledGeometryHandle CompileGeometry(Rml::Span<const Rml::Vertex> vertices,Rml::Span<const int> indices) override {
@@ -240,7 +252,8 @@ public:
     }
     void RenderGeometry(Rml::CompiledGeometryHandle h,Rml::Vector2f translation,Rml::TextureHandle texture) override {
         auto* g=reinterpret_cast<Geometry*>(h); if(!g || !encoder || clip_empty) return;
-        if(active_pipeline!=pipeline){ [encoder setRenderPipelineState:pipeline]; active_pipeline=pipeline; }
+        auto* frame_pipeline=layers_size>0 ? pipeline_layer : pipeline;
+        if(active_pipeline!=frame_pipeline){ [encoder setRenderPipelineState:frame_pipeline]; active_pipeline=frame_pipeline; }
         DrawGeometry(h,translation,texture);
     }
     Rml::TextureHandle GenerateTexture(Rml::Span<const Rml::byte> bytes,Rml::Vector2i dim) override {
@@ -359,13 +372,13 @@ public:
         if(!dst.open) OpenLayer(dst,MTLLoadActionLoad,MTLLoadActionLoad,0);
         MTLScissorRect sr=CurrentScissor();
         if(sr.width==0||sr.height==0){ encoder=dst.enc; return; }
-        [dst.enc setRenderPipelineState:(blend==Rml::BlendMode::Replace?pipeline_opaque:pipeline)];
-        active_pipeline=(blend==Rml::BlendMode::Replace?pipeline_opaque:pipeline);
+        [dst.enc setRenderPipelineState:(blend==Rml::BlendMode::Replace?pipeline_opaque:pipeline_layer)];
+        active_pipeline=(blend==Rml::BlendMode::Replace?pipeline_opaque:pipeline_layer);
         [dst.enc setScissorRect:sr];
         DrawQuad(dst.enc,source);
         // Element draws continue on the destination with the ordinary pipeline;
         // the stencil and scissor states are untouched.
-        [dst.enc setRenderPipelineState:pipeline]; active_pipeline=pipeline;
+        [dst.enc setRenderPipelineState:pipeline_layer]; active_pipeline=pipeline_layer;
         encoder=dst.enc;
     }
     Rml::TextureHandle SaveLayerAsTexture() override {
@@ -482,16 +495,19 @@ public:
         rp.colorAttachments[0].loadAction=color_action;
         rp.colorAttachments[0].storeAction=MTLStoreActionStore;
         if(color_action==MTLLoadActionClear) rp.colorAttachments[0].clearColor=MTLClearColorMake(0,0,0,0);
-        rp.depthStencilAttachment.texture=stencil_tex;
-        rp.depthStencilAttachment.depthLoadAction=MTLLoadActionDontCare;
-        rp.depthStencilAttachment.depthStoreAction=MTLStoreActionDontCare;
-        rp.depthStencilAttachment.stencilLoadAction=stencil_action;
-        rp.depthStencilAttachment.stencilStoreAction=MTLStoreActionStore;
-        if(stencil_action==MTLLoadActionClear) rp.depthStencilAttachment.stencilClear=stencil_clear;
+        // A combined depth/stencil texture is attached to both descriptors.
+        // Each aspect keeps its own load/store action; depth is discarded.
+        rp.depthAttachment.texture=stencil_tex;
+        rp.depthAttachment.loadAction=MTLLoadActionDontCare;
+        rp.depthAttachment.storeAction=MTLStoreActionDontCare;
+        rp.stencilAttachment.texture=stencil_tex;
+        rp.stencilAttachment.loadAction=stencil_action;
+        rp.stencilAttachment.storeAction=MTLStoreActionStore;
+        if(stencil_action==MTLLoadActionClear) rp.stencilAttachment.clearStencil=stencil_clear;
         L.enc=[L.cb renderCommandEncoderWithDescriptor:rp];
         L.open=true; encoder=L.enc;
         active_pipeline=nil;
-        [encoder setRenderPipelineState:pipeline]; active_pipeline=pipeline;
+        [encoder setRenderPipelineState:pipeline_layer]; active_pipeline=pipeline_layer;
         [encoder setFragmentSamplerState:sampler atIndex:0];
         MTLScissorRect sr=CurrentScissor();
         [encoder setScissorRect:(sr.width&&sr.height)?sr:MTLScissorRect{0,0,1,1}];

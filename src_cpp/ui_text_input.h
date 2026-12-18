@@ -214,14 +214,20 @@ inline void TextWrapped(const char* format, ...) {
 // happens to have pushed, which is what made the corners inconsistent from one
 // page to the next.
 inline void TooltipV(const char* format, va_list args) {
-    const float viewport_width = ImGui::GetWindowViewport()->WorkSize.x;
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    const float viewport_width = viewport->WorkSize.x;
+    const float viewport_height = viewport->WorkSize.y;
     const auto& style = ImGui::GetStyle();
     const float outer_width = std::max(1.0f, viewport_width - 16.0f);
+    const float outer_height = std::max(1.0f, viewport_height - 16.0f);
     const ImVec2 padding(10.0f, 8.0f);
     const float wrap_width = std::max(1.0f, std::min(ImGui::GetFontSize() * 35.0f,
         outer_width - padding.x * 2.0f - 1.0f * 2.0f));
-    ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(outer_width, FLT_MAX));
-    ImGui::SetNextWindowPos(ImGui::GetIO().MousePos);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(outer_width, outer_height));
+    // Do not set the next window position here. An API-supplied position makes
+    // Begin() skip its viewport clamp; BeginTooltip() can instead place the
+    // window near the pointer and clamp the finished rectangle to the work area.
+    // This matters on phone-sized displays and for long, wrapped hints.
     // WindowRounding, not PopupRounding: a tooltip window is not a popup in
     // ImGui -- BeginTooltipEx() sets ImGuiWindowFlags_Tooltip without
     // ImGuiWindowFlags_Popup, and Begin() locks WindowRounding from

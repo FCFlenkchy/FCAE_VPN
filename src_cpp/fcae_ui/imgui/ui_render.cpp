@@ -7992,6 +7992,11 @@ static void render_home_ip_card(bool connected) {
     (void)exit_ip_generation;
     if (exit_ip_status != FCAE_OK) exit_ip_state = FCAE_EXIT_IP_FAILED;
     const bool ready = exit_ip_status == FCAE_OK && exit_ip_state == FCAE_EXIT_IP_READY;
+    // With disconnected real-IP display off, the cache deliberately returns
+    // DISCONNECTED without starting a worker. Keep that state visible as a
+    // question mark instead of leaving the flag slot blank.
+    const bool hidden_disconnected = exit_ip_state == FCAE_EXIT_IP_DISCONNECTED
+        && !g_app.show_disconnected_real_ip;
     const std::string ip4_text = ready && exit_ip4[0] ? std::string(exit_ip4) : std::string("-");
     const std::string ip6_text = ready && exit_ip6[0] ? std::string(exit_ip6) : std::string("-");
     const std::string country = ready ? RegionUi::upper(exit_country) : std::string();
@@ -8008,7 +8013,7 @@ static void render_home_ip_card(bool connected) {
         : 0;
     std::string flag;
     if (flag_code) UiBidi::append_utf8(flag, flag_code);
-    else if (ready || exit_ip_state == FCAE_EXIT_IP_FAILED) flag = u8"❔";
+    else if (ready || exit_ip_state == FCAE_EXIT_IP_FAILED || hidden_disconnected) flag = u8"❔";
 
     const ImGuiStyle& style = ImGui::GetStyle();
     const float panel_pad = home_panel_padding();
@@ -10219,12 +10224,12 @@ void render_ui() {
                     bg_list_w = std::min(bg_list_w, std::max(160.0f, ImGui::GetIO().DisplaySize.x * 0.9f));
                     int bg_delete = -1;
                     ImGui::SetNextWindowSizeConstraints(ImVec2(bg_list_w, 0.0f), ImVec2(FLT_MAX, FLT_MAX));
-                    if (compact_app_settings) ImGui::TextUnformatted("Background");
+                    if (compact_app_settings) ImGui::TextUnformatted("Background image");
                     float bg_width = std::clamp(ImGui::CalcTextSize(UiText::rtl(bg_preview)).x
                         + ImGui::GetFrameHeight() + bg_style.FramePadding.x * 2.0f, 160.0f, 360.0f);
                     if (compact_app_settings) bg_width = ImGui::GetContentRegionAvail().x;
                     ImGui::SetNextItemWidth(bg_width);
-                    if (fcae::BeginCombo(compact_app_settings ? "##Background" : "Background", UiText::rtl(bg_preview))) {
+                    if (fcae::BeginCombo(compact_app_settings ? "##Background" : "Background image", UiText::rtl(bg_preview))) {
                         if (ImGui::Selectable("Mountain", !bg_custom && !bg_none)) bg_choose("mountain", {});
                         if (ImGui::Selectable("None", bg_none)) bg_choose("none", {});
                         for (size_t i = 0; i < g_app.background_images.size(); ++i) {
@@ -10313,53 +10318,10 @@ void render_ui() {
                 fcae::Switch("Auto update check", &g_app.auto_update_check);
                 if (fcae::Switch("Show real IP while disconnected", &g_app.show_disconnected_real_ip)) {
                     save_config();
-                    (void)fcae_refresh_exit_ip();
-                }
-                {
-                    uint64_t exit_ip_generation = 0;
-                    uint32_t exit_ip_state = FCAE_EXIT_IP_DISCONNECTED;
-                    char exit_ip4[46] = {};
-                    char exit_ip6[46] = {};
-                    char exit_country[4] = {};
-                    const FcaeStatus exit_ip_status = fcae_poll_exit_ip(
-                        &exit_ip_generation, &exit_ip_state, g_app.show_disconnected_real_ip,
-                        exit_ip4, sizeof(exit_ip4), exit_ip6, sizeof(exit_ip6),
-                        exit_country, sizeof(exit_country));
-                    (void)exit_ip_generation;
-                    if (exit_ip_status != FCAE_OK) exit_ip_state = FCAE_EXIT_IP_FAILED;
-                    const bool ready = exit_ip_status == FCAE_OK && exit_ip_state == FCAE_EXIT_IP_READY;
-                    std::string readout;
-                    if (ready) {
-                        if (!exit_ip4[0] && !exit_ip6[0]) {
-                            readout = "-";
-                        } else {
-                            readout = !exit_ip4[0] ? std::string(exit_ip6) : std::string(exit_ip4);
-                            if (exit_ip4[0] && exit_ip6[0]) readout += " / " + std::string(exit_ip6);
-                        }
-                        if (exit_country[0]) readout += " (" + std::string(exit_country) + ")";
-                    } else if (exit_ip_state == FCAE_EXIT_IP_LOADING) {
-                        readout = "Looking up...";
-                    } else if (exit_ip_state == FCAE_EXIT_IP_FAILED) {
-                        readout = "-";
-                    } else {
-                        readout = g_app.show_disconnected_real_ip ? "Not connected" : "Hidden while disconnected";
-                    }
-                    // Match the RmlUi Settings row: the caption gets its own
-                    // line, while the value and its action share the next one.
-                    // Reserve the action before fitting the value, otherwise a
-                    // dual-stack address pushes Refresh beyond a phone viewport.
-                    ImGui::TextUnformatted("Current exit IP");
-                    const float refresh_size = icon_button_size();
-                    const float row_gap = ImGui::GetStyle().ItemSpacing.x;
-                    const float row_right = ImGui::GetCursorScreenPos().x
-                        + std::max(1.0f, ImGui::GetContentRegionAvail().x);
-                    const float readout_width = std::max(1.0f,
-                        ImGui::GetContentRegionAvail().x - refresh_size - row_gap);
-                    const std::string fitted_readout = fit_core_name(readout, readout_width);
-                    ImGui::TextUnformatted(fitted_readout.c_str());
-                    same_line_right_aligned(row_right, refresh_size, row_gap);
-                    if (round_icon_button("##settings_exit_ip_refresh", UiIcon::Refresh, false, "Refresh exit IP"))
-                        (void)fcae_refresh_exit_ip();
+                    // Enabling the option asks the Home card for a fresh answer.
+                    // Disabling it only changes the next poll: the shared cache
+                    // returns DISCONNECTED without starting a direct lookup.
+                    if (g_app.show_disconnected_real_ip) (void)fcae_refresh_exit_ip();
                 }
                 if (fcae::Switch("Also check for pre-releases", &g_app.check_prereleases)) {
                     // Channel change takes effect immediately, like the Android

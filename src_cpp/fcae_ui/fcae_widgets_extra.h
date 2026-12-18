@@ -129,14 +129,108 @@ inline bool SmallButton(const char* label) { return PaintedButton(label,ImVec2(0
 /// same colours, so each needs the same hairline, or a dialog's search box is
 /// a box and the combo beside it is not. Only the widget's own frame is
 /// affected -- the border colour is pushed for the duration of the call.
+namespace detail {
+
+// Dear ImGui owns the combo's arrow and its popup id. Keep a small, read-only
+// description of the frame before calling it so the FCAE wrapper can replace
+// just that arrow while the popup is open. The submodule itself is not changed.
+struct ComboArrow {
+    ImGuiWindow* window = nullptr;
+    ImRect frame;
+    ImVec2 arrow_min;
+    ImVec2 arrow_pos;
+    ImVec2 clip_min;
+    ImVec2 clip_max;
+    ImGuiID popup_id = 0;
+    ImU32 background = 0;
+    ImU32 text = 0;
+    ImU32 border = 0;
+    ImU32 border_shadow = 0;
+    float rounding = 0.0f;
+    float border_size = 0.0f;
+    int draw_flags = ImDrawFlags_RoundRight;
+};
+
+inline ComboArrow CaptureComboArrow(const char* label, const char* preview_value,
+                                    ImGuiComboFlags flags) {
+    ComboArrow out;
+    if (!label || (flags & ImGuiComboFlags_NoArrowButton)) return out;
+    ImGuiWindow* window = ImGui::GetCurrentWindow();
+    if (!window || window->SkipItems || !window->DrawList) return out;
+
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float arrow_size = ImGui::GetFrameHeight();
+    const char* label_end = ImGui::FindRenderedTextEnd(label);
+    const ImVec2 label_size = ImGui::CalcTextSize(label, label_end, false);
+    const float preview_width = (flags & ImGuiComboFlags_WidthFitPreview) && preview_value
+        ? ImGui::CalcTextSize(preview_value, nullptr, false).x : 0.0f;
+    const float width = (flags & ImGuiComboFlags_NoPreview) ? arrow_size
+        : (flags & ImGuiComboFlags_WidthFitPreview)
+            ? arrow_size + preview_width + style.FramePadding.x * 2.0f
+            : ImGui::CalcItemWidth();
+    const ImVec2 min = window->DC.CursorPos;
+    out.frame = ImRect(min, Offset(min, width, label_size.y + style.FramePadding.y * 2.0f));
+    const float value_x2 = ImMax(out.frame.Min.x, out.frame.Max.x - arrow_size);
+    // This is the same visibility condition used by BeginCombo(). A very
+    // narrow frame has no arrow to flip.
+    if (value_x2 + arrow_size - style.FramePadding.x > out.frame.Max.x) return out;
+
+    out.window = window;
+    out.arrow_min = ImVec2(value_x2, out.frame.Min.y);
+    out.arrow_pos = ImVec2(value_x2 + style.FramePadding.y,
+                           out.frame.Min.y + style.FramePadding.y);
+    out.clip_min = window->DrawList->GetClipRectMin();
+    out.clip_max = window->DrawList->GetClipRectMax();
+    out.popup_id = ImHashStr("##ComboPopup", 0, window->GetID(label));
+    out.background = ImGui::GetColorU32(ImGuiCol_ButtonHovered);
+    out.text = ImGui::GetColorU32(ImGuiCol_Text);
+    out.border = ImGui::GetColorU32(ImGuiCol_Border);
+    out.border_shadow = ImGui::GetColorU32(ImGuiCol_BorderShadow);
+    out.rounding = style.FrameRounding;
+    out.border_size = style.FrameBorderSize;
+    out.draw_flags = out.frame.GetWidth() <= arrow_size
+        ? ImDrawFlags_RoundAll : ImDrawFlags_RoundRight;
+    return out;
+}
+
+inline void FlipComboArrow(const ComboArrow& arrow) {
+    if (!arrow.window || arrow.popup_id == 0) return;
+    if (!ImGui::IsPopupOpen(arrow.popup_id, ImGuiPopupFlags_AnyPopupLevel)) return;
+    const ImRect clip(arrow.clip_min, arrow.clip_max);
+    if (!clip.Overlaps(arrow.frame) || !arrow.window->DrawList) return;
+
+    ImDrawList* draw = arrow.window->DrawList;
+    draw->PushClipRect(clip.Min, clip.Max, true);
+    // Cover the stock downward arrow with the same open-button surface, then
+    // draw the upward one. Redraw the border afterwards, as BeginCombo does.
+    draw->AddRectFilled(arrow.arrow_min, arrow.frame.Max, arrow.background,
+                        arrow.rounding, arrow.draw_flags);
+    ImGui::RenderArrow(draw, arrow.arrow_pos, arrow.text, ImGuiDir_Up, 1.0f);
+    if (arrow.border_size > 0.0f) {
+        draw->AddRect(Offset(arrow.frame.Min, 1, 1), Offset(arrow.frame.Max, 1, 1),
+                      arrow.border_shadow, arrow.rounding, arrow.border_size);
+        draw->AddRect(arrow.frame.Min, arrow.frame.Max, arrow.border,
+                      arrow.rounding, arrow.border_size);
+    }
+    draw->PopClipRect();
+}
+
+} // namespace detail
+
 inline bool Combo(const char* label, int* current_item, const char* const items[], int items_count,
                   int popup_max_height_in_items = -1) {
     const UiText::FieldStyle field;
-    return ImGui::Combo(label, current_item, items, items_count, popup_max_height_in_items);
+    const detail::ComboArrow arrow = detail::CaptureComboArrow(label, nullptr, ImGuiComboFlags_None);
+    const bool changed = ImGui::Combo(label, current_item, items, items_count, popup_max_height_in_items);
+    detail::FlipComboArrow(arrow);
+    return changed;
 }
 inline bool BeginCombo(const char* label, const char* preview_value, ImGuiComboFlags flags = 0) {
     const UiText::FieldStyle field;
-    return ImGui::BeginCombo(label, preview_value, flags);
+    const detail::ComboArrow arrow = detail::CaptureComboArrow(label, preview_value, flags);
+    const bool open = ImGui::BeginCombo(label, preview_value, flags);
+    detail::FlipComboArrow(arrow);
+    return open;
 }
 inline bool Checkbox(const char* label, bool* v) {
     const UiText::FieldStyle field;
