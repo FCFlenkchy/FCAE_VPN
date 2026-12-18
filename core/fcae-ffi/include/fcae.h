@@ -653,6 +653,15 @@ bool fcae_session_listener(char *out, uint32_t cap, bool *socks, bool *starting)
  * connect used by the implementation sends no packet. */
 FcaeStatus fcae_detect_lan_ip(char *out, uint32_t capacity);
 
+/* Fetch the public exit addresses (IPv4 and IPv6) and ISO country code for
+ * the Home IP card. The lookup lives in the Rust core; the UI only consumes
+ * the result. Blocking for up to five seconds -- call it from a worker
+ * thread, never from the render thread. On FCAE_OK every written buffer is
+ * NUL-terminated; a family the network cannot reach is written as "". */
+FcaeStatus fcae_fetch_exit_ip(char *out_ip, uint32_t ip_cap,
+                              char *out_ip6, uint32_t ip6_cap,
+                              char *out_cc, uint32_t cc_cap);
+
 /* Android: hand over the VpnService descriptor. The library dups it and
  * closes only its own copy, so ParcelFileDescriptor stays the owner. */
 FcaeStatus fcae_set_tun_fd(int32_t fd);

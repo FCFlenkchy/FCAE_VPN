@@ -5,6 +5,8 @@
 <body>
 <div id="art"></div>
 <div id="scrim"></div>
+<div id="aurora-wash"></div>
+<div id="aurora-wash-alt"></div>
 
 <div id="main">
 
@@ -13,7 +15,7 @@
 		<div id="brand">
 			<div id="brand-mark"></div>
 			<span id="app-name">FCAE VPN</span>
-			<span id="app-version">1.6.0 · release</span>
+			<span id="app-version">v1.6.0</span>
 		</div>
 		<div class="spacer"></div>
 		<div class="pill update-pill idle" id="update-pill" title="Check for updates" tab-index="auto">
@@ -23,7 +25,42 @@
 		<div class="icon-button icon-help" title="About FCAE VPN" data-hint="Version, build and licence of this copy of FCAE VPN."></div>
 	</div>
 
-	<div id="settings-navigation"><div class="card tight"><div class="row"><select aria-label="Settings category" id="settings-category" class="text-field wide"><option value="0">App Settings</option><option value="1">TUN</option><option value="2">Aether</option><option value="3">Psiphon</option><option value="4">Cores</option></select></div></div><div id="aether-navigation"><div class="card tight"><div class="row"><select aria-label="Aether section" id="aether-section" class="text-field wide"><option value="0">Aether</option><option value="1">Routes</option><option value="2">Tor</option><option value="3">Zero Trust</option><option value="4">Obfuscation</option><option value="5">Scanner</option></select></div></div></div></div>
+	<div id="page-header">
+		<div class="titles">
+			<div class="page-title">Settings</div>
+			<div class="page-sub">Appearance · changes apply instantly</div>
+		</div>
+		<div class="spacer"></div>
+		<div class="search-box"><span class="search-icon icon-search"></span><span class="search-ph">Search settings</span></div>
+		<div class="btn btn-secondary settings-reset"><span>Reset</span></div>
+	</div>
+	<div id="settings-body">
+	<div id="settings-navigation">
+		<div class="settings-subnav">
+			<select aria-label="Settings category" id="settings-category" class="text-field wide"><option value="0">App Settings</option><option value="1">TUN</option><option value="2">Aether</option><option value="3">Psiphon</option><option value="4">Other cores</option></select>
+			<div role="button" class="subnav-item selected" id="subnav-0" tab-index="auto"><span class="subnav-icon icon-sliders"></span><span class="subnav-label">App Settings</span></div>
+			<div role="button" class="subnav-item" id="subnav-1" tab-index="auto"><span class="subnav-icon icon-shield-check"></span><span class="subnav-label">TUN</span></div>
+			<div role="button" class="subnav-item" id="subnav-4" tab-index="auto"><span class="subnav-icon icon-cpu"></span><span class="subnav-label">Cores</span></div>
+		</div>
+		<div id="core-navigation" class="hidden" aria-label="Core settings">
+            <div class="core-provider-nav">
+                <div role="button" class="core-provider selected" id="core-provider-0" tab-index="auto">Aether</div>
+                <div role="button" class="core-provider" id="core-provider-1" tab-index="auto">Psiphon</div>
+                <div role="button" class="core-provider" id="core-provider-2" tab-index="auto">Other cores</div>
+            </div>
+        </div>
+		<div id="aether-navigation" class="hidden">
+			<div class="aether-chips">
+				<select aria-label="Aether section" id="aether-section" class="text-field wide"><option value="0">Aether</option><option value="1">Routes</option><option value="2">Tor</option><option value="3">Zero Trust</option><option value="4">Obfuscation</option><option value="5">Scanner</option></select>
+				<button class="achip selected" id="achip-0" tab-index="auto">Aether</button>
+				<button class="achip" id="achip-1" tab-index="auto">Routes</button>
+				<button class="achip" id="achip-2" tab-index="auto">Tor</button>
+				<button class="achip" id="achip-3" tab-index="auto">Zero Trust</button>
+				<button class="achip" id="achip-4" tab-index="auto">Obfuscation</button>
+				<button class="achip" id="achip-5" tab-index="auto">Scanner</button>
+			</div>
+		</div>
+	</div>
 	<div id="settings">
 		<div class="panel" id="panel-all"><div class="column first"><div id="settings-0" class="setting-group"><div class="card tight">
 <span class="section-title">Appearance</span>
@@ -43,6 +80,7 @@
 				</div>
 				<div class="row"><span class="label">Image darkness</span><div class="slider" id="background-slider" data-set="background_dim" data-min="0" data-max="100"><div class="slider-track"><div class="slider-fill"><div class="slider-grab"></div></div></div><span class="slider-value">40%</span></div></div>
 			<div class="row"><span class="label">UI background opacity</span><div class="slider" id="ui-opacity-slider" data-set="ui_background_opacity" data-min="0" data-max="100"><div class="slider-track"><div class="slider-fill"><div class="slider-grab"></div></div></div><span class="slider-value">40%</span></div></div>
+			<div class="row"><span class="label">Animated aurora glow</span><div class="toggle on" id="purple-wash" data-hint="The animated blue aurora glow. Turn it off for a quieter surface." data-set="purple_wash"><span class="toggle-track"><span class="knob"></span></span></div></div>
 			</div><div class="card tight">
 <span class="section-title spaced">Interface</span>
 				<div class="row"><span class="label">Rendering layer</span><select class="text-field wide" id="ui-layer" data-set="ui_layer" aria-label="Rendering layer"><option value="0">Dear ImGui</option><option value="1">RmlUi (WIP)</option></select></div>
@@ -167,7 +205,7 @@
 <div class="row"><span class="label">HTTP listener</span><div class="toggle" data-set="psiphon_http_enabled"><span class="toggle-track"><span class="knob"></span></span></div></div>
 <div class="row"><span class="label">HTTP port</span><input type="text" class="text-field narrow" data-set="psiphon_http_port" data-min="1" data-max="65535" /></div>
 </div></div>
-<div id="settings-4" class="setting-group"><div class="card tight"><span class="section-title">Protocol cores</span>
+<div id="settings-4" class="setting-group"><div class="card tight"><span class="section-title">Other cores · Xray · sing-box · Mihomo · Firefox · URnetwork</span>
 <div class="row"><span class="label">Xray / sing-box / Mihomo settings</span><button id="core-config-open">Saved configs</button></div>
 <div class="row"><span class="label">Firefox accounts and location</span><button id="fx-open" title="Firefox IP Protection settings">Firefox settings</button></div>
 <div class="row"><span class="label">Firefox relay URL</span><input type="text" class="text-field wide" id="firefox-relay-url" placeholder="Optional HTTP or HTTPS URL" /><button id="firefox-relay-save">Save relay URL</button><span id="firefox-relay-message" class="note"></span></div>
@@ -182,6 +220,7 @@
 <div class="row"><span class="label">URnetwork HTTP</span><div class="row-inline"><input type="text" class="text-field port" data-set="ur_http_port" data-min="1" data-max="65535" /><div class="toggle" data-set="ur_http_enabled"><span class="toggle-track"><span class="knob"></span></span></div></div></div>
 </div></div>
 </div></div>
+	</div>
 	</div>
 
 	<!-- fixed bottom navigation -->
@@ -221,7 +260,7 @@
 <div id="ur-login-overlay" class="account-overlay hidden"><div class="account-dialog"><div class="core-config-title">Add URnetwork account</div><div class="account-body"><div class="core-editor-label">Email</div><input class="text-field" id="ur-email" type="text" placeholder="Email" /><div class="core-editor-label">Password (optional)</div><input class="text-field" id="ur-password" type="password" placeholder="Leave empty to receive a code" /><div class="ur-actions"><button id="ur-login">Sign in / Email code</button></div><div class="core-editor-label">Authorization code</div><input class="text-field" id="ur-auth-code" type="password" placeholder="Code or authorization link" /><div class="ur-actions"><button id="ur-code-login" title="Sign in with authorization code">Use code</button></div><div id="ur-login-status" class="dialog-hint"></div></div><div class="core-dialog-footer"><button id="ur-login-cancel">Cancel</button></div></div></div>
 <div id="ur-verify-overlay" class="account-overlay hidden"><div class="account-dialog"><div class="core-config-title">URnetwork account security code</div><div class="account-body"><p>Enter the code sent to your email.</p><input class="text-field" id="ur-code" type="password" placeholder="Verification code" /><div class="ur-actions"><button id="ur-verify">Verify</button><button id="ur-resend">Resend code</button></div><div id="ur-verify-status" class="dialog-hint"></div></div><div class="core-dialog-footer"><button id="ur-verify-cancel">Later</button></div></div></div>
 <div id="core-config-overlay" class="hidden">
-  <div id="core-config-dialog" role="dialog" aria-modal="true">
+  <div id="core-config-dialog" role="dialog" aria-modal="true"><div class="dlg-fill"></div>
     <div class="core-config-title">Xray / sing-box / Mihomo settings</div>
     <div class="core-tabs"><button id="core-tab-saved">Saved configs</button><button id="core-tab-listeners">Listeners</button></div>
     <div id="core-library-page" class="core-page">
@@ -258,7 +297,7 @@
   </div>
 </div>
 <div id="connection-error-overlay" class="hidden">
-    <div id="connection-error-dialog" role="dialog" aria-modal="true" aria-labelledby="connection-error-title">
+    <div id="connection-error-dialog" role="dialog" aria-modal="true" aria-labelledby="connection-error-title"><div class="dlg-fill"></div>
         <div id="connection-error-title">Connection error</div>
         <div id="connection-error-intro">The connection encountered a problem.</div>
         <div id="connection-error-detail"></div>
@@ -271,7 +310,7 @@
      person asked for comes back "a newer build" or "the check failed", the way
      the Dear ImGui page opens its own modal from the same states. -->
 <div id="update-overlay" class="hidden">
-    <div id="update-dialog" role="dialog" aria-modal="true" aria-labelledby="update-dialog-title">
+    <div id="update-dialog" role="dialog" aria-modal="true" aria-labelledby="update-dialog-title"><div class="dlg-fill"></div>
         <div id="update-dialog-title">Update</div>
         <div id="update-dialog-detail"></div>
         <div id="update-dialog-raw" class="hidden"></div>

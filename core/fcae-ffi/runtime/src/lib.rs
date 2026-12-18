@@ -49,6 +49,7 @@ pub use proxy_cores::{mihomo, singbox, xray};
 pub mod deps;
 pub mod error;
 pub mod exit_adapter;
+pub mod exit_ip;
 pub mod privilege;
 pub mod registry;
 pub mod session;

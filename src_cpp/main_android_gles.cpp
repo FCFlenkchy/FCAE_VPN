@@ -45,6 +45,9 @@ bool paused = false;
 bool rml_touch_active = false;
 bool rml_editor_tapped = false;
 Rml::Vector2f rml_touch_position;
+Rml::Vector2f rml_touch_origin;
+Rml::Vector2f rml_touch_previous;
+bool rml_touch_scroll_claimed = false;
 int rml_modifiers(int modifiers) {
     return ((modifiers & 0x1000) ? Rml::Input::KM_CTRL : 0)
         | ((modifiers & 1) ? Rml::Input::KM_SHIFT : 0)
@@ -68,6 +71,7 @@ void rml_cancel_touch() {
         fcae_rmlui::Context()->ProcessTouchCancel(touches);
     }
     rml_touch_active = false;
+    rml_touch_scroll_claimed = false;
 }
 #endif
 float density = 1.0f;
@@ -743,10 +747,26 @@ Java_com_fc_fcaevpn_ImGuiBridge_nativePointer(JNIEnv*, jclass, jfloat x, jfloat 
         const Rml::Vector2f position(x / density, y / density);
         if (touch) {
             Rml::TouchList points{{0, action == 3 ? rml_touch_position : position}};
-            if (action == 0) { rml_cancel_touch(); rml_touch_active = true; rml_touch_position = position; context->ProcessTouchStart(points, 0); }
-            else if (action == 2 && rml_touch_active) { rml_touch_position = position; context->ProcessTouchMove(points, 0); }
+            if (action == 0) {
+                rml_cancel_touch(); rml_touch_active = true; rml_touch_position = position;
+                rml_touch_origin = rml_touch_previous = position; rml_touch_scroll_claimed = false;
+                context->ProcessTouchStart(points, 0);
+            }
+            else if (action == 2 && rml_touch_active) {
+                rml_touch_position = position;
+                context->ProcessTouchMove(points, 0);
+                const float dx = position.x - rml_touch_origin.x;
+                const float dy = position.y - rml_touch_origin.y;
+                const bool claim_scroll = !rml_touch_scroll_claimed && std::max(std::abs(dx), std::abs(dy)) >= 8.0f && std::abs(dy) >= std::abs(dx) * 0.82f;
+                if (claim_scroll) rml_touch_scroll_claimed = true;
+                if (rml_touch_scroll_claimed) {
+                    const float step = claim_scroll ? dy : position.y - rml_touch_previous.y;
+                    if (std::abs(step) > 0.01f) context->ProcessMouseWheel(-step / 120.0f, 0);
+                }
+                rml_touch_previous = position;
+            }
             else if (action == 1 && rml_touch_active) {
-                context->ProcessTouchEnd(points, 0); rml_touch_active = false;
+                context->ProcessTouchEnd(points, 0); rml_touch_active = false; rml_touch_scroll_claimed = false;
                 rml_editor_tapped = fcae_rmlui::WantsTextInput();
                 if (rml_editor_tapped) android_ui_command("clipboardRead");
             }

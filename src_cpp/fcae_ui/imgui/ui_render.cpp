@@ -742,6 +742,7 @@ static uint64_t config_signature(bool include_tests = true) {
     h = fnv_cstr(h, g_app.tun_dns6);
     h = fnv_value(h, g_app.logging_enabled.load());
     h = fnv_value(h, g_app.auto_scroll);
+    h = fnv_value(h, g_app.purple_wash);
     h = fnv_value(h, g_app.auto_update_check);
     h = fnv_value(h, g_app.check_prereleases);
     h = fnv_value(h, g_app.sys_profile);
@@ -1490,6 +1491,7 @@ static void apply_config_kv(const std::string& key, const std::string& val) {
     else if (key == "background_image") g_app.background_image = background_file_name(val);
     else if (key == "background_dim") g_app.background_dim = std::clamp(atoi(val.c_str()), 0, 100);
     else if (key == "ui_background_opacity") g_app.ui_background_opacity = std::clamp(atoi(val.c_str()), 0, 100);
+    else if (key == "purple_wash") g_app.purple_wash = atoi(val.c_str()) != 0;
     else if (key == "test_workers") g_app.test_workers = std::clamp(atoi(val.c_str()), 0, 32);
     else if (key == "background_saved") {
         // One line per picture the user added.
@@ -1732,6 +1734,7 @@ static bool save_config(bool quiet = false) {
     fprintf(f, "background_image=%s\n", g_app.background_image.c_str());
     fprintf(f, "background_dim=%d\n", g_app.background_dim);
     fprintf(f, "ui_background_opacity=%d\n", g_app.ui_background_opacity);
+    fprintf(f, "purple_wash=%d\n", g_app.purple_wash ? 1 : 0);
     fprintf(f, "test_workers=%d\n", std::clamp(g_app.test_workers, 0, 32));
     for (const std::string& name : g_app.background_images) fprintf(f, "background_saved=%s\n", name.c_str());
     fprintf(f, "dns_firewall=%d\n", g_app.dns_firewall ? 1 : 0);
@@ -4659,9 +4662,43 @@ bool start_protocol_jobs(const std::vector<int>& transports,
     // the lane is free, queued behind the running batch when it is not, and
     // gating its buttons either way. It is never dropped for arriving while
     // another test is running.
+    //
+    // The rows this press is about lose their old numbers now, queued or not:
+    // a press waiting its turn used to keep the last run's numbers on its rows
+    // until it became the ongoing one, so a row standing in line looked
+    // already measured. The engine's refusal is the one case that must not
+    // stick -- nothing will ever report against these rows -- so what was
+    // there goes back when the press could not be taken at all.
+    struct RowClear { int transport; int backend; std::string text; bool had; int64_t ms; std::string error; };
+    std::vector<RowClear> before;
+    before.reserve(batch->jobs.size());
+    for (const auto& job : batch->jobs) {
+        RowClear row{job.transport, job.backend, job.text, false, -1, {}};
+        if (job.transport < kCoreTransportBase) {
+            row.had = fcae_route_test_result_get(job.transport, &row.ms);
+        } else {
+            fcae_core_test::Result result;
+            if (fcae_core_test::get({job.backend, job.text}, result)) {
+                row.had = true; row.ms = result.ms; row.error = result.error;
+            } else {
+                const auto* entry = g_app.core_config_at(job.transport);
+                // A persisted number still shows on the row, so it counts as
+                // something to clear; its restore is that same number.
+                if (entry && entry->last_test_ms >= -1) { row.had = true; row.ms = entry->last_test_ms; }
+            }
+        }
+        if (!row.had) continue;
+        if (job.transport < kCoreTransportBase) fcae_route_test_result_put(job.transport, -2);
+        else fcae_core_test::put({job.backend, job.text}, {-2, {}});
+        before.push_back(std::move(row));
+    }
     auto* context = new std::shared_ptr<ProtocolBatch>(batch);
     if (!fcae_core_test::request_external(press, owed, &start_protocol_batch, context,
                                           &destroy_protocol_batch)) {
+        for (const auto& row : before) {
+            if (row.transport < kCoreTransportBase) fcae_route_test_result_put(row.transport, row.ms);
+            else fcae_core_test::put({row.backend, row.text}, {row.ms, row.error});
+        }
         delete context;
         return false;
     }
@@ -4693,7 +4730,10 @@ bool ui_protocol_test_result(int transport, int64_t& ms) {
     }
     const auto* entry = g_app.core_config_at(transport); if (!entry) return false;
     fcae_core_test::Result result;
-    if (fcae_core_test::get({AppState::core_backend_id(entry->backend), entry->text}, result)) { ms=result.ms; return true; }
+    // -2 is "being tested, no number yet" here too, exactly as on the built-in
+    // branch above: the row shows nothing rather than a red -1 while the press
+    // that owns it -- queued or running -- has not produced a number.
+    if (fcae_core_test::get({AppState::core_backend_id(entry->backend), entry->text}, result)) { ms=result.ms; return ms >= -1; }
     ms = entry->last_test_ms; return ms >= -1;
 }
 
@@ -7926,6 +7966,129 @@ float ui_sponsor_card_height(unsigned message_scale) {
     return std::max(62.0f, (line + spacing) * 2.0f * scale + 28.0f);
 }
 
+// The exit-IP card on the Dear ImGui page: the Rust core owns the lookups --
+// fcae_fetch_exit_ip runs the HTTPS requests (both address families) on a
+// worker thread -- and this side only paints the answer, so both UI layers
+// show the same two rows without either of them speaking HTTP itself.
+// Mirrors the RmlUi home's IP card.
+static void render_home_ip_card(bool connected) {
+    static std::atomic<int> exit_state{0}; // 0 idle, 1 fetching, 2 ready, 3 shown, 4 failed
+    static std::mutex exit_mutex;
+    static std::string exit_ip, exit_ip6, exit_cc;
+    static bool exit_shown = false;
+    static bool exit_prev = false;
+    if (connected && !exit_prev) {
+        exit_state.store(0); // a fresh connect re-arms a failed lookup
+        exit_shown = false;
+    }
+    exit_prev = connected;
+    const int st = exit_state.load();
+    if (connected && st == 0) {
+        exit_state.store(1);
+        std::thread([] {
+            char ip[46] = {};
+            char ip6[46] = {};
+            char cc[4] = {};
+            const bool ok = fcae_fetch_exit_ip(ip, sizeof(ip), ip6, sizeof(ip6),
+                                               cc, sizeof(cc)) == FCAE_OK;
+            std::lock_guard<std::mutex> lock(exit_mutex);
+            if (ok && (ip[0] || ip6[0])) {
+                exit_ip = ip;
+                exit_ip6 = ip6;
+                exit_cc = cc;
+                exit_state.store(2);
+            } else {
+                exit_state.store(4);
+            }
+        }).detach();
+    } else if (st == 2) {
+        std::lock_guard<std::mutex> lock(exit_mutex);
+        exit_shown = true;
+        exit_state.store(3);
+    }
+
+    char ip4_text[48] = "-";
+    char ip6_text[48] = "-";
+    char cc_text[8] = {};
+    {
+        std::lock_guard<std::mutex> lock(exit_mutex);
+        if (exit_shown) {
+            if (!exit_ip.empty())
+                snprintf(ip4_text, sizeof(ip4_text), "%s", exit_ip.c_str());
+            if (!exit_ip6.empty())
+                snprintf(ip6_text, sizeof(ip6_text), "%s", exit_ip6.c_str());
+            snprintf(cc_text, sizeof(cc_text), "%s", exit_cc.c_str());
+        }
+    }
+
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float panel_pad = home_panel_padding();
+    const float panel_w = std::floor(std::max(1.0f, ImGui::GetContentRegionAvail().x));
+    const float base_x = ImGui::GetCursorPosX();
+    const float card_y = ImGui::GetCursorPosY();
+    const float flag_w = 36.0f, flag_h = 24.0f;
+    const float card_h = panel_pad * 2.0f + flag_h;
+    const ImVec2 card_min = ImGui::GetCursorScreenPos();
+    home_panel_background(card_min, ImVec2(card_min.x + panel_w, card_min.y + card_h));
+
+    // The Netherlands tricolour drawn as three bars: the same flag the RmlUi
+    // decorator shows, with no texture and no build step behind it.
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    const ImVec2 flag_min(card_min.x + panel_pad,
+                          card_min.y + (card_h - flag_h) * 0.5f);
+    const ImVec2 flag_max(flag_min.x + flag_w, flag_min.y + flag_h);
+    draw->PushClipRect(flag_min, flag_max, true);
+    draw->AddRectFilled(flag_min, ImVec2(flag_max.x, flag_min.y + flag_h / 3.0f + 0.5f),
+                        IM_COL32(174, 28, 40, 255));
+    draw->AddRectFilled(ImVec2(flag_min.x, flag_min.y + flag_h / 3.0f),
+                        ImVec2(flag_max.x, flag_min.y + flag_h * 2.0f / 3.0f + 0.5f),
+                        IM_COL32(255, 255, 255, 255));
+    draw->AddRectFilled(ImVec2(flag_min.x, flag_min.y + flag_h * 2.0f / 3.0f),
+                        flag_max, IM_COL32(33, 70, 139, 255));
+    draw->PopClipRect();
+    draw->AddRect(flag_min, flag_max, IM_COL32(255, 255, 255, 64), 4.0f, 0, 1.0f);
+
+    // Two family rows inside the flag's height: the key small and muted, the
+    // address beside it, and a family the network cannot reach reading "-".
+    const float text_x = flag_max.x + 10.0f;
+    const float line_h = flag_h / 2.0f;
+    const ImVec4 key_ink(0.545f, 0.596f, 0.678f, 1.0f);  // #8b98ad
+    const ImVec4 addr_ink(0.910f, 0.929f, 0.961f, 1.0f); // #e8edf5
+    const float cc_right = card_min.x + panel_w - panel_pad;
+    auto family_row = [&](int row, const char* key, const char* addr) {
+        const float top = flag_min.y + (float)row * line_h;
+        const ImVec4 text_clip(text_x - 2.0f, top,
+                               cc_right - (cc_text[0] ? 34.0f : 0.0f), top + line_h);
+        draw->PushClipRect(ImVec2(text_clip.x, text_clip.y),
+                           ImVec2(text_clip.z, text_clip.w), true);
+        ImGui::PushFont(nullptr, 9.5f);
+        const float key_w = ImGui::CalcTextSize(key).x;
+        const ImVec2 key_pos(text_x, top + (line_h - ImGui::GetFontSize()) * 0.5f);
+        draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(), key_pos,
+                      ImGui::GetColorU32(key_ink), key, nullptr, 0.0f, &text_clip);
+        ImGui::PopFont();
+        ImGui::PushFont(nullptr, 11.5f);
+        const ImVec2 addr_pos(text_x + key_w + 6.0f,
+                              top + (line_h - ImGui::GetFontSize()) * 0.5f);
+        draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(), addr_pos,
+                      ImGui::GetColorU32(addr_ink), addr, nullptr, 0.0f, &text_clip);
+        ImGui::PopFont();
+        draw->PopClipRect();
+    };
+    family_row(0, "IPv4:", ip4_text);
+    family_row(1, "IPv6:", ip6_text);
+
+    if (cc_text[0]) {
+        const float cc_w = ImGui::CalcTextSize(cc_text).x;
+        draw->AddText(ImVec2(cc_right - cc_w,
+                             card_min.y + (card_h - ImGui::GetTextLineHeight()) * 0.5f),
+                      IM_COL32(139, 152, 174, 255), cc_text);
+    }
+
+    ImGui::SetCursorPos(ImVec2(base_x, card_y + card_h + style.ItemSpacing.y));
+    ImGui::Dummy(ImVec2(0.0f, 0.0f));
+}
+
 static void render_home_summary() {
     // No separator above the panel. The panel is drawn on its own surface, like
     // the numbers and the transport card above it, and the gap between two
@@ -9889,29 +10052,20 @@ void render_ui() {
                 const float line_h = ImGui::GetTextLineHeight();
                 const float row_gap = style.ItemSpacing.y;
 
-                // Three metrics share the strip; uptime belongs to the connection.
-                const float card_pad = 7.0f;
-                const float value_h = line_h;
-                const float small_h = line_h * 0.74f;
+                // Three metrics, three boxes in one row: each box takes a
+                // wash of its metric's colour -- blue for the download, green
+                // for the round trip (red when it fails), orange for the
+                // upload -- and every line sits centred, so the row reads as
+                // three dials instead of one ruled panel.
+                const float box_pad = 7.0f;
                 const float cell_gap_y = 2.0f;
-                const float cell_w = avail_w / 3.0f;
-                // On phones every pixel in a third matters. Keep an inset at
-                // the right edge so the upload total cannot touch the border.
-                const float text_inset = cell_w < 160.0f ? 14.0f : 20.0f;
-                const float accent_inset = cell_w < 160.0f ? 6.0f : 10.0f;
-                // The strip is numbers and nothing else now: the Info button that
-                // used to hang under the ping lives on the card below, with the
-                // two fields that decide what the numbers are.
-                const float strip_h = card_pad * 2.0f + small_h + cell_gap_y + value_h
+                const float small_h = line_h * 0.74f;
+                const float value_h = line_h;
+                const float box_gap = 4.0f;
+                const float box_w = std::max(1.0f, (avail_w - box_gap * 2.0f) / 3.0f);
+                const float box_h = box_pad * 2.0f + small_h + cell_gap_y + value_h
                                     + cell_gap_y + small_h;
-                const float card_h = strip_h;
                 const ImVec2 card_min = ImGui::GetCursorScreenPos();
-                home_panel_background(card_min, ImVec2(card_min.x + avail_w, card_min.y + card_h));
-                const float base_y = card_y + card_pad;
-
-                auto to_screen = [&](float lx, float ly) {
-                    return ImVec2(card_min.x + (lx - base_x), card_min.y + (ly - card_y));
-                };
 
                 struct StatCell
                 {
@@ -9928,64 +10082,60 @@ void render_ui() {
                     { "UPLOAD", ul_rate, ul_total_text, IM_COL32(245, 176, 90, 255) },
                 };
 
-                // The strip: one surface, three cells, a hairline between them.
                 ImDrawList* const strip_draw = ImGui::GetWindowDrawList();
-                const float strip_top = card_y + card_pad * 0.7f;
-                const float strip_bottom = card_y + card_h - card_pad * 0.7f;
-                for (int c = 0; c < 3; c++)
-                {
-                    if (c > 0)
-                        strip_draw->AddLine(to_screen(base_x + cell_w * (float)c, strip_top),
-                                            to_screen(base_x + cell_w * (float)c, strip_bottom),
-                                            IM_COL32(255, 255, 255, 22), 1.0f);
-                    const float bar_mid = (strip_top + strip_bottom) * 0.5f;
-                    const ImVec2 bar_top = to_screen(base_x + cell_w * (float)c + accent_inset, bar_mid - 14.0f);
-                    strip_draw->AddRectFilled(bar_top, ImVec2(bar_top.x + 2.0f, bar_top.y + 28.0f),
-                                              (cells[c].accent & 0x00FFFFFFu) | (IM_COL32_A_MASK * 3 / 4));
-                }
+                auto to_screen = [&](float lx, float ly) {
+                    return ImVec2(card_min.x + (lx - base_x), card_min.y + (ly - card_y));
+                };
 
-                const float text_top = base_y;
-                const float foot_y = card_y + card_h - card_pad - small_h;
+                const float text_top = card_y + box_pad;
+                const float foot_y = card_y + box_h - box_pad - small_h;
                 for (int c = 0; c < 3; c++)
                 {
+                    const float box_x = base_x + (box_w + box_gap) * (float)c;
+                    const ImVec2 box_min = to_screen(box_x, card_y);
+                    const ImVec2 box_max = to_screen(box_x + box_w, card_y + box_h);
+                    home_panel_background(box_min, box_max);
+                    // The wash over the panel tone: the box reads as its
+                    // metric's colour without losing the page's surface.
+                    strip_draw->AddRectFilled(box_min, box_max,
+                        (cells[c].accent & 0x00FFFFFFu) | (40u << 24), 10.0f);
+
                     const StatCell& cell = cells[c];
-                    const float text_x = base_x + cell_w * (float)c + text_inset;
-
-                    // Size and clip each line to its own cell: long rates or
-                    // state names never bleed into a neighbour on small screens.
-                    const float content_w = std::max(1.0f, cell_w - text_inset - 7.0f);
-                    const ImVec2 clip_min = to_screen(base_x + cell_w * c, card_y);
-                    const ImVec2 clip_max = to_screen(base_x + cell_w * (c + 1), card_y + card_h);
-                    ImGui::PushClipRect(clip_min, clip_max, true);
-                    auto line = [&](const char* text, float y, float wanted, ImVec4 color) {
-                        float size = ImGui::GetStyle().FontSizeBase * wanted;
-                        // Re-measure the actual rounded font size; a single
-                        // ratio plus a 55% floor let long values hit the edge.
+                    const float content_w = std::max(1.0f, box_w - 16.0f);
+                    ImGui::PushClipRect(box_min, box_max, true);
+                    // Fit each line to the box, then centre it: long rates and
+                    // state names shrink instead of touching a neighbour.
+                    auto centered = [&](const char* text, float y, float wanted, ImVec4 color) {
+                        float size = style.FontSizeBase * wanted;
+                        float width = 0.0f;
                         for (int attempt = 0; attempt < 4; ++attempt) {
                             ImGui::PushFont(nullptr, size);
-                            const float width = ImGui::CalcTextSize(text).x;
+                            width = ImGui::CalcTextSize(text).x;
                             ImGui::PopFont();
                             if (width <= content_w || size <= 6.0f) break;
                             size = std::max(6.0f, size * (content_w / width) * 0.96f);
                         }
                         ImGui::PushFont(nullptr, size);
-                        const ImVec2 pos = to_screen(text_x, y);
-                        const ImVec4 text_clip(pos.x, clip_min.y, clip_max.x - 4.0f, clip_max.y);
+                        width = ImGui::CalcTextSize(text).x;
+                        const ImVec2 pos(to_screen(box_x + (box_w - width) * 0.5f, y));
+                        const ImVec4 text_clip(box_min.x, box_min.y, box_max.x, box_max.y);
                         strip_draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(), pos,
-                                            ImGui::GetColorU32(color), text, nullptr, 0.0f, &text_clip);
+                                            ImGui::GetColorU32(color), text, nullptr, 0.0f,
+                                            &text_clip);
                         ImGui::PopFont();
                     };
                     const ImVec4 ink = ImColor(cell.accent).Value;
                     const ImVec4 caption = c == 1 ? (errored ? ImVec4(0.95f, 0.38f, 0.38f, 1) :
                         busy || s_tun_paused ? ImVec4(0.95f, 0.72f, 0.24f, 1) :
                         connected ? ImVec4(0.24f, 0.77f, 0.46f, 1) : ImVec4(0.55f, 0.62f, 0.75f, 1)) : ink;
-                    line(cell.caption, text_top, 0.74f, caption);
-                    line(cell.value, text_top + small_h + cell_gap_y, 1.0f, ink);
-                    if (cell.foot) line(cell.foot, foot_y, 0.74f, ImVec4(ink.x, ink.y, ink.z, 0.72f));
+                    centered(cell.caption, text_top, 0.74f, caption);
+                    centered(cell.value, text_top + small_h + cell_gap_y, 1.0f, ink);
+                    if (cell.foot)
+                        centered(cell.foot, foot_y, 0.74f, ImVec4(ink.x, ink.y, ink.z, 0.72f));
                     ImGui::PopClipRect();
                 }
 
-                ImGui::SetCursorPos(ImVec2(base_x, card_y + card_h + row_gap));
+                ImGui::SetCursorPos(ImVec2(base_x, card_y + box_h + row_gap));
                 ImGui::Dummy(ImVec2(0.0f, 0.0f));
             }
 
@@ -10005,6 +10155,7 @@ void render_ui() {
             // kept them beside the sponsor slot, and the two layers have to offer
             // the same controls. This card is that pair, in the same order.
             render_home_transport_card();
+            render_home_ip_card(connected);
             render_home_summary();
             ImGui::EndChild();
         }

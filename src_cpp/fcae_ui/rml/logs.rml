@@ -5,6 +5,8 @@
 <body>
 <div id="art"></div>
 <div id="scrim"></div>
+<div id="aurora-wash"></div>
+<div id="aurora-wash-alt"></div>
 
 <div id="main">
 
@@ -13,7 +15,7 @@
 		<div id="brand">
 			<div id="brand-mark"></div>
 			<span id="app-name">FCAE VPN</span>
-			<span id="app-version">1.6.0 · release</span>
+			<span id="app-version">v1.6.0</span>
 		</div>
 		<div class="spacer"></div>
 		<div class="pill update-pill idle" id="update-pill" title="Check for updates" tab-index="auto">
@@ -23,63 +25,33 @@
 		<div class="icon-button icon-help" title="About FCAE VPN" data-hint="Version, build and licence of this copy of FCAE VPN."></div>
 	</div>
 
-	<!-- log controls: follow behaviour and the two actions on the buffer -->
-	<div id="log-toolbar">
-		<div class="toggle on" id="auto-scroll"><span class="toggle-track"><span class="knob"></span></span></div>
-		<span class="label">Auto scroll</span>
-		<!-- What was just copied: filled in by UpdateCopyStatus(), which also
-		     fades it out. -->
-		<span id="log-copied"></span>
-		<div class="spacer"></div>
-	</div>
+	<div id="logs-body">
+		<!-- source chips + view toggles (design chrome; auto-scroll is live) -->
+		<div id="log-chips">
+			<div class="toggle on" id="auto-scroll"><span class="toggle-track"><span class="knob"></span></span></div>
+			<span class="chip-side-label">Auto scroll</span>
+			<div class="spacer"></div>
+		</div>
 
-	<!-- log body: monospaced, time on the left, level as a coloured tag -->
-	<div id="log-panel">
-		<div class="log-line">
-			<span class="time">16:04:11</span>
-			<span class="tag info">i</span>
-			<span class="text">config loaded (124 keys): /tmp/live_fresh/FCAE_VPN.cfg</span>
+		<!-- log body: monospaced, level as a coloured tag -->
+		<div id="log-panel">
+			<div class="log-line"><span class="tag info">i</span><span class="log-text">config loaded (124 keys): /tmp/live_fresh/FCAE_VPN.cfg</span></div>
+			<div class="log-line"><span class="tag info">i</span><span class="log-text">data folder: /tmp/live_fresh</span></div>
+			<div class="log-line"><span class="tag info">i</span><span class="log-text">settings file: /tmp/live_fresh/FCAE_VPN.cfg</span></div>
+			<div class="log-line"><span class="tag info">i</span><span class="log-text">identity file: /tmp/live_fresh/author.toml</span></div>
+			<div class="log-line"><span class="tag warn">!</span><span class="log-text">headless preview: no engine is running, telemetry is synthetic</span></div>
 		</div>
-		<div class="log-line">
-			<span class="time">16:04:11</span>
-			<span class="tag info">i</span>
-			<span class="text">data folder: /tmp/live_fresh</span>
-		</div>
-		<div class="log-line">
-			<span class="time">16:04:11</span>
-			<span class="tag info">i</span>
-			<span class="text">settings file: /tmp/live_fresh/FCAE_VPN.cfg</span>
-		</div>
-		<div class="log-line">
-			<span class="time">16:04:12</span>
-			<span class="tag info">i</span>
-			<span class="text">identity file: /tmp/live_fresh/author.toml</span>
-		</div>
-		<div class="log-line">
-			<span class="time">16:04:12</span>
-			<span class="tag warn">!</span>
-			<span class="text">headless preview: no engine is running, telemetry is synthetic</span>
-		</div>
-	</div>
 
-	<!-- What the panel is showing, and the jump back to the tail.
-	     This used to be a three-way range picker (Latest / All / Errors) whose
-	     segments were drawn but never wired to anything -- pressing one did
-	     nothing at all, which is worse than not offering it. It is now the
-	     thing this page actually has: a count, whether the view is following,
-	     and a real button that returns to the newest line once you scroll
-	     away. The count and the button are filled in by UpdateLogFooter(). -->
-	<!-- Clear, Copy and Jump are one row of buttons, in the same style and the
-	     same place: they are the three things you can do to the buffer, and two
-	     of them used to sit in the toolbar above the lines while the third sat
-	     below them, in a different shape. -->
-	<div id="log-footer">
-		<div id="log-status"><span class="caption" id="log-count">0 lines</span><span class="caption" id="log-follow">following</span></div>
-		<div class="spacer"></div>
-		<div id="log-actions">
-			<button class="tool-button" id="log-clear">Clear</button>
-			<button class="tool-button" id="log-copy" title="Copy all log lines">Copy</button>
-			<button class="tool-button last" id="log-jump" title="Jump to latest log line">Latest</button>
+		<!-- count, follow state, jump back to the tail -->
+		<div id="log-footer">
+			<div id="log-status"><span class="caption" id="log-count">1,284 lines</span><span class="caption" id="log-follow">following</span></div>
+			<span id="log-copied"></span>
+			<div class="spacer"></div>
+			<div id="log-actions">
+				<button class="tool-button" id="log-clear" tab-index="auto">Clear</button>
+				<button class="tool-button" id="log-copy" title="Copy all log lines" tab-index="auto">Copy</button>
+				<button class="tool-button" id="log-jump" title="Jump to latest log line" tab-index="auto">Latest</button>
+			</div>
 		</div>
 	</div>
 
@@ -94,7 +66,7 @@
 </div>
 
 <div id="connection-error-overlay" class="hidden">
-    <div id="connection-error-dialog" role="dialog" aria-modal="true" aria-labelledby="connection-error-title">
+    <div id="connection-error-dialog" role="dialog" aria-modal="true" aria-labelledby="connection-error-title"><div class="dlg-fill"></div>
         <div id="connection-error-title">Connection error</div>
         <div id="connection-error-intro">The connection encountered a problem.</div>
         <div id="connection-error-detail"></div>
@@ -103,11 +75,8 @@
     </div>
 </div>
 
-<!-- The update dialog, over the page. It opens by itself when a check the
-     person asked for comes back "a newer build" or "the check failed", the way
-     the Dear ImGui page opens its own modal from the same states. -->
 <div id="update-overlay" class="hidden">
-    <div id="update-dialog" role="dialog" aria-modal="true" aria-labelledby="update-dialog-title">
+    <div id="update-dialog" role="dialog" aria-modal="true" aria-labelledby="update-dialog-title"><div class="dlg-fill"></div>
         <div id="update-dialog-title">Update</div>
         <div id="update-dialog-detail"></div>
         <div id="update-dialog-raw" class="hidden"></div>

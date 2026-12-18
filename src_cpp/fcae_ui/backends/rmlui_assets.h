@@ -7,13 +7,84 @@
 #include "fcae.h"
 #include "ui_render.h"
 #include "mountain_png.h"
+#include <algorithm>
 #include <cstdint>
+#include <cstdio>
+#include <cmath>
 #include <string>
 #include <vector>
 
 namespace fcae_rml_assets {
 struct Image { int width=0, height=0; std::vector<unsigned char> pixels; };
+
+// Generate the octagonal action faces from vector-like geometry instead of
+// shipping four raster files. The edge mask, bevel, shadow, and state colors
+// are all computed here at load time; the render backends upload the result
+// through their normal texture path.
+inline bool make_hex_face(const std::string& source, Image& out) {
+    struct Color { float r, g, b; };
+    Color face{}, shadow{}, highlight{};
+    if (source.find("fcae://generated/hex-go") != std::string::npos) {
+        face={62,196,118}; shadow={30,96,58}; highlight={151,242,184};
+    } else if (source.find("fcae://generated/hex-danger") != std::string::npos) {
+        face={226,74,74}; shadow={116,34,34}; highlight={255,155,149};
+    } else if (source.find("fcae://generated/hex-start") != std::string::npos) {
+        face={58,143,224}; shadow={29,70,111}; highlight={155,208,255};
+    } else if (source.find("fcae://generated/hex-stop") != std::string::npos) {
+        face={240,166,60}; shadow={114,73,24}; highlight={255,218,144};
+    } else return false;
+
+    constexpr int size=400;
+    struct Point { float x,y; };
+    constexpr Point polygon[8]={{80,2},{320,2},{398,80},{398,320},{320,398},{80,398},{2,320},{2,80}};
+    out.width=size; out.height=size;
+    out.pixels.assign(size_t(size)*size*4,0);
+    auto clamp01=[](float v){ return std::max(0.f,std::min(1.f,v)); };
+    for(int y=0;y<size;++y) for(int x=0;x<size;++x) {
+        const float px=x+0.5f, py=y+0.5f;
+        bool inside=true; float min_d2=1.0e20f; int near_edge=0;
+        for(int e=0;e<8;++e) {
+            const Point a=polygon[e], b=polygon[(e+1)&7];
+            const float vx=b.x-a.x, vy=b.y-a.y, wx=px-a.x, wy=py-a.y;
+            if(vx*wy-vy*wx < 0) inside=false;
+            const float denom=vx*vx+vy*vy;
+            const float t=clamp01((wx*vx+wy*vy)/denom);
+            const float dx=px-(a.x+t*vx), dy=py-(a.y+t*vy);
+            const float d2=dx*dx+dy*dy;
+            if(d2<min_d2){min_d2=d2;near_edge=e;}
+        }
+        const float dist=(inside?1.f:-1.f)*std::sqrt(min_d2);
+        float alpha=clamp01(dist+0.5f);
+        Color c=shadow;
+        if(dist>=0.f) {
+            const float t=float(y)/float(size-1);
+            const float light=0.90f+0.13f*std::sin(3.14159265f*t);
+            c={face.r*light,face.g*light,face.b*light};
+            if(dist<7.f) {
+                const bool light_edge=(near_edge==0 || near_edge==1 || near_edge==4 || near_edge==5 || near_edge==6 || near_edge==7);
+                const float bevel=1.f-clamp01(dist/7.f);
+                const float amount=bevel*(light_edge?0.82f:0.36f);
+                const Color rim=light_edge?highlight:shadow;
+                c={c.r*(1-amount)+rim.r*amount,c.g*(1-amount)+rim.g*amount,c.b*(1-amount)+rim.b*amount};
+            }
+        } else {
+            alpha*=clamp01((dist+6.f)/6.f)*0.48f;
+        }
+        const size_t i=(size_t(y)*size+x)*4;
+        out.pixels[i+0]=static_cast<unsigned char>(std::clamp(c.r,0.f,255.f)+0.5f);
+        out.pixels[i+1]=static_cast<unsigned char>(std::clamp(c.g,0.f,255.f)+0.5f);
+        out.pixels[i+2]=static_cast<unsigned char>(std::clamp(c.b,0.f,255.f)+0.5f);
+        out.pixels[i+3]=static_cast<unsigned char>(alpha*255.f+0.5f);
+    }
+    return true;
+}
+
 inline bool load(const std::string& source, Image& out) {
+    if (make_hex_face(source,out)) {
+        for(size_t i=0;i<out.pixels.size();i+=4)
+            for(int c=0;c<3;++c) out.pixels[i+c]=static_cast<unsigned char>((unsigned(out.pixels[i+c])*out.pixels[i+3]+127)/255);
+        return true;
+    }
     const uint8_t* rgba=nullptr; int w=0,h=0; uint64_t generation=0;
     if (source.find("fcae://logo") != std::string::npos) { rgba=fcae_logo::kRgba; w=h=fcae_logo::kSize; }
     struct Named { const char* path; const unsigned char* pixels; };
@@ -23,10 +94,28 @@ inline bool load(const std::string& source, Image& out) {
         {"fcae://icon/close",fcae_icons::kClose}, {"fcae://icon/chevron-down",fcae_icons::kChevronDown},
         {"fcae://icon/chevron-up",fcae_icons::kChevronUp}, {"fcae://icon/shield",fcae_icons::kShield},
         {"fcae://icon/refresh",fcae_icons::kRefresh}, {"fcae://icon/update",fcae_icons::kUpdate},
-        {"fcae://icon/sound-on",fcae_icons::kSoundOn}, {"fcae://icon/sound-off",fcae_icons::kSoundOff}
+        {"fcae://icon/sound-on",fcae_icons::kSoundOn}, {"fcae://icon/sound-off",fcae_icons::kSoundOff},
+        {"fcae://icon/power",fcae_icons::kPower}, {"fcae://icon/route",fcae_icons::kRoute},
+        {"fcae://icon/arrow-right",fcae_icons::kArrowRight}, {"fcae://icon/pulse",fcae_icons::kPulse},
+        {"fcae://icon/link",fcae_icons::kLink}, {"fcae://icon/globe",fcae_icons::kGlobe},
+        {"fcae://icon/desktop",fcae_icons::kDesktop}, {"fcae://icon/pin",fcae_icons::kPin},
+        {"fcae://icon/caret-right",fcae_icons::kCaretRight}, {"fcae://icon/search",fcae_icons::kSearch},
+        {"fcae://icon/copy",fcae_icons::kCopy}, {"fcae://icon/cursor",fcae_icons::kCursor},
+        {"fcae://icon/warning",fcae_icons::kWarning}, {"fcae://icon/cpu",fcae_icons::kCpu},
+        {"fcae://icon/stack",fcae_icons::kStack}, {"fcae://icon/lightning",fcae_icons::kLightning},
+        {"fcae://icon/sliders",fcae_icons::kSliders}, {"fcae://icon/tree",fcae_icons::kTree},
+        {"fcae://icon/moon",fcae_icons::kMoon}, {"fcae://icon/sun",fcae_icons::kSun},
+        {"fcae://icon/plus",fcae_icons::kPlus}, {"fcae://icon/check",fcae_icons::kCheck},
+        {"fcae://icon/terminal",fcae_icons::kTerminal}, {"fcae://icon/palette",fcae_icons::kPalette},
+        {"fcae://icon/wrench",fcae_icons::kWrench}, {"fcae://icon/shield-check",fcae_icons::kShieldCheck}
     };
     for (const auto& icon: icons) if (source.find(icon.path)!=std::string::npos) {
         rgba=icon.pixels; w=h=fcae_icons::kSize; break;
+    }
+    if (source.find("fcae://icon/chart")!=std::string::npos) {
+        rgba=fcae_icons::kChart; w=fcae_icons::kChartW; h=fcae_icons::kChartH;
+    } else if (source.find("fcae://orb/disc")!=std::string::npos) {
+        rgba=fcae_icons::kOrbDisc; w=fcae_icons::kOrbDiscW; h=fcae_icons::kOrbDiscH;
     }
     if (source.find("fcae://background/custom-")!=std::string::npos &&
         !ui_background_custom_pixels(rgba,w,h,generation)) return false;
@@ -38,6 +127,27 @@ inline bool load(const std::string& source, Image& out) {
         if (!count || count>32u*1024*1024 || !width || !height || uint64_t(width)*height*4!=count) return false;
         out.pixels.resize(count); uint32_t actual_w=0,actual_h=0;
         if (fcae_decode_png_rgba(kMountainPng,kMountainPngSize,out.pixels.data(),count,&actual_w,&actual_h)!=count || actual_w!=width || actual_h!=height) return false;
+        w=int(width); h=int(height);
+    } else if (source.size()>4 && source.compare(source.size()-4,4,".png")==0 &&
+               source.find("fcae://")==std::string::npos) {
+        // User-selected raster backgrounds are loaded from disk with the same PNG
+        // reader as the built-in mountain background.
+        std::FILE* file=std::fopen(source.c_str(),"rb");
+        if (!file) return false;
+        std::fseek(file,0,SEEK_END);
+        const long end=std::ftell(file);
+        std::fseek(file,0,SEEK_SET);
+        std::vector<unsigned char> bytes(size_t(end>0?end:0));
+        const size_t read=bytes.empty()?0:std::fread(bytes.data(),1,bytes.size(),file);
+        std::fclose(file);
+        if (!read) return false;
+        uint32_t width=0,height=0;
+        const auto count=fcae_decode_png_rgba(bytes.data(),uint32_t(bytes.size()),nullptr,0,&width,&height);
+        if (!count || count>32u*1024*1024 || !width || !height || uint64_t(width)*height*4!=count) return false;
+        out.pixels.resize(count);
+        uint32_t actual_w=0,actual_h=0;
+        if (fcae_decode_png_rgba(bytes.data(),uint32_t(bytes.size()),out.pixels.data(),uint32_t(count),&actual_w,&actual_h)!=count ||
+            actual_w!=width || actual_h!=height) return false;
         w=int(width); h=int(height);
     } else {
         if (!rgba || w<=0 || h<=0 || w>16384 || h>16384 || uint64_t(w)*h*4>32u*1024*1024) return false;

@@ -32,6 +32,9 @@ inline State classify(FcaeStatus status, const FcaeUpdateInfo& info)
 {
     // Any other status (the runtime is not up yet, an ABI mismatch) leaves the
     // struct as zeroed: nothing has been checked.
+    // A check that could not answer at all (the runtime refused the poll) is
+    // a failed check, not a fresh start: the pill must say FAILED.
+    if (status == FCAE_INTERNAL) return State::Failed;
     if (status != FCAE_OK && status != FCAE_TIMEOUT) return State::Idle;
     if (info.check_in_progress) return State::Busy;
     if (!info.check_done) return State::Idle;

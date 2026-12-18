@@ -88,10 +88,15 @@ inline bool start(const std::vector<Config>& jobs, uint32_t workers) {
 // never overlap.
 namespace detail {
 
-inline std::mutex& lane_mutex() {
+inline std::recursive_mutex& lane_mutex() {
     // Leaked on purpose: a press can still be queued while the process shuts
     // down, and a lane destroyed under it would be worse than the leak.
-    static std::mutex* mutex = new std::mutex;
+    // Recursive because a press that starts immediately runs its FFI call
+    // while the lane is marked: a synchronous answer calls arrived() back on
+    // this same thread, and that report takes the lane again to retire the
+    // row. One thread, nested acquisition -- a plain mutex would futex-wait
+    // on itself forever.
+    static std::recursive_mutex* mutex = new std::recursive_mutex;
     return *mutex;
 }
 /// A press is kept as the set of rows it is still owed, not as a flag. Rust
@@ -201,7 +206,7 @@ inline bool request(const Press& press, std::vector<Config> jobs, uint32_t worke
     if (jobs.empty() || jobs.size() > 10000) return false;
     if (!callback) { callback = on_result; user_data = nullptr; }
     {
-        std::lock_guard<std::mutex> lock(detail::lane_mutex());
+        std::lock_guard<std::recursive_mutex> lock(detail::lane_mutex());
         detail::Lane& shared = detail::lane();
         if (shared.running && detail::same_press(shared.running_press, press)) return false;
         for (const auto& waiting : shared.queue)
@@ -244,7 +249,7 @@ inline void pump() {
         detail::Queued next;
         bool external = false;
         {
-            std::lock_guard<std::mutex> lock(detail::lane_mutex());
+            std::lock_guard<std::recursive_mutex> lock(detail::lane_mutex());
             detail::Lane& shared = detail::lane();
             if (shared.running || shared.pumping || busy() || shared.queue.empty()) return;
             next = std::move(shared.queue.front());
@@ -276,7 +281,7 @@ inline void pump() {
             // The starter's contract is to ungate its own press on failure; if
             // it did not, no button it greys may stay grey for a batch that
             // never ran.
-            std::lock_guard<std::mutex> lock(detail::lane_mutex());
+            std::lock_guard<std::recursive_mutex> lock(detail::lane_mutex());
             detail::Lane& shared = detail::lane();
             if (shared.running && detail::same_press(shared.running_press, next.press)) {
                 shared.running = false;
@@ -308,7 +313,7 @@ inline bool request_external(const Press& press, const std::vector<int64_t>& owe
                              detail::ExternalDestroy destroy = nullptr) {
     if (!start) return false;
     {
-        std::lock_guard<std::mutex> lock(detail::lane_mutex());
+        std::lock_guard<std::recursive_mutex> lock(detail::lane_mutex());
         detail::Lane& shared = detail::lane();
         if (shared.running && detail::same_press(shared.running_press, press)) return false;
         for (const auto& waiting : shared.queue)
@@ -334,7 +339,7 @@ inline bool request_external(const Press& press, const std::vector<int64_t>& owe
     const bool started = start(context);
     if (destroy) destroy(context);
     if (!started) {
-        std::lock_guard<std::mutex> lock(detail::lane_mutex());
+        std::lock_guard<std::recursive_mutex> lock(detail::lane_mutex());
         detail::Lane& shared = detail::lane();
         if (shared.running && detail::same_press(shared.running_press, press)) {
             shared.running = false;
@@ -350,7 +355,7 @@ inline bool request_external(const Press& press, const std::vector<int64_t>& owe
 /// touched. A starter that did take the lease ends with `batch_finished()`
 /// instead, which releases both.
 inline void abandon_external() {
-    std::lock_guard<std::mutex> lock(detail::lane_mutex());
+    std::lock_guard<std::recursive_mutex> lock(detail::lane_mutex());
     detail::Lane& shared = detail::lane();
     shared.running = false;
     shared.running_press = Press{};
@@ -359,7 +364,7 @@ inline void abandon_external() {
 
 /// How many presses are waiting, which is what a page shows beside Test All.
 inline size_t queued() {
-    std::lock_guard<std::mutex> lock(detail::lane_mutex());
+    std::lock_guard<std::recursive_mutex> lock(detail::lane_mutex());
     return detail::lane().queue.size();
 }
 
@@ -373,7 +378,7 @@ inline bool request(const Press& press, std::vector<Config> jobs, uint32_t worke
 }
 
 inline bool track_external(const Press& press, const std::vector<int64_t>& owed) {
-    std::lock_guard<std::mutex> lock(detail::lane_mutex());
+    std::lock_guard<std::recursive_mutex> lock(detail::lane_mutex());
     detail::Lane& shared = detail::lane();
     if (shared.running || shared.pumping || !shared.queue.empty()) return false;
     shared.running = true;
@@ -388,7 +393,7 @@ inline bool track_external(const Press& press, const std::vector<int64_t>& owed)
 /// The press that is already running is not cancelled: it finishes and releases
 /// its own buttons, exactly as before.
 inline void clear_queue() {
-    std::lock_guard<std::mutex> lock(detail::lane_mutex());
+    std::lock_guard<std::recursive_mutex> lock(detail::lane_mutex());
     for (auto& waiting : detail::lane().queue)
         if (waiting.external_destroy && waiting.external_context)
             waiting.external_destroy(waiting.external_context);
@@ -405,7 +410,7 @@ inline void clear_queue() {
 /// is already finished, which is why everything here is guarded rather than
 /// assumed.
 inline void arrived(TestDomain domain, int64_t row) {
-    std::lock_guard<std::mutex> lock(detail::lane_mutex());
+    std::lock_guard<std::recursive_mutex> lock(detail::lane_mutex());
     detail::Lane& shared = detail::lane();
     if (!shared.running || shared.running_press.domain != domain) return;
     const auto at = std::find(shared.owed.begin(), shared.owed.end(), row);
@@ -425,7 +430,7 @@ inline void arrived(TestDomain domain, int64_t row) {
 /// worker that died) must not leave a button grey forever.
 inline void batch_finished() {
     finish();
-    std::lock_guard<std::mutex> lock(detail::lane_mutex());
+    std::lock_guard<std::recursive_mutex> lock(detail::lane_mutex());
     detail::lane().running = false;
     detail::lane().running_press = Press{};
     detail::lane().owed.clear();
@@ -434,7 +439,7 @@ inline void batch_finished() {
 /// Whether a running or queued press covers this button. `row_group` is the
 /// row's subscription, or -1 for a row that has none.
 inline bool covers(TestDomain domain, TestScope scope, int64_t id, int row_group = -1) {
-    std::lock_guard<std::mutex> lock(detail::lane_mutex());
+    std::lock_guard<std::recursive_mutex> lock(detail::lane_mutex());
     const detail::Lane& shared = detail::lane();
     if (shared.running
         && detail::press_covers(shared.running_press, shared.owed, domain, scope, id, row_group))
@@ -446,7 +451,7 @@ inline bool covers(TestDomain domain, TestScope scope, int64_t id, int row_group
 }
 
 inline bool active() {
-    std::lock_guard<std::mutex> lock(detail::lane_mutex());
+    std::lock_guard<std::recursive_mutex> lock(detail::lane_mutex());
     const detail::Lane& shared = detail::lane();
     return shared.running || shared.pumping || !shared.queue.empty() || busy();
 }
@@ -454,7 +459,7 @@ inline bool active() {
 /// Whether a press is running at all, whoever asked. The engine is single-batch,
 /// so this is also the answer to "would a press be refused right now?".
 inline bool working() {
-    std::lock_guard<std::mutex> lock(detail::lane_mutex());
+    std::lock_guard<std::recursive_mutex> lock(detail::lane_mutex());
     return detail::lane().running || detail::lane().pumping || busy();
 }
 } // namespace fcae_core_test

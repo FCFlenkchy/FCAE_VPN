@@ -283,15 +283,28 @@ private:
         // swipe cannot leave unrelated controls highlighted or clicked.
         if (event.action == Move && !scrolling_)
             io.AddMousePosEvent(event.pos.x, event.pos.y);
-        const bool moved = event.intent.x != 0.0f || event.intent.y != 0.0f;
+        const float drag_x = event.pos.x - origin_.x;
+        const float drag_y = event.pos.y - origin_.y;
+        const bool moved = std::max(std::abs(drag_x), std::abs(drag_y)) > slop_;
         if (!scrolling_ && moved) {
-            axis_ = std::abs(event.intent.x) > std::abs(event.intent.y) ? ImGuiAxis_X : ImGuiAxis_Y;
+            const float ax = std::abs(drag_x), ay = std::abs(drag_y);
+            // Favor the clear direction; a diagonal near the 1:1 line first
+            // asks for vertical scroll, then falls back to horizontal if only
+            // that axis can actually move the touched window.
+            axis_ = ax > ay * 1.15f ? ImGuiAxis_X : ImGuiAxis_Y;
+            if (tab_bar_ && ax >= ay * 0.82f) axis_ = ImGuiAxis_X;
             if (axis_ == ImGuiAxis_X && horizontal_owner_) {
                 press();
                 events_.push_front(event);
                 return;
             }
-            ImGuiWindow* window = scroll_window(ImGui::FindWindowByID(touch_window_), axis_);
+            ImGuiWindow* source_window = ImGui::FindWindowByID(touch_window_);
+            ImGuiWindow* window = scroll_window(source_window, axis_);
+            if (!window && !tab_bar_) {
+                const ImGuiAxis alternate = axis_ == ImGuiAxis_X ? ImGuiAxis_Y : ImGuiAxis_X;
+                if (scroll_window(source_window, alternate)) axis_ = alternate;
+                window = scroll_window(source_window, axis_);
+            }
             if (tab_bar_ && axis_ == ImGuiAxis_X) {
                 ImGuiTabBar* bar = GImGui->TabBars.GetByKey(tab_bar_);
                 if (bar) { scroll_position_ = bar->ScrollingTarget; scrolling_ = true; }

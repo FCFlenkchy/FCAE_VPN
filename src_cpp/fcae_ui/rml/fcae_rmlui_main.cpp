@@ -43,11 +43,14 @@ extern "C" void fcae_ui_diagnostic(uint32_t event, uint32_t value);
 #include <algorithm>
 #include <chrono>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
 #include <set>
+#include <atomic>
+#include <mutex>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -60,8 +63,8 @@ extern "C" void fcae_ui_diagnostic(uint32_t event, uint32_t value);
 
 namespace fcae_rmlui {
 
-// Seconds since the layer started. Used for the chart's one-sample-a-second
-// cadence, so it is monotonic and never jumps with a system clock change.
+// Seconds since the layer started. Used for one-sample-a-second cadences, so
+// it is monotonic and never jumps with a system clock change.
 double Now();
 
 } // namespace fcae_rmlui
@@ -99,6 +102,24 @@ struct UiState
 };
 
 UiState g_state;
+
+// The hero hexagon's drag-to-spin state, shared by the page listener's event
+// handler and the file-scope UpdateHomeControls writer: the press, the turn
+// it has taken, the spring that brings it home, and the click a real drag
+// swallowed.
+bool g_hex_down = false;
+bool g_hex_dragged = false;
+bool g_hex_tun_session = true;
+bool g_hex_spin = false;
+bool g_hex_drag_consumed = false;
+double g_hex_angle = 0.0;
+double g_hex_vel = 0.0;
+double g_hex_last_t = 0.0;
+double g_hex_last_a = 0.0;
+double g_hex_cx = 0.0;
+double g_hex_cy = 0.0;
+float g_hex_down_x = 0.0f;
+float g_hex_down_y = 0.0f;
 
 // How many physical pixels one design unit is on this display, taken from the
 // context at the top of every frame (the frontend sets it next to the context's
@@ -1708,13 +1729,29 @@ private:
     // beside it starts and stops the tunnel.
     void WireHomeControls()
     {
+        // The hero's hexagon: one control for the whole session. Its click
+        // runs the verb, and the document watches the press so a drag can
+        // turn the shape before the verb ever fires.
         control_elements.clear();
-        for (const char* id : { "connect-action", "tunnel-action" })
-            if (Rml::Element* element = document->GetElementById(id))
-            {
-                element->AddEventListener("click", this);
-                control_elements.push_back(element);
-            }
+        g_hex_down = false;
+        g_hex_dragged = false;
+        g_hex_spin = false;
+        g_hex_drag_consumed = false;
+        g_hex_angle = 0.0;
+        g_hex_vel = 0.0;
+        if (Rml::Element* hex = document->GetElementById("connect-hex"))
+        {
+            hex->AddEventListener("click", this);
+            hex->AddEventListener("keydown", this);
+            control_elements.push_back(hex);
+        }
+        if (Rml::Element* stop_hex = document->GetElementById("tun-stop"))
+        {
+            stop_hex->AddEventListener("click", this);
+            document->AddEventListener("mousedown", this);
+            document->AddEventListener("mousemove", this);
+            document->AddEventListener("mouseup", this);
+        }
 
         // The two buttons that open the editor, and everything inside it. The
         // lists are rebuilt from markup whenever the dialog opens, so the
@@ -1813,8 +1850,18 @@ private:
         const int selected = std::atoi(category->GetValue().c_str());
         const int subsection = std::atoi(section->GetValue().c_str());
         if (auto* nav = document->GetElementById("aether-navigation")) nav->SetClass("hidden", selected != 2);
+        if (auto* nav = document->GetElementById("core-navigation")) nav->SetClass("hidden", selected < 2);
         for (int i = 0; i < 5; ++i)
             if (auto* element = document->GetElementById("settings-" + std::to_string(i))) element->SetClass("hidden", i != selected);
+        // Aether, Psiphon and the protocol stacks are providers under one Cores tab.
+        for (int i = 0; i < 5; ++i)
+            if (auto* element = document->GetElementById("subnav-" + std::to_string(i)))
+                element->SetClass("selected", i == (selected >= 2 ? 4 : selected));
+        for (int i = 0; i < 3; ++i)
+            if (auto* element = document->GetElementById("core-provider-" + std::to_string(i)))
+                element->SetClass("selected", selected == i + 2);
+        for (int i = 0; i < 6; ++i)
+            if (auto* element = document->GetElementById("achip-" + std::to_string(i))) element->SetClass("selected", i == subsection);
         for (int i = 0; i < 6; ++i)
             if (auto* element = document->GetElementById("aether-" + std::to_string(i))) element->SetClass("hidden", i != subsection);
         scroll_offset = 0.0f;
@@ -1846,14 +1893,134 @@ private:
         scroll_sheet->SetProperty("top", Rml::String(std::to_string(-(int)scroll_offset) + "px"));
     }
 
+    /// The hexagon's press, move, and release: turn the shape under the
+    /// cursor while the button is held, and hand the spring its starting
+    /// velocity on release.
+    void HexSpinEvent(Rml::Event& event)
+    {
+        Rml::Element* hex = control_elements.empty() ? nullptr : control_elements[0];
+        if (!hex) return;
+        const Rml::String type = event.GetType();
+
+        if (type == "mousedown")
+        {
+            Rml::Element* hit = event.GetTargetElement();
+            while (hit && hit != hex) hit = hit->GetParentNode();
+            if (hit != hex) return;
+            if (hex->IsClassSet("working")) return; // the auto-spin owns it
+            if (event.GetParameter<int>("button", -1) != 0) return; // left button only
+            g_hex_down = true;
+            g_hex_dragged = false;
+            g_hex_drag_consumed = false;
+            g_hex_vel = 0.0;
+            g_hex_last_t = fcae_rmlui::Now();
+            g_hex_cx = hex->GetAbsoluteLeft() + hex->GetBox().GetSize().x * 0.5f;
+            g_hex_cy = hex->GetAbsoluteTop() + hex->GetBox().GetSize().y * 0.5f;
+            g_hex_down_x = event.GetParameter<float>("mouse_x", 0.0f);
+            g_hex_down_y = event.GetParameter<float>("mouse_y", 0.0f);
+            g_hex_last_a = std::atan2(g_hex_down_y - g_hex_cy, g_hex_down_x - g_hex_cx);
+            return;
+        }
+
+        if (!g_hex_down) return;
+        const float px = event.GetParameter<float>("mouse_x", 0.0f);
+        const float py = event.GetParameter<float>("mouse_y", 0.0f);
+
+        if (type == "mousemove")
+        {
+            if (hex->IsClassSet("working")) return; // handed to the auto-spin
+            if (!g_hex_dragged)
+            {
+                const float dx = px - g_hex_down_x;
+                const float dy = py - g_hex_down_y;
+                if (dx * dx + dy * dy <= 49.0f) return; // 7px: a press, not a turn
+                g_hex_dragged = true;
+                g_hex_spin = false; // the drag takes the spring over
+            }
+            constexpr double kPi = 3.14159265358979323846;
+            double a = std::atan2(py - g_hex_cy, px - g_hex_cx);
+            double d = a - g_hex_last_a;
+            while (d > kPi) d -= 2.0 * kPi;
+            while (d < -kPi) d += 2.0 * kPi;
+            const double now = fcae_rmlui::Now();
+            const double dt = now - g_hex_last_t;
+            g_hex_last_a = a;
+            g_hex_last_t = now;
+            g_hex_angle += d * 180.0 / kPi;
+            if (dt > 0.001 && dt < 0.25)
+                g_hex_vel = g_hex_vel * 0.5 + (d * 180.0 / kPi) / dt * 0.5;
+            if (Rml::Element* shape = document->GetElementById("hex-shape"))
+            {
+                char buf[48];
+                std::snprintf(buf, sizeof(buf), "rotate(%.1fdeg)", g_hex_angle);
+                shape->SetProperty("transform", buf);
+            }
+            ui_request_redraw();
+            return;
+        }
+
+        if (type == "mouseup")
+        {
+            g_hex_down = false;
+            if (g_hex_dragged)
+            {
+                g_hex_spin = true;
+                g_hex_last_t = fcae_rmlui::Now();
+                // A release over the hexagon is followed by a click, and that
+                // click must not press the button a spin has already answered.
+                Rml::Element* hit = event.GetTargetElement();
+                while (hit && hit != hex) hit = hit->GetParentNode();
+                g_hex_drag_consumed = (hit == hex);
+            }
+            return;
+        }
+    }
+
     void ProcessEvent(Rml::Event& event) override
     {
         if (event.GetType() == "change") {
             UpdateSettingsNavigation();
             return;
         }
+        // The FigCraft subnav and Aether chip row drive the same two selects
+        // the old combo boxes did: set the value, then run the switch.
+        if (event.GetType() == "click") {
+            Rml::Element* target = event.GetTargetElement();
+            std::string tid;
+            for (Rml::Element* hit = target; hit && tid.empty(); hit = hit->GetParentNode()) {
+                const std::string id = hit->GetId();
+                if (id.rfind("subnav-", 0) == 0 || id.rfind("achip-", 0) == 0 || id.rfind("core-provider-", 0) == 0)
+                    tid = id;
+            }
+            const bool is_sub = tid.rfind("subnav-", 0) == 0;
+            const bool is_chip = tid.rfind("achip-", 0) == 0;
+            const bool is_core = tid.rfind("core-provider-", 0) == 0;
+            if (is_sub || is_chip || is_core) {
+                const int index = std::atoi(tid.c_str() + (is_sub ? 7 : is_chip ? 6 : 14));
+                auto* select = dynamic_cast<Rml::ElementFormControl*>(
+                    document->GetElementById(is_sub || is_core ? "settings-category" : "aether-section"));
+                if (select) {
+                    select->SetValue(std::to_string(is_core ? index + 2 : index));
+                    UpdateSettingsNavigation();
+                }
+                event.StopPropagation();
+                return;
+            }
+        }
         if (event.GetType() == "keydown")
         {
+            // The hexagon answers the keyboard the way a button does.
+            if (!control_elements.empty() && event.GetCurrentElement() == control_elements[0])
+            {
+                const int hex_key = event.GetParameter<int>("key_identifier", 0);
+                if (hex_key == Rml::Input::KI_RETURN || hex_key == Rml::Input::KI_SPACE)
+                {
+                    event.StopPropagation();
+                    Rml::Dictionary params;
+                    control_elements[0]->DispatchEvent("click", params);
+                    return;
+                }
+            }
             const int key = event.GetParameter<int>("key_identifier", 0);
             if (key == Rml::Input::KI_RETURN || key == Rml::Input::KI_SPACE)
                 for (int i = 0; i < (int)nav_order.size(); ++i)
@@ -1903,6 +2070,16 @@ private:
             // ImGui page moves for one notch. That is 120 design units, which
             // the display's pixel ratio turns into physical pixels.
             ScrollBy(-delta * 120.0f * g_pixel_ratio);
+            return;
+        }
+
+        // The hexagon's press, move, and release. These three types stop
+        // here whatever their target: the id dispatch below is click-only in
+        // everything it does, and a hover over a button must not press it.
+        if (event.GetType() == "mousedown" || event.GetType() == "mousemove" ||
+            event.GetType() == "mouseup")
+        {
+            HexSpinEvent(event);
             return;
         }
 
@@ -2323,36 +2500,45 @@ private:
             }
         }
 
-        // The action row. Either button is the target in full: a VPN control
-        // that needs aiming at is the wrong shape for the one action this page
-        // exists for.
-        if (control_elements.size() == 2)
+        // The hexagon: connect, disconnect, and -- on a session whose tunnel
+        // is showing -- the tunnel's own stop and start, all on the one
+        // control. A press that turned into a spin had its click swallowed
+        // before it got here; what reaches this is a press that stayed one.
+        if (!control_elements.empty())
         {
-            Rml::Element* top = control_elements[0];
+            Rml::Element* hex = control_elements[0];
             Rml::Element* hit = clicked;
-            while (hit && hit != top) hit = hit->GetParentNode();
-            if (hit == top)
+            while (hit && hit != hex) hit = hit->GetParentNode();
+            if (hit == hex)
             {
+                if (g_hex_drag_consumed)
+                {
+                    g_hex_drag_consumed = false;
+                    event.StopPropagation();
+                    return;
+                }
+                // The octagon is the session control: connect or disconnect.
+                // The tunnel's stop/start lives on the small hex beneath it.
                 ui_toggle_connection(fcae_rmlui::Now());
                 ui_request_redraw();
+                event.StopPropagation();
                 return;
             }
-
-            Rml::Element* bottom = control_elements[1];
-            hit = clicked;
-            while (hit && hit != bottom) hit = hit->GetParentNode();
-            if (hit == bottom)
+            if (Rml::Element* stop_hex = document->GetElementById("tun-stop"))
             {
-                // The button must act on the tunnel, not only on its own label:
-                // the Dear ImGui page pauses and resumes the session here, so
-                // this did nothing but change the word until now. The shared
-                // call also owns the state the control is drawn from until the
-                // engine answers -- flipping a local flag here was undone by the
-                // next frame's poll while the pause was still in flight, so the
-                // word changed and changed back.
-                ui_tun_set_paused(g_state.tun_running);
-                UpdateHomeControls(document);
-                return;
+                Rml::Element* h2 = clicked;
+                while (h2 && h2 != stop_hex) h2 = h2->GetParentNode();
+                if (h2 == stop_hex && !stop_hex->IsClassSet("hidden"))
+                {
+                    // The same shared call the Dear ImGui page pauses and
+                    // resumes with: it owns the state the word is drawn from
+                    // until the engine answers, so the word cannot change and
+                    // change back while the pause is in flight.
+                    ui_tun_set_paused(g_state.tun_running);
+                    ui_request_redraw();
+                    event.StopPropagation();
+                    return;
+                }
             }
         }
 
@@ -2779,8 +2965,8 @@ void RefreshBindingsIfChanged()
 void BindDocument(Rml::ElementDocument* document)
 {
     if (Rml::Element* version = document->GetElementById("app-version")) {
-        Rml::String text = fcae_display_version();
-        text += build_is_prerelease() ? " · pre-release" : " · release";
+        Rml::String text = "v";
+        text += fcae_display_version();
         version->SetInnerRML(text);
     }
     if (auto* selector = dynamic_cast<Rml::ElementFormControlSelect*>(document->GetElementById("tun-engine-select"))) {
@@ -2865,15 +3051,33 @@ bool start_core_batch(const fcae_core_test::Press& press,
         }
     };
     auto* context = new CoreTestRows{rows};
-    if (!fcae_core_test::request(press, jobs, workers, rows, &CoreTestRows::on_result, context)) {
-        delete context;
-        return false;
-    }
+    // Mark the rows as running *before* the press goes in: an engine may
+    // answer synchronously (the test stub does, inside request()), and a mark
+    // written on the way out would overwrite the number that just landed.
+    // A press the lane refuses rolls every mark back, so a row the press never
+    // took keeps the value it had.
+    struct Mark { size_t row; size_t job; long long last_ms; bool has; fcae_core_test::Result prior; };
+    std::vector<Mark> marks;
+    marks.reserve(jobs.size());
     for (size_t i = 0; i < jobs.size() && i < rows.size(); ++i) {
         const int64_t row = rows[i];
         if (row < 0 || (size_t)row >= g_app.core_configs.size()) continue;
+        Mark m{};
+        m.row = (size_t)row;
+        m.job = i;
+        m.last_ms = g_app.core_configs[(size_t)row].last_test_ms;
+        m.has = fcae_core_test::get(jobs[i], m.prior);
+        marks.push_back(m);
         g_app.core_configs[(size_t)row].last_test_ms = -2;
         fcae_core_test::put(jobs[i], {-2, {}});
+    }
+    if (!fcae_core_test::request(press, jobs, workers, rows, &CoreTestRows::on_result, context)) {
+        for (const Mark& m : marks) {
+            g_app.core_configs[m.row].last_test_ms = m.last_ms;
+            if (m.has) fcae_core_test::put(jobs[m.job], m.prior);
+        }
+        delete context;
+        return false;
     }
     return true;
 }
@@ -2932,67 +3136,171 @@ static void UpdateTestButtons(Rml::ElementDocument* document)
 
 void UpdateHomeControls(Rml::ElementDocument* document)
 {
-    // The action row, as the Android app draws it: the primary verb, the
-    // tunnel's verb, and the state underneath. The buttons say their verbs and
-    // nothing else; the colour of a fill is the only thing that changes with
-    // the state, which is why there is no shape to decode.
+    // The hero's hexagon, as one control: its fill, its word, and the spin it
+    // makes while a session comes up. Everything is read from the state the
+    // Dear ImGui page answers to, so the two pages show one session.
     const auto state = g_app.ffi_state.load();
     const bool busy = g_app.start_busy.load() || state == FCAE_STATE_PROVISIONING ||
                       state == FCAE_STATE_SCANNING || state == FCAE_STATE_CONNECTING ||
                       state == FCAE_STATE_RECONNECTING || state == FCAE_STATE_CONNECTED;
-    // Coming up, as opposed to up: the one state the ring is shown for. A
-    // session that is already connected has nothing to wait for, so the ring
-    // goes away the moment it is through.
+    // Coming up, as opposed to up: the one state the auto-spin is shown for.
     const bool working = g_app.start_busy.load() || state == FCAE_STATE_PROVISIONING ||
                          state == FCAE_STATE_SCANNING || state == FCAE_STATE_CONNECTING ||
                          state == FCAE_STATE_RECONNECTING;
     const bool error = state == FCAE_STATE_ERROR && !busy;
-    // The class turns the ring on and nothing else: the row keeps its height
-    // in every state, so nothing below it moves while a session comes up.
-    if (Rml::Element* row = document->GetElementById("action-row"))
-        row->SetClass("working", working);
-    if (Rml::Element* primary = document->GetElementById("connect-action"))
+
+    // The spring a released drag left behind: it turns back to rest with a
+    // little overshoot, and keeps the frames coming until it settles.
+    if (g_hex_spin)
     {
-        primary->SetClass("danger", busy || error);
-        primary->SetClass("go", !busy && !error);
-        // The word is found by id, not as the first child: the ring beside it
-        // is the first child now.
-        if (Rml::Element* label = document->GetElementById("connect-label"))
+        if (Rml::Element* shape = document->GetElementById("hex-shape"))
         {
-            // Written only when it changes: SetInnerRML replaces the child, and
-            // doing that every frame rebuilds the label sixty times a second
-            // for nothing.
-            const Rml::String text = busy ? "DISCONNECT" : error ? "RESET" : "CONNECT";
-            if (label->GetInnerRML() != text) label->SetInnerRML(text);
+            const double now = fcae_rmlui::Now();
+            double dt = now - g_hex_last_t;
+            g_hex_last_t = now;
+            if (dt > 0.05) dt = 0.05;
+            if (dt < 0.0) dt = 0.0;
+            g_hex_vel += (-58.0 * g_hex_angle - 6.5 * g_hex_vel) * dt;
+            g_hex_angle += g_hex_vel * dt;
+            if (std::fabs(g_hex_angle) < 0.35 && std::fabs(g_hex_vel) < 4.0)
+            {
+                g_hex_angle = 0.0;
+                g_hex_vel = 0.0;
+                g_hex_spin = false;
+                shape->SetProperty("transform", "rotate(0deg)");
+            }
+            else
+            {
+                char buf[48];
+                std::snprintf(buf, sizeof(buf), "rotate(%.1fdeg)", g_hex_angle);
+                shape->SetProperty("transform", buf);
+            }
+            ui_request_redraw();
+        }
+        else
+        {
+            g_hex_spin = false;
         }
     }
 
-#if defined(FCAE_IOS)
-    const bool tunnel = false; // NetworkExtension cannot pause the TUN independently.
-#else
-    // The same rule the Dear ImGui page asks for, from the same state: the two
-    // layers cannot show the control in different states.
-    const bool tunnel = ui_tun_control_visible();
-#endif
-
-    if (Rml::Element* tunnel_button = document->GetElementById("tunnel-action"))
+    if (Rml::Element* hex = document->GetElementById("connect-hex"))
     {
-        // No tunnel, no tunnel button: a control that cannot be pressed is a
-        // control pretending to be two, and the connect button takes the whole
-        // row until a session with a tunnel comes up. The word is read here,
-        // not from the page's cached copy, so a press is answered in the frame
-        // it happens.
+#if defined(FCAE_IOS)
+        const bool tun = false; // NetworkExtension cannot pause the TUN independently.
+#else
+        // The same rule the Dear ImGui page asks for, from the same state: the
+        // two layers cannot show the control in different states.
+        const bool tun = ui_tun_control_visible() && g_hex_tun_session;
+#endif
+        const bool tun_up = tun && g_state.connected;
         const bool running = !ui_tun_paused();
-        tunnel_button->SetClass("hidden", !tunnel);
-        tunnel_button->SetClass("stop", running);
-        tunnel_button->SetClass("start", !running);
-        if (Rml::Element* label = tunnel_button->GetFirstChild())
+        // The word is read here, not from the page's cached copy, so a press
+        // is answered in the frame it happens.
+        // The octagon is the session control: violet for CONNECT and
+        // DISCONNECT, red only for the error's RESET. The tunnel's merged
+        // START/STOP lives on the small hex beneath it and exists only while
+        // a tun session is up (the figcraft design).
+        const Rml::String text = error ? "RESET"
+                                : g_state.connected ? "DISCONNECT"
+                                : "CONNECT";
+        const Rml::String fill = error ? "danger" : "go";
+        hex->SetClass("go", fill == "go");
+        hex->SetClass("danger", fill == "danger");
+        hex->SetClass("connected", g_state.connected && !error);
+        hex->SetClass("stop", false);
+        hex->SetClass("start", false);
+        hex->SetClass("working", working);
+        if (Rml::Element* stop_hex = document->GetElementById("tun-stop"))
         {
-            // Written only when it changes: SetInnerRML replaces the child, and
-            // doing that every frame rebuilds the label sixty times a second
-            // for nothing.
-            const Rml::String text = running ? "STOP" : "START";
+            stop_hex->SetClass("hidden", !tun_up);
+            if (tun_up)
+            {
+                stop_hex->SetClass("stop", running);
+                stop_hex->SetClass("start", !running);
+                if (Rml::Element* stop_label = document->GetElementById("tun-stop-label"))
+                {
+                    const char* word = running ? "STOP" : "START";
+                    if (stop_label->GetInnerRML() != word) stop_label->SetInnerRML(word);
+                }
+            }
+        }
+        // Written only when it changes: SetInnerRML replaces the child, and
+        // doing that every frame rebuilds the label sixty times a second for
+        // nothing.
+        if (Rml::Element* label = document->GetElementById("connect-label"))
             if (label->GetInnerRML() != text) label->SetInnerRML(text);
+    }
+
+    // The exit addresses belong to the Rust core: fcae_fetch_exit_ip does the
+    // HTTPS lookups (both address families) on a worker thread, and this side
+    // only asks once per session and paints the answer. A family the network
+    // cannot reach reads "-", a failed lookup is not retried until the next
+    // connect, so a dead network cannot spin a thread per frame.
+    {
+        static std::atomic<int> exit_state{0}; // 0 idle, 1 fetching, 2 ready, 3 shown, 4 failed
+        static std::mutex exit_mutex;
+        static std::string exit_ip, exit_ip6, exit_cc;
+        static bool exit_shown = false;
+        static bool exit_prev = false;
+        const bool on = g_state.connected;
+        if (on && !exit_prev) {
+            exit_state.store(0); // fresh connect re-arms a failed lookup
+            exit_shown = false;
+        }
+        if (!on && exit_shown) {
+            exit_shown = false;
+            if (Rml::Element* e = document->GetElementById("exit-ip"))
+                if (e->GetInnerRML() != "-") e->SetInnerRML("-");
+            if (Rml::Element* e = document->GetElementById("exit-ip6"))
+                if (e->GetInnerRML() != "-") e->SetInnerRML("-");
+            if (Rml::Element* e = document->GetElementById("exit-cc"))
+                if (!e->GetInnerRML().empty()) e->SetInnerRML("");
+            if (Rml::Element* glyph = document->GetElementById("exit-flag-glyph"))
+                if (!glyph->GetInnerRML().empty()) glyph->SetInnerRML("");
+            if (Rml::Element* flag = document->GetElementById("exit-flag"))
+                flag->SetClass("empty", true);
+        }
+        exit_prev = on;
+        const int st = exit_state.load();
+        if (on && st == 0) {
+            exit_state.store(1);
+            std::thread([] {
+                char ip[46] = {};
+                char ip6[46] = {};
+                char cc[4] = {};
+                const bool ok = fcae_fetch_exit_ip(ip, sizeof(ip), ip6, sizeof(ip6),
+                                                   cc, sizeof(cc)) == FCAE_OK;
+                std::lock_guard<std::mutex> lock(exit_mutex);
+                if (ok && (ip[0] || ip6[0])) {
+                    exit_ip = ip;
+                    exit_ip6 = ip6;
+                    exit_cc = cc;
+                    exit_state.store(2);
+                } else {
+                    exit_state.store(4);
+                }
+            }).detach();
+        } else if (st == 2) {
+            std::string ip, ip6, cc;
+            {
+                std::lock_guard<std::mutex> lock(exit_mutex);
+                ip = exit_ip;
+                ip6 = exit_ip6;
+                cc = exit_cc;
+            }
+            if (Rml::Element* e = document->GetElementById("exit-ip"))
+                if (e->GetInnerRML() != ip) e->SetInnerRML(ip.empty() ? "-" : ip);
+            if (Rml::Element* e = document->GetElementById("exit-ip6"))
+                if (e->GetInnerRML() != ip6) e->SetInnerRML(ip6.empty() ? "-" : ip6);
+            if (Rml::Element* e = document->GetElementById("exit-cc"))
+                if (e->GetInnerRML() != cc) e->SetInnerRML(cc);
+            const std::string flag = RegionUi::flag(RegionUi::upper(cc));
+            if (Rml::Element* glyph = document->GetElementById("exit-flag-glyph"))
+                if (glyph->GetInnerRML() != flag) glyph->SetInnerRML(flag);
+            if (Rml::Element* flag_element = document->GetElementById("exit-flag"))
+                flag_element->SetClass("empty", flag.empty());
+            exit_shown = true;
+            exit_state.store(3);
         }
     }
 
@@ -3053,8 +3361,8 @@ void UpdateSponsorCard(Rml::ElementDocument* document)
     };
     if (Rml::Element* body=document->GetElementById("sponsor-body"))
         body->SetProperty("background-color",campaign
-            ? css_color(info.card_color,0xff142138u,info.background_color_opacity)
-            : "#142138");
+            ? css_color(info.card_color,0xff131a22u,info.background_color_opacity)
+            : "#131a22");
     auto typography = [&](const char* id, unsigned scale, uint32_t color,
                           uint32_t fallback, unsigned opacity, float base) {
         if (Rml::Element* element=document->GetElementById(id)) {
@@ -3068,8 +3376,8 @@ void UpdateSponsorCard(Rml::ElementDocument* document)
                 : css_color(0,fallback,100));
         }
     };
-    typography("sponsor-title",info.title_scale,info.title_color,campaign?0xffffffffu:0xffcce6ffu,info.title_opacity,18.0f);
-    typography("sponsor-message",info.message_scale,info.message_color,campaign?0xffd9e8ffu:0xff73a6f2u,info.message_opacity,16.0f);
+    typography("sponsor-title",info.title_scale,info.title_color,campaign?0xffffffffu:0xffe8edf5u,info.title_opacity,18.0f);
+    typography("sponsor-message",info.message_scale,info.message_color,campaign?0xffd9e8ffu:0xff60a5fau,info.message_opacity,16.0f);
     auto text = [](Rml::Element* element, const char* value) {
         if (!element) return;
         Rml::String escaped;
@@ -3160,7 +3468,7 @@ void BuildProtocolMenu(Rml::ElementDocument* document) {
         int64_t ms = -2;
         if (ui_protocol_test_result(i, ms))
             markup += "<span class=\"protocol-ping " + Rml::String(ms < 0 ? "failed" : "ok") + "\">"
-                + Rml::String(ms < 0 ? "-1ms" : std::to_string(ms) + "ms") + "</span>";
+                + Rml::String(ms < 0 ? "-1 ms" : std::to_string(ms) + " ms") + "</span>";
         markup += "</div>";
         markup += "<div class=\"protocol-test-row\"><button data-protocol-test=\"" + Rml::String(std::to_string(i)) + "\"" +
             test_gated_attr(fcae_core_test::covers(fcae_core_test::TestDomain::Protocol,
@@ -3472,7 +3780,15 @@ void UpdateBackgroundPicker(Rml::ElementDocument* document)
             // given into its drop-down box, so writing new markup over the old
             // children appended a second copy of each option: the list grew
             // from two entries to five on the first rebuild.
-            preset->RemoveAll();
+            //
+            // First build on a freshly loaded document skips the teardown:
+            // RemoveAll() on a select that has not been through a layout yet
+            // walks a drop-down list this RmlUi build hands back with stale
+            // entries, and the suite segfaults in ClearOptions. The markup's
+            // own options are already the right ones there, so adopting them
+            // is enough; later rebuilds (attr present) do the full clear.
+            if (preset->HasAttribute("data-options"))
+                preset->RemoveAll();
             preset->SetInnerRML(markup);
             preset->SetAttribute("data-options", markup);
         }
@@ -3523,10 +3839,14 @@ void UpdateBackgroundPicker(Rml::ElementDocument* document)
 // computed colour into a rule, so the scrim's background is written as a
 // property instead -- one string, one number, both layers darker by the same
 // amount. Called on every page change and whenever the value moves.
+//
+// The wallpaper stays visible around the interface, while the app's panels
+// remain readable glass rather than becoming transparent windows. The opacity
+// preference is mapped to a readable floor for surface alpha; wallpaper darkness
+// remains an independent control and reaches a fully dark scrim at its maximum.
 void UpdateScrim(Rml::ElementDocument* document)
 {
-    const int surface_alpha = std::clamp(g_app.ui_background_opacity, 0, 100);
-    const Rml::String surface = "rgba(18, 25, 38, " + std::to_string(surface_alpha) + "%)";
+    const int surface_alpha = 68 + (std::clamp(g_app.ui_background_opacity, 0, 100) * 32 + 50) / 100;
     Rml::ElementList surfaces;
     document->QuerySelectorAll(surfaces,
         ".card, #sponsor-card, #wedge, #log-panel");
@@ -3538,7 +3858,13 @@ void UpdateScrim(Rml::ElementDocument* document)
             const auto& id = p->GetId();
             if (id.size() >= 8 && id.compare(id.size() - 8, 8, "-overlay") == 0) { in_dialog = true; break; }
         }
-        if (!in_dialog) element->SetProperty("background-color", surface);
+        if (!in_dialog) {
+            const bool key_card = element->GetId() == "wedge" || element->GetId() == "sponsor-card";
+            const int alpha = key_card ? std::max(surface_alpha, 92) : surface_alpha;
+            char panel_colour[64];
+            std::snprintf(panel_colour, sizeof(panel_colour), "rgba(9, 16, 27, %d%%)", alpha);
+            element->SetProperty("background-color", panel_colour);
+        }
     }
     const bool no_image = std::strcmp(g_app.background_mode, "none") == 0;
     if (Rml::Element* art = document->GetElementById("art")) {
@@ -3559,9 +3885,9 @@ void UpdateScrim(Rml::ElementDocument* document)
     if (!scrim) return;
     scrim->SetClass("hidden", no_image);
     const int dim = g_app.background_dim < 0 ? 0 : (g_app.background_dim > 100 ? 100 : g_app.background_dim);
-    const int alpha = dim;
+    const int alpha = std::min(100, (dim * 3 + 1) / 2);
     char colour[64];
-    std::snprintf(colour, sizeof(colour), "rgba(0, 0, 0, %d%%)", alpha);
+    std::snprintf(colour, sizeof(colour), "rgba(6, 10, 24, %d%%)", alpha);
     scrim->SetProperty("background-color", colour);
 }
 
@@ -3706,6 +4032,7 @@ void UpdateHome(Rml::ElementDocument* document)
 
     char text[160];
     const bool tun = have && telemetry.active_mode == FCAE_MODE_TUN;
+    g_hex_tun_session = tun;
 
     // Written before the numbers, and written whether or not the engine
     // answered: a telemetry read that fails (the runtime is still starting)
@@ -3713,45 +4040,59 @@ void UpdateHome(Rml::ElementDocument* document)
     // document's placeholder words -- DISCONNECT and STOP -- with no session
     // behind them.
     UpdateHomeControls(document);
-    // The four Test buttons follow the press state every frame, not only when
-    // the rows around them are rebuilt: a press that starts or ends between two
-    // rebuilds would otherwise leave one live during a batch, or grey after it.
+    // Keep the headline and the pill above the primary action in sync with the
+    // actual session, including the in-between states. A missing telemetry
+    // snapshot is a disconnected presentation, never stale text from a prior
+    // session.
     UpdateTestButtons(document);
+    const bool busy = have && (telemetry.state == FCAE_STATE_PROVISIONING ||
+                               telemetry.state == FCAE_STATE_SCANNING ||
+                               telemetry.state == FCAE_STATE_CONNECTING ||
+                               telemetry.state == FCAE_STATE_RECONNECTING);
+    const bool error = have && telemetry.state == FCAE_STATE_ERROR;
+    const bool paused = tun && !g_state.tun_running;
+    const char* status = error ? "ERROR" : busy ? "CONNECTING" : paused ? "PAUSED - TUN" :
+                         g_state.connected ? (tun ? "CONNECTED - TUN" : "CONNECTED - PROXY") :
+                         "DISCONNECTED";
+    for (const char* id : {"state-label", "session-state"}) {
+        if (Rml::Element* element = document->GetElementById(id)) {
+            Rml::Element* text_element = std::strcmp(id, "session-state") == 0
+                ? element->QuerySelector(".state-text") : element;
+            if (text_element && text_element->GetInnerRML() != status)
+                text_element->SetInnerRML(status);
+            element->SetClass("on", g_state.connected && !paused);
+            element->SetClass("off", !g_state.connected && !busy && !error && !paused);
+            element->SetClass("busy", busy || paused);
+            element->SetClass("error", error);
+        }
+    }
     if (!have)
         return;
-
-    // Headline state, and the one line that says which transport it is on.
-    if (Rml::Element* element = document->GetElementById("state-label"))
-    {
-        const bool busy = telemetry.state == FCAE_STATE_PROVISIONING || telemetry.state == FCAE_STATE_SCANNING ||
-                          telemetry.state == FCAE_STATE_CONNECTING || telemetry.state == FCAE_STATE_RECONNECTING;
-        const bool error = telemetry.state == FCAE_STATE_ERROR;
-        const bool paused = tun && !g_state.tun_running;
-        const char* status = error ? "ERROR" : busy ? "CONNECTING" : paused ? "PAUSED - TUN" :
-                             g_state.connected ? (tun ? "CONNECTED - TUN" : "CONNECTED - PROXY") : "DISCONNECTED";
-        if (element->GetInnerRML() != status) element->SetInnerRML(status);
-        element->SetClass("on", g_state.connected && !paused);
-        element->SetClass("off", !g_state.connected && !busy && !error && !paused);
-        element->SetClass("busy", busy || paused);
-        element->SetClass("error", error);
-    }
 
     if (Rml::Element* element = document->GetElementById("connection-uptime"))
     {
         if (g_state.connected) {
-            char duration[48];
-            telemetry_format_duration(telemetry.uptime_secs, duration, sizeof(duration));
-            std::snprintf(text, sizeof(text), "Uptime %s", duration);
+            const unsigned long long total = (unsigned long long)telemetry.uptime_secs;
+            std::snprintf(text, sizeof(text), "%02llu:%02llu:%02llu",
+                          total / 3600ull, (total / 60ull) % 60ull, total % 60ull);
         } else {
-            std::snprintf(text, sizeof(text), "Uptime --");
+            std::snprintf(text, sizeof(text), "--");
         }
         if (element->GetInnerRML() != text) element->SetInnerRML(text);
     }
 
-    if (Rml::Element* element = document->GetElementById("session-state"))
+    // The page-sub under "Overview": the route this session is on, and whether
+    // there is one. Exit-country data does not reach this layer, so the third
+    // field is the session state rather than a location name.
+    if (Rml::Element* element = document->GetElementById("session-line"))
     {
-        element->SetInnerRML(g_state.connected ? "Connected" : "Disconnected");
-        element->SetClass("off", !g_state.connected);
+        TransportLabels labels; transport_labels(labels, false);
+        const int current = current_transport();
+        const char* name = (current >= 0 && (size_t)current < (int)labels.names.size())
+            ? labels.names[(size_t)current].c_str() : "Auto";
+        std::snprintf(text, sizeof(text), "Session \xc2\xb7 %s \xc2\xb7 %s", name,
+                      g_state.connected ? "Connected" : "Disconnected");
+        if (element->GetInnerRML() != text) element->SetInnerRML(text);
     }
 
     if (Rml::Element* element = document->GetElementById("mode-value"))
@@ -4011,7 +4352,8 @@ void UpdateLogs(Rml::ElementDocument* document, LogSelection* selection)
     Rml::String markup;
     for (const auto& entry : lines)
     {
-        const char* tag = entry.first == 1 ? "!" : entry.first == 2 ? "x" : "i";
+        const char* tag = entry.first == 1 ? "WARN" : entry.first == 2 ? "ERR" : "INFO";
+        const char* lvl = entry.first == 1 ? "warn" : entry.first == 2 ? "err" : "info";
         Rml::String escaped;
         escaped.reserve(entry.second.size());
         for (char c : entry.second)
@@ -4021,7 +4363,9 @@ void UpdateLogs(Rml::ElementDocument* document, LogSelection* selection)
             else if (c == '&') escaped += "&amp;";
             else escaped += c;
         }
-        markup += "<div class=\"log-line\"><span class=\"tag\">";
+        markup += "<div class=\"log-line\"><span class=\"tag lvl-";
+        markup += lvl;
+        markup += "\">";
         markup += tag;
         markup += "</span><span class=\"log-text\">";
         markup += escaped;
@@ -4401,6 +4745,17 @@ void Frame(double delta_time)
             last_dim = g_app.background_dim;
             last_mode = g_app.background_mode;
             last_image = g_app.background_image;
+        }
+        // The Appearance switch: the washes live in every page's document, so
+        // a page change (new document) re-applies as well as a value change.
+        static bool last_purple = true;
+        static int last_purple_page = -1;
+        if (last_purple != g_app.purple_wash || last_purple_page != g_state.page) {
+            const char* vis = g_app.purple_wash ? "block" : "none";
+            if (auto* w = document->GetElementById("aurora-wash")) w->SetProperty("display", vis);
+            if (auto* w = document->GetElementById("aurora-wash-alt")) w->SetProperty("display", vis);
+            last_purple = g_app.purple_wash;
+            last_purple_page = g_state.page;
         }
         switch (g_state.page)
         {

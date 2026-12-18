@@ -1,12 +1,21 @@
 // FCAE VPN -- OpenGL renderer for the RmlUi layer.
 //
 // RmlUi's RenderInterface is a leaf: a backend supplies geometry compilation,
-// texture upload and scissor state, and RmlUi does the rest. The shipped
-// RmlUi_Renderer_GL3.cpp also handles layers, clip masks, filters and
-// transforms -- nine tenths of it exists for features these three documents do
-// not use. The pages here are rectangles, rounded corners, text and images, so
-// this is the small complete subset: compile, draw, release, upload, scissor,
-// and one matrix for the transforms the rate row leans with.
+// texture upload and scissor state, and RmlUi does the rest. The pages are
+// rectangles, rounded corners, text and images, so the base is the small
+// complete subset: compile, draw, release, upload, scissor, and one matrix for
+// the transforms the rate row leans with.
+//
+// The Aurora stylesheet added box-shadow, which in RmlUi 6.3 renders through
+// the advanced half of the interface: the shadow callback draws into a layer,
+// masks it with the stencil clip mask, blurs it with a compiled filter, and
+// asks for the layer back as a texture (SaveLayerAsTexture). The base-class
+// defaults for all of those are no-ops, and a no-op layer stack turns every
+// shadow into a white rectangle drawn wherever the callback happened to run.
+// So this file also carries the layer stack, the stencil clip mask and the
+// blur filter, ported from RmlUi's own MIT-licensed GL3 backend to this
+// renderer's single-program structure. Only the filter these documents use
+// (blur, from box-shadow) is compiled; anything else warns and is dropped.
 //
 // It shares the App's GL context with the Dear ImGui backend. Nothing here
 // calls ImGui, and nothing in ImGui calls this; the two never draw in the same
@@ -42,6 +51,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cmath>
+#include <chrono>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -92,11 +103,114 @@ void main() {
 }
 )";
 
+// Procedural blue aurora used by the RmlUi shader decorator. This is evaluated
+// per-fragment on the GPU (no downloaded images, external assets, or CPU paint).
+const char* kAuroraFragmentShader =
+#if defined(__ANDROID__)
+"#version 300 es\nprecision highp float;\n"
+#else
+"#version 330 core\n"
+#endif
+R"(
+uniform float u_time;
+in vec2 v_uv;
+in vec4 v_colour;
+out vec4 out_colour;
+void main() {
+    vec2 p = v_uv - vec2(0.5);
+    float t = u_time * 0.24;
+    float a = length(p - vec2(0.19 * sin(t), 0.10 * cos(t * 0.8)));
+    float b = length(p - vec2(-0.21 * cos(t * 0.72), -0.12 * sin(t)));
+    float g1 = exp(-a * a * 18.0);
+    float g2 = exp(-b * b * 14.0);
+    float wave = 0.5 + 0.5 * sin(p.x * 8.0 + p.y * 5.0 + t * 2.0);
+    float alpha = clamp((g1 * 0.28 + g2 * 0.18) * (0.74 + 0.26 * wave), 0.0, 0.42) * v_colour.a;
+    vec3 blue = vec3(0.10, 0.39, 0.82);
+    vec3 cyan = vec3(0.17, 0.72, 0.91);
+    vec3 rgb = mix(blue, cyan, clamp(g2 / max(g1 + g2, 0.001), 0.0, 1.0));
+    out_colour = vec4(rgb * alpha, alpha);
+}
+)";
+
+// Fullscreen passes: compositing a layer and the two blur directions. These
+// take clip-space corners directly, so they ignore the element program's
+// translation and transform uniforms.
+const char* kFullscreenVs =
+#if defined(__ANDROID__)
+"#version 300 es\n"
+#else
+"#version 330 core\n"
+#endif
+R"(
+layout (location = 0) in vec2 in_position;
+layout (location = 1) in vec2 in_uv;
+out vec2 v_uv;
+void main() {
+    v_uv = in_uv;
+    gl_Position = vec4(in_position, 0.0, 1.0);
+}
+)";
+
+const char* kFullscreenFs =
+#if defined(__ANDROID__)
+"#version 300 es\nprecision mediump float;\n"
+#else
+"#version 330 core\n"
+#endif
+R"(
+uniform sampler2D u_src;
+in vec2 v_uv;
+out vec4 out_colour;
+void main() {
+    out_colour = texture(u_src, v_uv);
+}
+)";
+
+// Separable Gaussian. Both passes write only inside the active scissor, which
+// is the region RmlUi asked for; reads stay unrestricted so pixels just
+// outside the region still contribute to the blur at its edge.
+const char* kBlurFs =
+#if defined(__ANDROID__)
+"#version 300 es\nprecision mediump float;\n"
+#else
+"#version 330 core\n"
+#endif
+R"(
+uniform sampler2D u_src;
+uniform vec2 u_step;
+uniform float u_sigma;
+uniform int u_radius;
+in vec2 v_uv;
+out vec4 out_colour;
+void main() {
+    vec4 sum = vec4(0.0);
+    float total = 0.0;
+    for (int i = -u_radius; i <= u_radius; ++i) {
+        float weight = exp(-float(i * i) / (2.0 * u_sigma * u_sigma));
+        sum += texture(u_src, v_uv + u_step * float(i)) * weight;
+        total += weight;
+    }
+    out_colour = sum / total;
+}
+)";
+
 struct Geometry {
     GLuint vao = 0;
     GLuint vbo = 0;
     GLuint ibo = 0;
     GLsizei index_count = 0;
+};
+
+struct AuroraShaderData {
+    GLuint program = 0;
+    GLint translation = -1;
+    GLint transform = -1;
+    GLint time = -1;
+};
+
+// One compiled box-shadow blur: the sigma RmlUi derived from the blur radius.
+struct CompiledFilterData {
+    float sigma = 1.0f;
 };
 
 GLuint Compile(GLenum type, const char* source, const char* what) {
@@ -149,6 +263,8 @@ public:
         u_transform = glGetUniformLocation(program, "u_transform");
         u_texture = glGetUniformLocation(program, "u_texture");
 
+        if (!CompileFullscreenPasses()) return false;
+
         // RmlUi binds texture handle 0 to mean "untextured"; a white pixel makes
         // the multiply in the fragment shader an identity.
         const unsigned char white[4] = { 255, 255, 255, 255 };
@@ -171,12 +287,54 @@ public:
         }
         if (white_texture) glDeleteTextures(1, &white_texture);
         white_texture = 0;
+        DestroyLayerTargets();
+        if (fs_vao) glDeleteVertexArrays(1, &fs_vao);
+        if (fs_vbo) glDeleteBuffers(1, &fs_vbo);
+        if (fs_ibo) glDeleteBuffers(1, &fs_ibo);
+        fs_vao = fs_vbo = fs_ibo = 0;
+        if (fs_program) glDeleteProgram(fs_program);
+        fs_program = 0;
+        if (blur_program) glDeleteProgram(blur_program);
+        blur_program = 0;
         if (program) glDeleteProgram(program);
         program = 0;
     }
 
     void BeginFrame(int width, int height) {
+        // Everything RmlUi draws goes into the base layer; EndFrame() puts it
+        // on the default framebuffer. The viewport the host set is remembered
+        // so the final blit and any state the layer stack moved can go back to
+        // exactly what it was.
+        GLint host_vp[4] = {0, 0, 0, 0};
+        glGetIntegerv(GL_VIEWPORT, host_vp);
+        for (int i = 0; i < 4; ++i) host_viewport[i] = host_vp[i];
+
+        const int fb_w = (int)(width * pixel_scale);
+        const int fb_h = (int)(height * pixel_scale);
+        if (fb_w != framebuffer_width || fb_h != framebuffer_height) {
+            DestroyLayerTargets();
+            framebuffer_width = fb_w;
+            framebuffer_height = fb_h;
+        }
+        if (!EnsureLayerTargets()) {
+            // Without framebuffers there is nowhere to draw; keep the old
+            // direct-to-window path rather than showing nothing.
+            layers_size = 0;
+        } else {
+            layers_size = 1;
+            glBindFramebuffer(GL_FRAMEBUFFER, layer_targets[0].fbo);
+            glViewport(0, 0, framebuffer_width, framebuffer_height);
+            // Transparent, so pixels no element covers keep whatever the host
+            // cleared the window to -- the same result as drawing nothing
+            // there, which is what the direct path produced. The stencil goes
+            // too: a clip mask belongs to the element that wrote it, not to the
+            // next frame.
+            glClear(GL_COLOR_BUFFER_BIT);
+            glClear(GL_STENCIL_BUFFER_BIT);
+        }
+
         glUseProgram(program);
+        active_program = ProgramId::Element;
         glUniform1i(u_texture, 0);
         // Pixels in, clip space out, y downwards, and taken through the same
         // matrix slot a transform writes to. Until this existed the renderer
@@ -199,9 +357,19 @@ public:
     }
 
     void EndFrame() {
+        if (layers_size > 0) {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glViewport(host_viewport[0], host_viewport[1], host_viewport[2], host_viewport[3]);
+            glDisable(GL_SCISSOR_TEST);
+            glDisable(GL_STENCIL_TEST);
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+            DrawFullscreen(layer_targets[0].color, fs_program);
+        }
         glDisable(GL_SCISSOR_TEST);
         glBindVertexArray(0);
         glUseProgram(0);
+        active_program = ProgramId::None;
     }
 
     void SetViewport(int width, int height) {
@@ -286,6 +454,15 @@ public:
         auto* geometry = (Geometry*)handle;
         if (!geometry || !geometry->index_count) return;
 
+        // A composite or blur pass may have left another program bound; the
+        // transform cache only means anything while the element program is the
+        // one in use.
+        if (active_program != ProgramId::Element) {
+            glUseProgram(program);
+            active_program = ProgramId::Element;
+            transform_dirty = true;
+        }
+
         glUniform2f(u_translation, translation.x, translation.y);
 
         glActiveTexture(GL_TEXTURE0);
@@ -297,6 +474,71 @@ public:
         glBindVertexArray(geometry->vao);
         glDrawElements(GL_TRIANGLES, geometry->index_count, GL_UNSIGNED_INT, nullptr);
         glBindVertexArray(0);
+    }
+
+    Rml::CompiledShaderHandle CompileShader(const Rml::String& name, const Rml::Dictionary& parameters) override {
+        if (name != "shader" || Rml::Get(parameters, "value", Rml::String()) != "fcae-aurora")
+            return {};
+        auto* data = new AuroraShaderData{};
+        GLuint vs = Compile(GL_VERTEX_SHADER, kVertexShader, "aurora vertex");
+        GLuint fs = Compile(GL_FRAGMENT_SHADER, kAuroraFragmentShader, "aurora fragment");
+        if (!vs || !fs) {
+            if (vs) glDeleteShader(vs);
+            if (fs) glDeleteShader(fs);
+            delete data;
+            return {};
+        }
+        data->program = glCreateProgram();
+        glAttachShader(data->program, vs);
+        glAttachShader(data->program, fs);
+        glBindAttribLocation(data->program, 0, "in_position");
+        glBindAttribLocation(data->program, 1, "in_uv");
+        glBindAttribLocation(data->program, 2, "in_colour");
+        glLinkProgram(data->program);
+        glDeleteShader(vs);
+        glDeleteShader(fs);
+        GLint ok = 0;
+        glGetProgramiv(data->program, GL_LINK_STATUS, &ok);
+        if (!ok) {
+            char log[1024]; GLsizei length = 0;
+            glGetProgramInfoLog(data->program, sizeof(log), &length, log);
+            std::fprintf(stderr, "fcae_rmlui: aurora program: %.*s\n", (int)length, log);
+            glDeleteProgram(data->program);
+            delete data;
+            return {};
+        }
+        data->translation = glGetUniformLocation(data->program, "u_translation");
+        data->transform = glGetUniformLocation(data->program, "u_transform");
+        data->time = glGetUniformLocation(data->program, "u_time");
+        return reinterpret_cast<Rml::CompiledShaderHandle>(data);
+    }
+
+    void RenderShader(Rml::CompiledShaderHandle shader_handle, Rml::CompiledGeometryHandle geometry_handle,
+                      Rml::Vector2f translation, Rml::TextureHandle /*texture*/) override {
+        auto* shader = reinterpret_cast<AuroraShaderData*>(shader_handle);
+        auto* geometry = reinterpret_cast<Geometry*>(geometry_handle);
+        if (!shader || !geometry || !geometry->index_count) return;
+        glUseProgram(shader->program);
+        active_program = ProgramId::None;
+        glUniform2f(shader->translation, translation.x, translation.y);
+        const Rml::Matrix4f* active = current_transform ? current_transform : &Rml::Matrix4f::Identity();
+        const Rml::Matrix4f matrix = projection * (*active);
+        glUniformMatrix4fv(shader->transform, 1, false, matrix.data());
+        const float seconds = std::chrono::duration<float>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        glUniform1f(shader->time, seconds);
+        glBindVertexArray(geometry->vao);
+        glDrawElements(GL_TRIANGLES, geometry->index_count, GL_UNSIGNED_INT, nullptr);
+        glBindVertexArray(0);
+        glUseProgram(program);
+        active_program = ProgramId::Element;
+        transform_dirty = true;
+    }
+
+    void ReleaseShader(Rml::CompiledShaderHandle shader_handle) override {
+        auto* shader = reinterpret_cast<AuroraShaderData*>(shader_handle);
+        if (!shader) return;
+        if (shader->program) glDeleteProgram(shader->program);
+        delete shader;
     }
 
     void SetTransform(const Rml::Matrix4f* new_transform) override {
@@ -314,6 +556,200 @@ public:
         if (geometry->vbo) glDeleteBuffers(1, &geometry->vbo);
         if (geometry->vao) glDeleteVertexArrays(1, &geometry->vao);
         delete geometry;
+    }
+
+    // -- Clip masks ---------------------------------------------------------
+    // RmlUi writes the mask through the geometry with the colour channels off
+    // and then lets later draws test against it. All layers share one stencil
+    // buffer, so a mask written while a shadow layer is active is still there
+    // when that layer is composited, which is what the callback relies on.
+    void EnableClipMask(bool enable) override {
+        if (enable) glEnable(GL_STENCIL_TEST);
+        else glDisable(GL_STENCIL_TEST);
+    }
+
+    void RenderToClipMask(Rml::ClipMaskOperation operation, Rml::CompiledGeometryHandle handle,
+                          Rml::Vector2f translation) override {
+        using Rml::ClipMaskOperation;
+        GLint stencil_write_value = 1;
+        GLint stencil_test_value = 1;
+        switch (operation) {
+        case ClipMaskOperation::Set:
+            glClear(GL_STENCIL_BUFFER_BIT);
+            glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+            break;
+        case ClipMaskOperation::SetInverse:
+            glClearStencil(1);
+            glClear(GL_STENCIL_BUFFER_BIT);
+            glClearStencil(0);
+            glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+            stencil_write_value = 0;
+            break;
+        case ClipMaskOperation::Intersect:
+            glStencilOp(GL_KEEP, GL_KEEP, GL_INCR);
+            glGetIntegerv(GL_STENCIL_REF, &stencil_test_value);
+            stencil_test_value += 1;
+            break;
+        }
+
+        glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+        glStencilFunc(GL_ALWAYS, stencil_write_value, GLuint(-1));
+        RenderGeometry(handle, translation, {});
+
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+        glStencilFunc(GL_EQUAL, stencil_test_value, GLuint(-1));
+    }
+
+    // -- Layers -------------------------------------------------------------
+    // Each layer is a window-sized framebuffer; the stack index is the handle
+    // RmlUi gave back. Drawing always targets the top of the stack.
+    Rml::LayerHandle PushLayer() override {
+        if (!EnsureLayerTargets()) return 0;
+        if ((size_t)layers_size >= layer_targets.size()) {
+            if (!CreateLayerTarget(layer_targets.emplace_back(), framebuffer_width, framebuffer_height,
+                                   shared_stencil)) {
+                layer_targets.pop_back();
+                return 0;
+            }
+        }
+        layers_size += 1;
+        glBindFramebuffer(GL_FRAMEBUFFER, layer_targets[(size_t)layers_size - 1].fbo);
+        glViewport(0, 0, framebuffer_width, framebuffer_height);
+        // Only the colour buffer: the stencil is shared and its contents are
+        // still in force for the draws that follow.
+        glClear(GL_COLOR_BUFFER_BIT);
+        return (Rml::LayerHandle)(layers_size - 1);
+    }
+
+    void PopLayer() override {
+        if (layers_size <= 1) return;
+        layers_size -= 1;
+        glBindFramebuffer(GL_FRAMEBUFFER, layer_targets[(size_t)layers_size - 1].fbo);
+        glViewport(0, 0, framebuffer_width, framebuffer_height);
+    }
+
+    void CompositeLayers(Rml::LayerHandle source_handle, Rml::LayerHandle destination_handle,
+                         Rml::BlendMode blend_mode,
+                         Rml::Span<const Rml::CompiledFilterHandle> filters) override {
+        if (!EnsureLayerTargets()) return;
+        if ((size_t)source_handle >= (size_t)layers_size || (size_t)destination_handle >= (size_t)layers_size)
+            return;
+
+        GLint scissor_box[4] = {0, 0, 0, 0};
+        const GLboolean scissor_was_on = glIsEnabled(GL_SCISSOR_TEST);
+        glGetIntegerv(GL_SCISSOR_BOX, scissor_box);
+        const GLboolean stencil_was_on = glIsEnabled(GL_STENCIL_TEST);
+
+        glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_STENCIL_TEST);
+
+        GLuint source_texture = 0;
+        if (filters.empty()) {
+            source_texture = layer_targets[(size_t)source_handle].color;
+        } else {
+            // Copy the source into the postprocess pair, then run the filters
+            // over it; blur is separable, so each pass reads one target and
+            // writes the other, both restricted to the active scissor.
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, layer_targets[(size_t)source_handle].fbo);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, post_targets[0].fbo);
+            glBlitFramebuffer(0, 0, framebuffer_width, framebuffer_height, 0, 0,
+                              framebuffer_width, framebuffer_height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            for (const Rml::CompiledFilterHandle filter_handle : filters) {
+                const auto* filter = reinterpret_cast<const CompiledFilterData*>(filter_handle);
+                if (!filter) continue;
+                BlurPostprocess(filter->sigma, scissor_box, scissor_was_on == GL_TRUE);
+            }
+            source_texture = post_targets[0].color;
+        }
+
+        glBindFramebuffer(GL_FRAMEBUFFER, layer_targets[(size_t)destination_handle].fbo);
+        glViewport(0, 0, framebuffer_width, framebuffer_height);
+        // The scissor applies to the composition itself, not to the filtering
+        // that preceded it.
+        if (scissor_was_on == GL_TRUE) {
+            glEnable(GL_SCISSOR_TEST);
+            glScissor(scissor_box[0], scissor_box[1], scissor_box[2], scissor_box[3]);
+        }
+        glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        if (blend_mode == Rml::BlendMode::Replace) glDisable(GL_BLEND);
+        DrawFullscreen(source_texture, fs_program);
+        if (blend_mode == Rml::BlendMode::Replace) glEnable(GL_BLEND);
+
+        glDisable(GL_SCISSOR_TEST);
+        if (stencil_was_on == GL_TRUE) glEnable(GL_STENCIL_TEST);
+        if (scissor_was_on == GL_TRUE) {
+            glEnable(GL_SCISSOR_TEST);
+            glScissor(scissor_box[0], scissor_box[1], scissor_box[2], scissor_box[3]);
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, layer_targets[(size_t)layers_size - 1].fbo);
+        glViewport(0, 0, framebuffer_width, framebuffer_height);
+    }
+
+    Rml::TextureHandle SaveLayerAsTexture() override {
+        GLint scissor_box[4] = {0, 0, 0, 0};
+        glGetIntegerv(GL_SCISSOR_BOX, scissor_box);
+        const int width = scissor_box[2];
+        const int height = scissor_box[3];
+        if (width <= 0 || height <= 0 || layers_size <= 0) return {};
+
+        const GLboolean scissor_was_on = glIsEnabled(GL_SCISSOR_TEST);
+        const GLboolean stencil_was_on = glIsEnabled(GL_STENCIL_TEST);
+        glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_STENCIL_TEST);
+
+        GLuint texture = 0;
+        glGenTextures(1, &texture);
+        glBindTexture(GL_TEXTURE_2D, texture);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+        GLuint framebuffer = 0;
+        glGenFramebuffers(1, &framebuffer);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+
+        // Copy the scissor region out of the top layer, flipped, because
+        // RmlUi addresses textures with the image's top-left at (0, 0) while a
+        // framebuffer's rows start at the bottom.
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, layer_targets[(size_t)layers_size - 1].fbo);
+        glBlitFramebuffer(                                            //
+            scissor_box[0], framebuffer_height - (scissor_box[1] + height),  // src0
+            scissor_box[0] + width, framebuffer_height - scissor_box[1],      // src1
+            0, height, 0, 0,                                          // dst, flipped
+            GL_COLOR_BUFFER_BIT, GL_NEAREST);
+
+        glBindFramebuffer(GL_FRAMEBUFFER, layer_targets[(size_t)layers_size - 1].fbo);
+        glDeleteFramebuffers(1, &framebuffer);
+
+        if (stencil_was_on == GL_TRUE) glEnable(GL_STENCIL_TEST);
+        if (scissor_was_on == GL_TRUE) {
+            glEnable(GL_SCISSOR_TEST);
+            glScissor(scissor_box[0], scissor_box[1], scissor_box[2], scissor_box[3]);
+        }
+        return (Rml::TextureHandle)(uintptr_t)texture;
+    }
+
+    // -- Filters ------------------------------------------------------------
+    // The only filter the stylesheet asks for is the blur inside a box-shadow.
+    // Anything else is reported once and composited without it, which is what
+    // RmlUi does with a handle it was refused.
+    Rml::CompiledFilterHandle CompileFilter(const Rml::String& name,
+                                            const Rml::Dictionary& parameters) override {
+        if (name == "blur") {
+            auto* filter = new CompiledFilterData();
+            filter->sigma = Rml::Get(parameters, "sigma", 1.0f);
+            return (Rml::CompiledFilterHandle)filter;
+        }
+        Rml::Log::Message(Rml::Log::LT_WARNING, "fcae_rmlui: unsupported filter '%s'.", name.c_str());
+        return {};
+    }
+
+    void ReleaseFilter(Rml::CompiledFilterHandle filter_handle) override {
+        delete reinterpret_cast<CompiledFilterData*>(filter_handle);
     }
 
     void SponsorFrame(int slot, const uint8_t* rgba, int width, int height, uint64_t generation, uint8_t opacity) {
@@ -443,6 +879,217 @@ private:
     GLint u_texture = -1;
     int viewport_width = 0;
     int viewport_height = 0;
+
+    enum class ProgramId { None, Element, Fullscreen, Blur };
+    ProgramId active_program = ProgramId::None;
+
+    // Layer stack: window-sized colour targets that share one stencil
+    // renderbuffer, plus a postprocess pair the blur ping-pongs between.
+    struct LayerTarget { GLuint fbo = 0; GLuint color = 0; };
+    std::vector<LayerTarget> layer_targets;
+    std::vector<LayerTarget> post_targets;
+    GLuint shared_stencil = 0;
+    int framebuffer_width = 0;
+    int framebuffer_height = 0;
+    int layers_size = 0;
+    int host_viewport[4] = {0, 0, 0, 0};
+
+    GLuint fs_program = 0;
+    GLuint blur_program = 0;
+    GLuint fs_vao = 0;
+    GLuint fs_vbo = 0;
+    GLuint fs_ibo = 0;
+    GLint u_fs_src = -1;
+    GLint u_blur_src = -1;
+    GLint u_blur_step = -1;
+    GLint u_blur_sigma = -1;
+    GLint u_blur_radius = -1;
+
+    static bool CompilePass(GLuint program_id, const char* vertex_source, const char* fragment_source,
+                            const char* what) {
+        GLuint vs = Compile(GL_VERTEX_SHADER, vertex_source, what);
+        GLuint fs = Compile(GL_FRAGMENT_SHADER, fragment_source, what);
+        if (!vs || !fs) {
+            if (vs) glDeleteShader(vs);
+            if (fs) glDeleteShader(fs);
+            return false;
+        }
+        glAttachShader(program_id, vs);
+        glAttachShader(program_id, fs);
+        glLinkProgram(program_id);
+        glDeleteShader(vs);
+        glDeleteShader(fs);
+        GLint ok = 0;
+        glGetProgramiv(program_id, GL_LINK_STATUS, &ok);
+        if (!ok) {
+            char log[1024];
+            GLsizei length = 0;
+            glGetProgramInfoLog(program_id, sizeof(log), &length, log);
+            std::fprintf(stderr, "fcae_rmlui: %s link: %.*s\n", what, (int)length, log);
+            return false;
+        }
+        return true;
+    }
+
+    bool CompileFullscreenPasses() {
+        fs_program = glCreateProgram();
+        if (!CompilePass(fs_program, kFullscreenVs, kFullscreenFs, "fullscreen")) return false;
+        u_fs_src = glGetUniformLocation(fs_program, "u_src");
+
+        blur_program = glCreateProgram();
+        if (!CompilePass(blur_program, kFullscreenVs, kBlurFs, "blur")) return false;
+        u_blur_src = glGetUniformLocation(blur_program, "u_src");
+        u_blur_step = glGetUniformLocation(blur_program, "u_step");
+        u_blur_sigma = glGetUniformLocation(blur_program, "u_sigma");
+        u_blur_radius = glGetUniformLocation(blur_program, "u_radius");
+
+        // One quad, drawn with either pass program: clip-space corners with
+        // the matching texture coordinates.
+        const float vertices[] = {
+            -1.0f, -1.0f, 0.0f, 0.0f,
+             1.0f, -1.0f, 1.0f, 0.0f,
+             1.0f,  1.0f, 1.0f, 1.0f,
+            -1.0f,  1.0f, 0.0f, 1.0f,
+        };
+        const int indices[] = {0, 1, 2, 0, 2, 3};
+        glGenVertexArrays(1, &fs_vao);
+        glGenBuffers(1, &fs_vbo);
+        glGenBuffers(1, &fs_ibo);
+        glBindVertexArray(fs_vao);
+        glBindBuffer(GL_ARRAY_BUFFER, fs_vbo);
+        glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)0);
+        glEnableVertexAttribArray(1);
+        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)(2 * sizeof(float)));
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, fs_ibo);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(indices), indices, GL_STATIC_DRAW);
+        glBindVertexArray(0);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+        return true;
+    }
+
+    static void DestroyLayerTarget(LayerTarget& target) {
+        if (target.color) glDeleteTextures(1, &target.color);
+        if (target.fbo) glDeleteFramebuffers(1, &target.fbo);
+        target = {};
+    }
+
+    void DestroyLayerTargets() {
+        for (LayerTarget& target : layer_targets) DestroyLayerTarget(target);
+        layer_targets.clear();
+        for (LayerTarget& target : post_targets) DestroyLayerTarget(target);
+        post_targets.clear();
+        if (shared_stencil) glDeleteRenderbuffers(1, &shared_stencil);
+        shared_stencil = 0;
+        layers_size = 0;
+    }
+
+    static bool CreateLayerTarget(LayerTarget& target, int width, int height, GLuint stencil_buffer) {
+        glGenTextures(1, &target.color);
+        glBindTexture(GL_TEXTURE_2D, target.color);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glGenFramebuffers(1, &target.fbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, target.fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target.color, 0);
+        if (stencil_buffer) {
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER,
+                                      stencil_buffer);
+        }
+        const bool complete = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+        if (!complete) {
+            std::fprintf(stderr, "fcae_rmlui: layer framebuffer incomplete\n");
+            DestroyLayerTarget(target);
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        return complete;
+    }
+
+    bool EnsureLayerTargets() {
+        if (framebuffer_width <= 0 || framebuffer_height <= 0) return false;
+        if (layer_targets.empty()) {
+            glGenRenderbuffers(1, &shared_stencil);
+            glBindRenderbuffer(GL_RENDERBUFFER, shared_stencil);
+            glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, framebuffer_width,
+                                  framebuffer_height);
+            glBindRenderbuffer(GL_RENDERBUFFER, 0);
+            // All or nothing: a half-built stack must not look initialized on
+            // the next call, or composites would index targets that were never
+            // created.
+            if (!CreateLayerTarget(layer_targets.emplace_back(), framebuffer_width, framebuffer_height,
+                                   shared_stencil)) {
+                DestroyLayerTargets();
+                return false;
+            }
+            for (int i = 0; i < 2; ++i) {
+                if (!CreateLayerTarget(post_targets.emplace_back(), framebuffer_width, framebuffer_height, 0)) {
+                    DestroyLayerTargets();
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    void DrawFullscreen(GLuint texture, GLuint pass_program) {
+        if (!pass_program || !fs_vao) return;
+        if (active_program != (pass_program == blur_program ? ProgramId::Blur : ProgramId::Fullscreen)) {
+            glUseProgram(pass_program);
+            active_program = pass_program == blur_program ? ProgramId::Blur : ProgramId::Fullscreen;
+        }
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, texture);
+        glUniform1i(pass_program == blur_program ? u_blur_src : u_fs_src, 0);
+        glBindVertexArray(fs_vao);
+        glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, nullptr);
+        glBindVertexArray(0);
+    }
+
+    // Two separable passes over the postprocess pair: horizontal into the
+    // second target, vertical back into the first. Blend and the clip mask
+    // are off for the duration; the scissor, if RmlUi has one, limits the
+    // writes of both passes.
+    void BlurPostprocess(float sigma, const GLint scissor_box[4], bool scissor_on) {
+        if (sigma < 0.5f) return;
+        int radius = (int)std::ceil(3.0f * sigma);
+        if (radius > 64) radius = 64;
+        if (radius < 1) radius = 1;
+
+        const GLboolean blend_was_on = glIsEnabled(GL_BLEND);
+        glDisable(GL_BLEND);
+        if (scissor_on) {
+            glEnable(GL_SCISSOR_TEST);
+            glScissor(scissor_box[0], scissor_box[1], scissor_box[2], scissor_box[3]);
+        }
+        glUseProgram(blur_program);
+        active_program = ProgramId::Blur;
+        glUniform1f(u_blur_sigma, sigma);
+        glUniform1i(u_blur_radius, radius);
+        glBindVertexArray(fs_vao);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, fs_ibo);
+
+        glBindFramebuffer(GL_FRAMEBUFFER, post_targets[1].fbo);
+        glViewport(0, 0, framebuffer_width, framebuffer_height);
+        glUniform2f(u_blur_step, 1.0f / (float)framebuffer_width, 0.0f);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, post_targets[0].color);
+        glUniform1i(u_blur_src, 0);
+        glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, nullptr);
+
+        glBindFramebuffer(GL_FRAMEBUFFER, post_targets[0].fbo);
+        glUniform2f(u_blur_step, 0.0f, 1.0f / (float)framebuffer_height);
+        glBindTexture(GL_TEXTURE_2D, post_targets[1].color);
+        glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, nullptr);
+
+        glBindVertexArray(0);
+        if (blend_was_on == GL_TRUE) glEnable(GL_BLEND);
+    }
+
 public:
     float pixel_scale = 1.0f;
 private:

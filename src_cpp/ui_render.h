@@ -428,6 +428,7 @@ struct AppState {
     std::deque<std::pair<int, std::string>> logs;
     int  max_logs    = 200;
     bool auto_scroll = true;
+    bool purple_wash = true; // the violet aurora wash along the page edges
     uint64_t logs_revision = 0; // guarded by logs_mutex, including ring eviction
     size_t logs_bytes = 0;
     std::atomic<bool> logging_enabled{true};

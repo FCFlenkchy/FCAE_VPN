@@ -26,6 +26,7 @@ use fcae_runtime::error::CoreError;
 use fcae_runtime::session::{Supervisor, SupervisorConfig, TunBridge};
 #[cfg(any(feature = "xray", feature = "singbox", feature = "mihomo"))]
 use fcae_runtime::proxy_cores::CoreListener;
+use fcae_runtime::exit_ip;
 use fcae_runtime::telemetry::{self, TelemetryCell};
 use once_cell::sync::OnceCell;
 use parking_lot::Mutex;
@@ -1033,6 +1034,56 @@ pub unsafe extern "C" fn fcae_detect_lan_ip(
     })
 }
 
+/// Fetch the public exit addresses (IPv4 and IPv6) and country for the Home IP card.
+///
+/// The lookup runs in the core (`fcae_runtime::exit_ip`): the UI shell asks
+/// once per tunnel from a worker thread and never speaks HTTP itself.
+/// Blocking for up to five seconds -- never call it from the render thread.
+///
+/// On `FCAE_OK` `out_ip` holds the IPv4 address (empty when the network has
+/// no v4 route), `out_ip6` the IPv6 address (empty when there is no v6 route),
+/// and `out_cc` the ISO 3166-1 alpha-2 code (empty when the response carries
+/// none); all buffers are NUL-terminated when their capacity is non-zero.
+///
+/// # Safety
+/// `out_ip`, `out_ip6` and `out_cc` must be `ip_cap`, `ip6_cap` and `cc_cap`
+/// writable bytes respectively; each capacity must be at least 1.
+#[no_mangle]
+pub unsafe extern "C" fn fcae_fetch_exit_ip(
+    out_ip: *mut c_char,
+    ip_cap: u32,
+    out_ip6: *mut c_char,
+    ip6_cap: u32,
+    out_cc: *mut c_char,
+    cc_cap: u32,
+) -> FcaeStatus {
+    guard("fcae_fetch_exit_ip", move || {
+        if out_ip.is_null() || ip_cap == 0 {
+            return Err(CoreError::NullArgument("out_ip"));
+        }
+        if out_ip6.is_null() || ip6_cap == 0 {
+            return Err(CoreError::NullArgument("out_ip6"));
+        }
+        if out_cc.is_null() || cc_cap == 0 {
+            return Err(CoreError::NullArgument("out_cc"));
+        }
+        let info = exit_ip::fetch_blocking()
+            .map_err(|e| CoreError::Internal(e.to_string()))?;
+        fn write_c(dst: *mut c_char, cap: u32, s: &str) {
+            unsafe {
+                let bytes = s.as_bytes();
+                let len = bytes.len().min(cap as usize - 1);
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst.cast::<u8>(), len);
+                *dst.add(len) = 0;
+            }
+        }
+        write_c(out_ip, ip_cap, &info.ip4);
+        write_c(out_ip6, ip6_cap, &info.ip6);
+        write_c(out_cc, cc_cap, &info.country);
+        Ok(())
+    })
+}
+
 /// Write the current telemetry snapshot into `out`.
 ///
 /// # Safety
@@ -1720,8 +1771,16 @@ const TEST_LISTENER_GRACE: std::time::Duration = std::time::Duration::from_secs(
 /// answers nothing until it has one, so a request sent at once measures the
 /// wait and not the route. This is the time a chain gives a hop to bring its
 /// exit up before it is built on; past it the measurement is taken as it is,
-/// and the number, or the lack of one, is the route's.
+/// and a probe that finds nothing waits for the exit to assert itself and
+/// tries again, within the test's overall budget.
 const TEST_EXIT_GRACE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How long a probe that found nothing holds the next one back, so a fast
+/// failure cannot spin the wait and the exit gets time to assert itself.
+const PROBE_RETRY_GAP: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// What a route that came up but never answered says, instead of a bare -1.
+const NEVER_ANSWERED: &str = "The route connected, but no request came back through it to measure";
 
 /// One gate per backend: an isolated route test owns its engines exclusively.
 ///
@@ -1886,19 +1945,36 @@ fn test_route_config(mut candidate: config::SessionConfig) -> Result<Option<u32>
     let _cleanup = TemporaryGuard(&temporary);
     let start = std::time::Instant::now();
     let mut connected_at: Option<std::time::Instant> = None;
+    // A probe that found nothing does not end the test: the exit can come up
+    // long after the backend reports Connected (URnetwork's device has no
+    // provider yet), and the first silence is not -1ms. The cooldown holds the
+    // next attempt back so a fast failure cannot spin, and the window starts
+    // over on a miss or on a drop, so the grace counts time the core has
+    // stayed connected rather than time since it first was.
+    let mut probe_retry_at: Option<std::time::Instant> = None;
+    let mut saw_connected = false;
     let result = loop {
     let snapshot = telemetry.snapshot();
     if snapshot.state == FcaeState::Connected {
+        saw_connected = true;
         // The core is up and answering. What is measured is the request sent
         // through its listener now -- and the wait for the answer.
         let since = *connected_at.get_or_insert_with(std::time::Instant::now);
         match temporary.final_listener() {
             Some((listener, socks)) => {
+            let cooled = probe_retry_at.map_or(true, |at| std::time::Instant::now() >= at);
             // The exit behind the listener has to be passing traffic before a
             // request through it means anything: a backend that is up before
             // its exit is answers nothing, and that silence is not a ping.
-            if temporary.exit_up() || since.elapsed() >= TEST_EXIT_GRACE {
-                break Ok(fcae_runtime::proxy_cores::measure_request_rtt(listener, socks, fcae_runtime::proxy_cores::TEST_PROBE_BUDGET));
+            if cooled && (temporary.exit_up() || since.elapsed() >= TEST_EXIT_GRACE) {
+                if let Some(ms) = fcae_runtime::proxy_cores::measure_request_rtt(listener, socks, fcae_runtime::proxy_cores::TEST_PROBE_BUDGET) {
+                    break Ok(Some(ms));
+                }
+                // Nothing came back. Wait for the core to stay connected and
+                // the exit to assert itself instead of taking the first miss
+                // as the route's answer.
+                connected_at = None;
+                probe_retry_at = Some(std::time::Instant::now() + PROBE_RETRY_GAP);
             }
             }
             None if since.elapsed() >= TEST_LISTENER_GRACE => {
@@ -1908,13 +1984,22 @@ fn test_route_config(mut candidate: config::SessionConfig) -> Result<Option<u32>
             // published the final endpoint.
             None => {}
         }
+    } else {
+        // The core left Connected: the stay-connected window starts over, so
+        // a route that flaps never accumulates grace it did not stay for.
+        connected_at = None;
     }
     if snapshot.state == FcaeState::Error || !temporary.is_running() {
         let message = if snapshot.last_error.is_empty() { "The route failed to start".to_string() } else { snapshot.last_error };
         break Err(CoreError::StartFailed(message));
     }
     if start.elapsed() >= timeout {
-        break Err(CoreError::Timeout(timeout));
+        // Connected but never measurable is not the same as never starting.
+        break Err(if saw_connected {
+            CoreError::StartFailed(NEVER_ANSWERED.into())
+        } else {
+            CoreError::Timeout(timeout)
+        });
     }
     std::thread::sleep(std::time::Duration::from_millis(50));
     };
@@ -2006,7 +2091,24 @@ fn measure_through_exit(
     while !supervisor.exit_up() && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
-    fcae_runtime::proxy_cores::measure_request_rtt(listener, socks, fcae_runtime::proxy_cores::TEST_PROBE_BUDGET)
+    // One probe is not the answer either: a slow exit (URnetwork's device has
+    // no provider yet) can take a while after Connected, and the first miss is
+    // not -1ms. Every round waits for the exit to assert itself again and
+    // holds off a beat so a fast failure cannot spin; the window closes one
+    // grace after the wait above, so a route that never answers still fails.
+    let give_up = std::time::Instant::now() + TEST_EXIT_GRACE;
+    loop {
+        if let Some(ms) = fcae_runtime::proxy_cores::measure_request_rtt(listener, socks, fcae_runtime::proxy_cores::TEST_PROBE_BUDGET) {
+            return Some(ms);
+        }
+        if std::time::Instant::now() >= give_up { return None; }
+        while !supervisor.exit_up() && std::time::Instant::now() < give_up {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        let now = std::time::Instant::now();
+        if now >= give_up { return None; }
+        std::thread::sleep(PROBE_RETRY_GAP.min(give_up - now));
+    }
 }
 
 /// Whether a candidate route is the route the live session is running.
@@ -2067,13 +2169,17 @@ fn live_profile_gate(
         .map(|live| live_runs_config(live, backend, profile))
         .unwrap_or(false);
     match live_session_listener(rt) {
-        LiveListener::Up { listener, socks } if live_matches => Some(Ok(
-            fcae_runtime::proxy_cores::measure_request_rtt(
-                listener,
-                socks,
-                fcae_runtime::proxy_cores::TEST_PROBE_BUDGET,
-            ),
-        )),
+        LiveListener::Up { listener, socks } if live_matches => Some(match measure_through_exit(
+            &rt.supervisor,
+            listener,
+            socks,
+        ) {
+            Some(ms) => Ok(Some(ms)),
+            // The live route is this one, so there is nothing else to start:
+            // waiting out the window and still hearing nothing says so, rather
+            // than a bare -1 with no reason behind it.
+            None => Err(CoreError::StartFailed(NEVER_ANSWERED.into())),
+        }),
         // Connected, but to something else: no answer from here, so the caller
         // starts a core of the test's own beside the session -- a second
         // instance on ports of its own, dialled through the live listener and
