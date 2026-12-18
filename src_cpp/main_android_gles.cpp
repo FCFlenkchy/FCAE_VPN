@@ -671,7 +671,7 @@ Java_com_fc_fcaevpn_ImGuiBridge_nativeFrame(JNIEnv*, jclass) {
                     g_app.add_log(FCAE_LOG_INFO, attempt);
                     android_log_line(attempt);
                 }
-                if (!fcae_ui_layer::InitialiseRmlUi(documents.c_str(), (int)io.DisplaySize.x, (int)io.DisplaySize.y)) {
+                if (!fcae_ui_layer::InitialiseRmlUi(documents.c_str(), surface_width, surface_height)) {
                     // Logged with the reason, every attempt: this is the one line
                     // that explains why the picker appears to do nothing. It goes
                     // to logcat as well as the app's own log, so it survives the
@@ -710,12 +710,16 @@ Java_com_fc_fcaevpn_ImGuiBridge_nativeFrame(JNIEnv*, jclass) {
     if (fcae_ui_layer::UsingRmlUi()) {
         io.ClearEventsQueue();
         auto* context = fcae_rmlui::Context();
-        context->SetDimensions({(int)io.DisplaySize.x, (int)io.DisplaySize.y});
-        fcae_rmlui::RendererSetPixelScale(density);
+        // RmlUi lays out in physical pixels. `dp` is resolved with the display
+        // density here, so the renderer must not apply that density a second
+        // time to its projection and scissor rectangles.
+        context->SetDensityIndependentPixelRatio(density);
+        context->SetDimensions({surface_width, surface_height});
+        fcae_rmlui::RendererSetPixelScale(1.0f);
         glViewport(0, 0, surface_width, surface_height);
         glClearColor(0.05f, 0.05f, 0.08f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
-        fcae_ui_layer::RenderRmlUiFrame(io.DeltaTime, (int)io.DisplaySize.x, (int)io.DisplaySize.y);
+        fcae_ui_layer::RenderRmlUiFrame(io.DeltaTime, surface_width, surface_height);
         const bool keyboard = fcae_rmlui::WantsTextInput();
         const bool tapped = rml_editor_tapped && keyboard;
         rml_editor_tapped = false;
@@ -744,7 +748,10 @@ Java_com_fc_fcaevpn_ImGuiBridge_nativePointer(JNIEnv*, jclass, jfloat x, jfloat 
 #if FCAE_RMLUI_COMPILED
     if (fcae_ui_layer::UsingRmlUi()) {
         auto* context = fcae_rmlui::Context();
-        const Rml::Vector2f position(x / density, y / density);
+        // MotionEvent and the GLSurfaceView size are both physical pixels.
+        // Keep that space for RmlUi; only the ImGui path below converts to
+        // ImGui's logical DisplaySize coordinates.
+        const Rml::Vector2f position(x, y);
         if (touch) {
             Rml::TouchList points{{0, action == 3 ? rml_touch_position : position}};
             if (action == 0) {
@@ -757,11 +764,12 @@ Java_com_fc_fcaevpn_ImGuiBridge_nativePointer(JNIEnv*, jclass, jfloat x, jfloat 
                 context->ProcessTouchMove(points, 0);
                 const float dx = position.x - rml_touch_origin.x;
                 const float dy = position.y - rml_touch_origin.y;
-                const bool claim_scroll = !rml_touch_scroll_claimed && std::max(std::abs(dx), std::abs(dy)) >= 8.0f && std::abs(dy) >= std::abs(dx) * 0.82f;
+                const float slop = 8.0f * density;
+                const bool claim_scroll = !rml_touch_scroll_claimed && std::max(std::abs(dx), std::abs(dy)) >= slop && std::abs(dy) >= std::abs(dx) * 0.82f;
                 if (claim_scroll) rml_touch_scroll_claimed = true;
                 if (rml_touch_scroll_claimed) {
                     const float step = claim_scroll ? dy : position.y - rml_touch_previous.y;
-                    if (std::abs(step) > 0.01f) context->ProcessMouseWheel(-step / 120.0f, 0);
+                    if (std::abs(step) > 0.01f) context->ProcessMouseWheel(-step / (120.0f * density), 0);
                 }
                 rml_touch_previous = position;
             }

@@ -12,7 +12,7 @@
 //! Because tun2socks is now in-process, step 1 is a function call and a join
 //! rather than `taskkill`/`SIGKILL` plus a hopeful sleep.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -238,6 +238,51 @@ struct LiveTun {
     exit: Option<Arc<dyn BackendHandle>>,
 }
 
+/// Every publication or removal of a live route advances this value. A lookup
+/// that started through an earlier listener can therefore never be published
+/// as the answer for a later connection, even when both listeners happen to
+/// use the same port.
+static ROUTE_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+fn advance_route_generation() {
+    ROUTE_GENERATION.fetch_add(1, Ordering::AcqRel);
+}
+
+fn publish_route(slot: &Arc<Mutex<Option<LiveTun>>>, live: LiveTun) {
+    let mut slot = slot.lock();
+    *slot = Some(live);
+    advance_route_generation();
+}
+
+fn clear_route(slot: &Arc<Mutex<Option<LiveTun>>>) {
+    let mut slot = slot.lock();
+    if slot.take().is_some() {
+        advance_route_generation();
+    }
+}
+
+fn reset_route(slot: &Arc<Mutex<Option<LiveTun>>>) {
+    let mut slot = slot.lock();
+    *slot = None;
+    // Reset also invalidates a direct (disconnected) lookup. Clearing an
+    // already-empty slot is still a new route lifecycle.
+    advance_route_generation();
+}
+
+/// A consistent-enough view of the route a network request may use.
+///
+/// `generation` identifies the route lifecycle, while `listener` identifies
+/// the exact final proxy. `starting` distinguishes a session that is still
+/// coming up from a genuinely disconnected one: only the latter may use the
+/// optional direct lookup for the disconnected-real-IP setting.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RouteSnapshot {
+    pub generation: u64,
+    pub listener: Option<(std::net::SocketAddr, bool)>,
+    pub connected: bool,
+    pub starting: bool,
+}
+
 /// A listener on this machine, from what a backend published: an unspecified
 /// bind address means the local listener, and anything that is not loopback is
 /// refused, so a probe can only ever reach this session's own endpoint.
@@ -326,6 +371,60 @@ impl Supervisor {
             .map(|listener| (listener, true))
             .or_else(|| endpoints.http.map(|listener| (listener, false)))?;
         Some((local_listener(listener)?, socks))
+    }
+
+    /// The route identity and final listener for a network lookup.
+    ///
+    /// The generation is read while holding the same live-route lock as the
+    /// listener. Publishers advance it before releasing that lock, so a caller
+    /// cannot pair a new generation with an old listener (or vice versa).
+    pub fn route_snapshot(&self) -> RouteSnapshot {
+        let telemetry = self.telemetry.snapshot();
+        let connected = telemetry.state == FcaeState::Connected;
+        let (generation, listener) = {
+            let live = self.live_tun.lock();
+            let listener = live.as_ref().and_then(|live| {
+                let endpoints = &live.endpoints;
+                let (listener, socks) = endpoints
+                    .socks
+                    .map(|listener| (listener, true))
+                    .or_else(|| endpoints.http.map(|listener| (listener, false)))?;
+                Some((local_listener(listener)?, socks))
+            });
+            (ROUTE_GENERATION.load(Ordering::Acquire), listener)
+        };
+        // A backend can publish its final listener before telemetry reaches
+        // Connected. That is still an attached session, not a disconnected
+        // device: the lookup must use the listener (or wait for it), never
+        // silently fall back to the direct Internet path.
+        // A finished worker can remain in `running` until the next start or
+        // explicit stop reaps it. It is no longer an attached route: using
+        // session_attached() here would leave a disconnected/error session
+        // permanently "starting" and suppress the optional real-IP lookup.
+        // is_running() still protects direct lookups throughout active teardown.
+        let attached = self.is_running();
+        // `begin_session` publishes Provisioning before the worker is inserted
+        // into `running`.  Treat that state and an in-progress stop as attached
+        // too, so a concurrent poll cannot turn a connection edge into a direct
+        // Internet lookup.  The listener check still covers a backend that has
+        // not published its final endpoint yet.
+        let lifecycle_starting = matches!(
+            telemetry.state,
+            FcaeState::Provisioning
+                | FcaeState::Scanning
+                | FcaeState::Connecting
+                | FcaeState::Reconnecting
+        );
+        let starting = lifecycle_starting
+            || self.stopping.load(Ordering::SeqCst)
+            || (attached && !connected)
+            || (connected && listener.is_none());
+        RouteSnapshot {
+            generation,
+            listener,
+            connected,
+            starting,
+        }
     }
 
     /// Whether the route's final hop is passing traffic right now.
@@ -536,7 +635,7 @@ impl Supervisor {
             .begin_session(config.backend, config.mode, config.lan_sharing);
 
         self.tun_paused.store(false, Ordering::SeqCst);
-        *self.live_tun.lock() = None;
+        reset_route(&self.live_tun);
 
         let cancel = CancelToken::new();
         let telemetry = self.telemetry.clone();
@@ -891,7 +990,7 @@ struct LiveGuard {
 impl Drop for LiveGuard {
     fn drop(&mut self) {
         let _control = self.control.lock();
-        *self.live.lock() = None;
+        clear_route(&self.live);
         self.paused.store(false, Ordering::SeqCst);
     }
 }
@@ -1034,7 +1133,7 @@ async fn run_session(
 
         let tun_start = {
             let _control = tun_control.lock();
-            *live_tun.lock() = Some(LiveTun { config: config.clone(), endpoints: endpoints.clone(), exit: handles.last().cloned() });
+            publish_route(&live_tun, LiveTun { config: config.clone(), endpoints: endpoints.clone(), exit: handles.last().cloned() });
             if config.is_tun() && !cancel.is_cancelled() && !tun_paused.load(Ordering::SeqCst) {
                 let started = tun_bridge.start_cancellable(&config, &endpoints, &cancel);
                 if started.is_ok() {
@@ -1050,7 +1149,7 @@ async fn run_session(
             // There is no session to re-raise a device on while this attempt
             // unwinds; leaving the snapshot published let resume_tun believe
             // otherwise and build a TUN over the backends being torn down.
-            *live_tun.lock() = None;
+            clear_route(&live_tun);
             stop_all(&mut handles, stop_timeout).await;
             if cancel.is_cancelled() {
                 return Ok(());
@@ -1157,7 +1256,7 @@ async fn run_session(
                         endpoints = Endpoints { peer_ip, ..handles[index].endpoints() };
                         *live.lock() = LiveHops::new(&handles, &config).probing(&endpoints);
                         hop_up.truncate(handles.len());
-                        *live_tun.lock() = None;
+                        clear_route(&live_tun);
                         continue;
                     }
                     if handles.len() != index + 1 {
@@ -1192,7 +1291,7 @@ async fn run_session(
                                 }
                             }
                             endpoints = rebuilt;
-                            *live_tun.lock() = Some(LiveTun { config: config.clone(), endpoints: endpoints.clone(), exit: handles.last().cloned() });
+                            publish_route(&live_tun, LiveTun { config: config.clone(), endpoints: endpoints.clone(), exit: handles.last().cloned() });
                             hop_up = vec![true; handles.len()];
                             sink.set_state(
                                 FcaeState::Connected,
@@ -1211,7 +1310,7 @@ async fn run_session(
         }
         {
             let _control = tun_control.lock();
-            *live_tun.lock() = None;
+            clear_route(&live_tun);
             tun_bridge.stop(stop_timeout);
         }
         stop_all(&mut handles, stop_timeout).await;

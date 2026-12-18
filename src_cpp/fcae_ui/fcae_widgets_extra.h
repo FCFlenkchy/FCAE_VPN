@@ -197,7 +197,11 @@ inline bool SliderInt(const char* label, int* v, int v_min, int v_max, const cha
                                              bound_buf, IM_COUNTOF(bound_buf), ImGuiDataType_S32, &v_min, format)).x,
                      ImGui::CalcTextSize(bound_buf, bound_buf + ImGui::DataTypeFormatString(
                                              bound_buf, IM_COUNTOF(bound_buf), ImGuiDataType_S32, &v_max, format)).x));
-    const float thumb_reach = frame_bb.GetHeight() * 0.46f;
+    // Keep the frame-sized touch target, but draw a smaller knob than the
+    // old near-frame-height thumb. The pressed growth is visual only.
+    const float thumb_rest_scale = 0.30f;
+    const float thumb_active_scale = 0.34f;
+    const float thumb_reach = frame_bb.GetHeight() * thumb_active_scale;
     ImRect slider_bb(frame_bb.Min, detail::Offset(frame_bb.Max, -readout_w - thumb_reach - 3.0f, 0.0f));
     // A slider too narrow to spare a column keeps the whole frame for the
     // track, and the value goes back over it -- all a slider that small can do.
@@ -263,7 +267,7 @@ inline bool SliderInt(const char* label, int* v, int v_min, int v_max, const cha
         draw->AddRectFilled(track_bb.Min, ImVec2(grab_x, track_bb.Max.y),
                             active ? detail::AccentLow() : (hovered ? detail::AccentHover() : detail::Accent()),
                             track_h * 0.5f);
-    const float thumb_r = frame_bb.GetHeight() * (active ? 0.46f : 0.42f);
+    const float thumb_r = frame_bb.GetHeight() * (active ? thumb_active_scale : thumb_rest_scale);
     draw->AddCircleFilled(ImVec2(grab_x, center_y), thumb_r,
                           disabled ? detail::InkFaint() : detail::KnobOff(), 32);
     draw->AddCircle(ImVec2(grab_x, center_y), thumb_r,

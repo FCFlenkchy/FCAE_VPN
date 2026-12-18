@@ -13,6 +13,15 @@
 #include "fcae_ui_layer.h"
 #if FCAE_RMLUI_COMPILED
 #include <RmlUi/Core.h>
+
+// UITouch points are in view points; RmlUi uses drawable pixels on both the
+// input and layout sides of the context.
+static Rml::Vector2f ios_rml_position(MTKView* view, UITouch* touch) {
+    const CGPoint point=[touch locationInView:view];
+    const CGFloat sx=view.bounds.size.width>0 ? view.drawableSize.width/view.bounds.size.width : 1;
+    const CGFloat sy=view.bounds.size.height>0 ? view.drawableSize.height/view.bounds.size.height : 1;
+    return Rml::Vector2f(float(point.x*sx),float(point.y*sy));
+}
 #endif
 
 void ios_vpn_poll();
@@ -142,7 +151,7 @@ ImTextureID sponsor_texture_update(const uint8_t* rgba,int width,int height,uint
 #if FCAE_RMLUI_COMPILED
     if(fcae_ui_layer::UsingRmlUi()) {
         if(_rmlTouch || event.allTouches.count!=1) {if(_rmlTouch)fcae_rmlui::Context()->ProcessTouchCancel(Rml::TouchList{{0,_rmlPosition}});_rmlTouch=false;_pointer=nil;return;}
-        _pointer=touches.anyObject;CGPoint p=[_pointer locationInView:self];_rmlPosition={float(p.x),float(p.y)};_rmlTouch=true;
+        _pointer=touches.anyObject;_rmlPosition=ios_rml_position(self,_pointer);_rmlTouch=true;
         fcae_rmlui::Context()->ProcessTouchStart(Rml::TouchList{{0,_rmlPosition}},0);[self inputChanged];return;
     }
 #endif
@@ -152,14 +161,14 @@ ImTextureID sponsor_texture_update(const uint8_t* rgba,int width,int height,uint
 }
 - (void)touchesMoved:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
 #if FCAE_RMLUI_COMPILED
-    if(fcae_ui_layer::UsingRmlUi()) {if(_rmlTouch && _pointer && [touches containsObject:_pointer]) {CGPoint p=[_pointer locationInView:self];_rmlPosition={float(p.x),float(p.y)};fcae_rmlui::Context()->ProcessTouchMove(Rml::TouchList{{0,_rmlPosition}},0);[self inputChanged];}return;}
+    if(fcae_ui_layer::UsingRmlUi()) {if(_rmlTouch && _pointer && [touches containsObject:_pointer]) {_rmlPosition=ios_rml_position(self,_pointer);fcae_rmlui::Context()->ProcessTouchMove(Rml::TouchList{{0,_rmlPosition}},0);[self inputChanged];}return;}
 #endif
     if (!_pointer || ![touches containsObject:_pointer]) return;
     CGPoint p=[_pointer locationInView:self];_input.pointer(p.x,p.y,AndroidImGuiInput::Move,_pointer.timestamp,true);[self inputChanged];
 }
 - (void)touchesEnded:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
 #if FCAE_RMLUI_COMPILED
-    if(fcae_ui_layer::UsingRmlUi()) {if(_rmlTouch && _pointer && [touches containsObject:_pointer]) {CGPoint p=[_pointer locationInView:self];_rmlPosition={float(p.x),float(p.y)};fcae_rmlui::Context()->ProcessTouchEnd(Rml::TouchList{{0,_rmlPosition}},0);_rmlTouch=false;_pointer=nil;[self inputChanged];}return;}
+    if(fcae_ui_layer::UsingRmlUi()) {if(_rmlTouch && _pointer && [touches containsObject:_pointer]) {_rmlPosition=ios_rml_position(self,_pointer);fcae_rmlui::Context()->ProcessTouchEnd(Rml::TouchList{{0,_rmlPosition}},0);_rmlTouch=false;_pointer=nil;[self inputChanged];}return;}
 #endif
     if (!_pointer || ![touches containsObject:_pointer]) return;
     CGPoint p=[_pointer locationInView:self];_input.pointer(p.x,p.y,AndroidImGuiInput::Up,_pointer.timestamp,true);_pointer=nil;[self inputChanged];
@@ -202,7 +211,7 @@ ImTextureID sponsor_texture_update(const uint8_t* rgba,int width,int height,uint
                 fcae_rmlui::SetClipboardWriter([](const char* text){UIPasteboard.generalPasteboard.string=[NSString stringWithUTF8String:text?text:""];});
                 fcae_rmlui::SetClipboardReader([]()->const char* {static std::string value;value=UIPasteboard.generalPasteboard.string.UTF8String ?: "";return value.c_str();});
                 NSString* folder=[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"fcae_ui"];
-                if(!fcae_ui_layer::InitialiseRmlUi(folder.UTF8String,(int)io.DisplaySize.x,(int)io.DisplaySize.y)) {g_app.add_log(FCAE_LOG_ERROR,fcae_ui_layer::LastError());g_app.ui_layer=0;ui_save_config();}
+                if(!fcae_ui_layer::InitialiseRmlUi(folder.UTF8String,(int)view.drawableSize.width,(int)view.drawableSize.height)) {g_app.add_log(FCAE_LOG_ERROR,fcae_ui_layer::LastError());g_app.ui_layer=0;ui_save_config();}
             } else {if(_rmlTouch)fcae_rmlui::Context()->ProcessTouchCancel(Rml::TouchList{{0,_rmlPosition}});_rmlTouch=false;_pointer=nil;fcae_ui_layer::ShutdownRmlUi();}
         }
     }
@@ -211,9 +220,10 @@ ImTextureID sponsor_texture_update(const uint8_t* rgba,int width,int height,uint
     id<MTLRenderCommandEncoder> encoder=[command renderCommandEncoderWithDescriptor:pass];
 #if FCAE_RMLUI_COMPILED
     if(fcae_ui_layer::UsingRmlUi()) {
-        io.ClearEventsQueue();const int w=std::max(1,(int)io.DisplaySize.x),h=std::max(1,(int)io.DisplaySize.y);
-        fcae_rmlui::Context()->SetDimensions({w,h});fcae_rmlui::RendererSetPixelScale(io.DisplayFramebufferScale.x);
-        fcae_rmlui::RendererSetMetalEncoder((__bridge void*)encoder,(int)view.drawableSize.width,(int)view.drawableSize.height);
+        io.ClearEventsQueue();const int w=std::max(1,(int)view.drawableSize.width),h=std::max(1,(int)view.drawableSize.height);
+        fcae_rmlui::Context()->SetDensityIndependentPixelRatio(io.DisplayFramebufferScale.x);
+        fcae_rmlui::Context()->SetDimensions({w,h});fcae_rmlui::RendererSetPixelScale(1.0f);
+        fcae_rmlui::RendererSetMetalEncoder((__bridge void*)encoder,w,h);
         fcae_ui_layer::RenderRmlUiFrame(io.DeltaTime,w,h);
     } else
 #endif

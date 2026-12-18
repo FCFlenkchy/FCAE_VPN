@@ -537,8 +537,12 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
                              SWP_NOZORDER | SWP_NOACTIVATE);
             }
             // The font factor is deliberately not touched here; see the style
-            // block below. Taking the suggested rectangle is enough to keep the
-            // window a sane physical size on a monitor change.
+            // block below. RmlUi, however, must resolve dp against the new
+            // monitor's physical-pixel ratio on the next frame.
+#if FCAE_RMLUI_COMPILED
+            if (fcae_ui_layer::UsingRmlUi() && fcae_rmlui::Context())
+                fcae_rmlui::Context()->SetDensityIndependentPixelRatio(window_dpi_scale(hWnd));
+#endif
             ui_request_redraw();
             break;
         case WM_DISPLAYCHANGE:
@@ -1010,6 +1014,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
         if (fcae_ui_layer::UsingRmlUi()) {
             RECT client{}; GetClientRect(hWnd,&client);
             const int width=std::max(1L,client.right), height=std::max(1L,client.bottom);
+            fcae_rmlui::Context()->SetDensityIndependentPixelRatio(window_dpi_scale(hWnd));
             fcae_rmlui::Context()->SetDimensions({width,height});
             if (!g_mainRenderTargetView) return;
             const float clear[4]={0.05f,0.05f,0.08f,1.0f};

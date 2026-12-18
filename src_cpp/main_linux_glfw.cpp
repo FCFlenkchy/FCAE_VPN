@@ -54,6 +54,21 @@ static void release_app_icons(){for(const auto& entry:app_icon_textures)if(entry
 // The window a document's copy goes out through; see the RmlUi startup below.
 static GLFWwindow* g_clipboard_window = nullptr;
 #if FCAE_RMLUI_COMPILED
+// GLFW reports window coordinates in screen points and framebuffer coordinates
+// in physical pixels. Keep both the context dimensions and the dp ratio in the
+// same physical-pixel model; the cursor helper below already does this for input.
+static void sync_rml_geometry(GLFWwindow* window) {
+    auto* context=fcae_rmlui::Context();
+    if(!context) return;
+    int window_w=0,window_h=0,framebuffer_w=0,framebuffer_h=0;
+    glfwGetWindowSize(window,&window_w,&window_h);
+    glfwGetFramebufferSize(window,&framebuffer_w,&framebuffer_h);
+    if(framebuffer_w<=0 || framebuffer_h<=0) return;
+    const float scale=window_w>0 ? (float)framebuffer_w/(float)window_w : 1.0f;
+    context->SetDensityIndependentPixelRatio(scale);
+    context->SetDimensions({framebuffer_w,framebuffer_h});
+}
+
 static int rml_modifiers(GLFWwindow* w) {
     int mods = 0;
     if (glfwGetKey(w, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS || glfwGetKey(w, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS) mods |= GLFW_MOD_SHIFT;
@@ -96,6 +111,11 @@ static void install_rml_input(GLFWwindow* window) {
     glfwSetCharCallback(window, [](GLFWwindow*, unsigned int character) {
         if (fcae_ui_layer::UsingRmlUi()) { RmlGLFW::ProcessCharCallback(fcae_rmlui::Context(), character); ui_request_redraw(); }
     });
+#ifdef GLFW_VERSION_3_3
+    glfwSetWindowContentScaleCallback(window, [](GLFWwindow* w, float, float) {
+        if (fcae_ui_layer::UsingRmlUi()) { sync_rml_geometry(w); ui_request_redraw(); }
+    });
+#endif
 }
 #endif
 
@@ -454,11 +474,12 @@ int main(int argc, char** argv) {
         return 1;
     }
     glfwSetWindowSizeLimits(window, 480, 360, GLFW_DONT_CARE, GLFW_DONT_CARE);
-    glfwSetFramebufferSizeCallback(window, [](GLFWwindow*, int width, int height) {
+    glfwSetFramebufferSizeCallback(window, [](GLFWwindow* w, int width, int height) {
 #if FCAE_RMLUI_COMPILED
-        if (fcae_ui_layer::UsingRmlUi()) RmlGLFW::ProcessFramebufferSizeCallback(fcae_rmlui::Context(), width, height);
-#else
         (void)width; (void)height;
+        if (fcae_ui_layer::UsingRmlUi()) sync_rml_geometry(w);
+#else
+        (void)w; (void)width; (void)height;
 #endif
         ui_request_redraw();
     });
@@ -619,6 +640,7 @@ int main(int argc, char** argv) {
                     const auto executable = std::filesystem::read_symlink("/proc/self/exe", ec);
                     const std::string documents = ec ? "fcae_ui" : (executable.parent_path() / "fcae_ui").string();
                     bool started = fcae_ui_layer::InitialiseRmlUi(documents.c_str(), width, height);
+                    if (started) sync_rml_geometry(window);
                     std::string reason = started ? "" : fcae_ui_layer::LastError();
                     if (started && layer_initialised && !fcae_rmlui::ShowPage(0)) {
                         reason = "the settings page could not be loaded";
@@ -651,6 +673,8 @@ int main(int argc, char** argv) {
             // renderer for geometry and submits it through the same GL context.
             int display_w, display_h;
             glfwGetFramebufferSize(window, &display_w, &display_h);
+            sync_rml_geometry(window);
+            fcae_rmlui::RendererSetPixelScale(1.0f);
             glViewport(0, 0, display_w, display_h);
             glClearColor(0.05f, 0.05f, 0.08f, 1.0f);
             glClear(GL_COLOR_BUFFER_BIT);

@@ -439,6 +439,9 @@ struct AppState {
     /// the fallback for a display whose scaling the window does not inherit.
     int  ui_scale_percent = 100;
     bool auto_update_check  = true;
+    // Show the device's public address on the Home card only while fully
+    // disconnected. Connected sessions always use their active tunnel route.
+    bool show_disconnected_real_ip = true;
     // Update channel: off = stable slot only; on = pre-releases also compete
     // (engine picks the higher of the two). Default off. Toggling the Logs-tab
     // checkbox re-runs the check immediately with the new value; the saved

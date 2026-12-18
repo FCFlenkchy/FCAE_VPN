@@ -75,16 +75,24 @@ static int rml_modifiers(NSEventModifierFlags f) {
         ((f & (NSEventModifierFlagControl|NSEventModifierFlagCommand))?Rml::Input::KM_CTRL:0) |
         ((f & NSEventModifierFlagOption)?Rml::Input::KM_ALT:0);
 }
+// AppKit events arrive in view points. RmlUi's context and input use the
+// drawable's physical pixels; convert once, including the flipped y axis.
+static Rml::Vector2f rml_mouse_position(NSEvent* event, MTKView* view) {
+    NSPoint point = [view convertPoint:event.locationInWindow fromView:nil];
+    point = [view convertPointToBacking:point];
+    return Rml::Vector2f(float(point.x), float(view.drawableSize.height - point.y));
+}
+
 static bool rml_event(NSEvent* event,MTKView* view) {
     auto* c=fcae_rmlui::Context(); if(!c || event.window!=view.window)return false;
     const int mods=rml_modifiers(event.modifierFlags);
     switch(event.type) {
         case NSEventTypeMouseMoved:case NSEventTypeLeftMouseDragged:case NSEventTypeRightMouseDragged:case NSEventTypeOtherMouseDragged: {
-            NSPoint p=[view convertPoint:event.locationInWindow fromView:nil];
-            c->ProcessMouseMove(int(p.x),int(view.bounds.size.height-p.y),mods);return true; }
+            const Rml::Vector2f p=rml_mouse_position(event,view);
+            c->ProcessMouseMove(int(p.x),int(p.y),mods);return true; }
         case NSEventTypeLeftMouseDown:case NSEventTypeLeftMouseUp:case NSEventTypeRightMouseDown:case NSEventTypeRightMouseUp:
         case NSEventTypeOtherMouseDown:case NSEventTypeOtherMouseUp: {
-            NSPoint p=[view convertPoint:event.locationInWindow fromView:nil];c->ProcessMouseMove(int(p.x),int(view.bounds.size.height-p.y),mods);
+            const Rml::Vector2f p=rml_mouse_position(event,view);c->ProcessMouseMove(int(p.x),int(p.y),mods);
             int button=(event.type==NSEventTypeRightMouseDown||event.type==NSEventTypeRightMouseUp)?1:(event.buttonNumber==2?2:0);
             if(event.type==NSEventTypeLeftMouseDown||event.type==NSEventTypeRightMouseDown||event.type==NSEventTypeOtherMouseDown)c->ProcessMouseButtonDown(button,mods);
             else c->ProcessMouseButtonUp(button,mods);return true; }
@@ -475,6 +483,9 @@ static id g_eventMonitor = nil;
     if (drawable == nil || pass == nil || commandBuffer == nil) return NO;
 
 #if FCAE_RMLUI_COMPILED
+    const int rml_physical_w=std::max(1,(int)self.view.drawableSize.width);
+    const int rml_physical_h=std::max(1,(int)self.view.drawableSize.height);
+    const float rml_dp_ratio=(float)(self.view.drawableSize.width/std::max(1.0, self.view.bounds.size.width));
     if(ui_runtime_ready()) {
         const bool want=fcae_ui_layer::FromSettings()==fcae_ui_layer::kRmlUi;
         if(want!=fcae_ui_layer::UsingRmlUi()) {
@@ -482,7 +493,7 @@ static id g_eventMonitor = nil;
                 fcae_rmlui::RendererSetMetalDevice((__bridge void*)self.device);
                 fcae_rmlui::SetClipboardWriter(rml_copy);fcae_rmlui::SetClipboardReader(rml_paste);
                 NSString* directory=[[[NSBundle mainBundle] executablePath].stringByDeletingLastPathComponent stringByAppendingPathComponent:@"fcae_ui"];
-                if(!fcae_ui_layer::InitialiseRmlUi(directory.UTF8String,std::max(1,(int)self.view.bounds.size.width),std::max(1,(int)self.view.bounds.size.height))) {
+                if(!fcae_ui_layer::InitialiseRmlUi(directory.UTF8String,rml_physical_w,rml_physical_h)) {
                     g_app.add_log(FCAE_LOG_ERROR,fcae_ui_layer::LastError());g_app.ui_layer=0;ui_save_config();
                 }
             } else fcae_ui_layer::ShutdownRmlUi();
@@ -497,11 +508,13 @@ static id g_eventMonitor = nil;
             if (input.Type==ImGuiInputEventType_Text && input.Text.Char>=32)
                 fcae_rmlui::Context()->ProcessTextInput(static_cast<Rml::Character>(input.Text.Char));
         ImGui::GetIO().ClearEventsQueue();
-        const int w=std::max(1,(int)self.view.bounds.size.width), h=std::max(1,(int)self.view.bounds.size.height);
-        fcae_rmlui::Context()->SetDimensions({w,h});
-        fcae_rmlui::RendererSetPixelScale((float)(self.view.drawableSize.width/w));
-        fcae_rmlui::RendererSetMetalEncoder((__bridge void*)encoder,(int)self.view.drawableSize.width,(int)self.view.drawableSize.height);
-        fcae_ui_layer::RenderRmlUiFrame(1.0/60.0,w,h);
+        fcae_rmlui::Context()->SetDensityIndependentPixelRatio(rml_dp_ratio);
+        fcae_rmlui::Context()->SetDimensions({rml_physical_w,rml_physical_h});
+        // Geometry is already in drawable pixels; do not multiply it by the
+        // display scale a second time in the Metal renderer.
+        fcae_rmlui::RendererSetPixelScale(1.0f);
+        fcae_rmlui::RendererSetMetalEncoder((__bridge void*)encoder,rml_physical_w,rml_physical_h);
+        fcae_ui_layer::RenderRmlUiFrame(1.0/60.0,rml_physical_w,rml_physical_h);
     } else
 #endif
     {

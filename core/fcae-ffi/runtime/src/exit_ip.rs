@@ -9,8 +9,18 @@
 //! address the connection used is the one reported. A family the network
 //! cannot reach comes back empty and the card prints a dash for it.
 
-use std::net::IpAddr;
-use std::time::Duration;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use fcae_abi::{
+    FCAE_EXIT_IP_DISCONNECTED, FCAE_EXIT_IP_FAILED, FCAE_EXIT_IP_LOADING,
+    FCAE_EXIT_IP_READY,
+};
+use parking_lot::Mutex;
+
+use crate::session::RouteSnapshot;
 
 /// `ip=` and `loc=` come back on lines of their own; nothing else in the
 /// response is read.
@@ -42,12 +52,37 @@ pub enum ExitIpError {
     MissingIp,
 }
 
-fn client() -> Result<reqwest::Client, ExitIpError> {
-    reqwest::Client::builder()
+/// The final listener of the active session, if a lookup is to be sent through
+/// it. `socks` is true for SOCKS5 and false for an HTTP CONNECT listener.
+///
+/// There is deliberately no direct fallback here. A connected lookup that
+/// cannot use its session listener fails instead of reporting the device's
+/// real address, which would make the Home card look connected when it is not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExitIpProxy {
+    pub listener: SocketAddr,
+    pub socks: bool,
+}
+
+impl ExitIpProxy {
+    fn url(self) -> String {
+        // socks5h, rather than socks5, makes the proxy resolve the destination
+        // hostname. That is important for a VPN exit with its own DNS path.
+        let scheme = if self.socks { "socks5h" } else { "http" };
+        format!("{scheme}://{}", self.listener)
+    }
+}
+
+fn client(proxy: Option<ExitIpProxy>) -> Result<reqwest::Client, ExitIpError> {
+    let mut builder = reqwest::Client::builder()
         .timeout(Duration::from_secs(5))
-        .connect_timeout(Duration::from_secs(4))
-        .build()
-        .map_err(|e| ExitIpError::Client(e.to_string()))
+        .connect_timeout(Duration::from_secs(4));
+    if let Some(proxy) = proxy {
+        let proxy = reqwest::Proxy::all(proxy.url())
+            .map_err(|e| ExitIpError::Client(e.to_string()))?;
+        builder = builder.proxy(proxy);
+    }
+    builder.build().map_err(|e| ExitIpError::Client(e.to_string()))
 }
 
 fn user_agent() -> (&'static str, &'static str) {
@@ -120,8 +155,8 @@ fn looks_v6(addr: &str) -> bool {
 
 /// The full lookup: the trace (required) and both family echoes in parallel,
 /// so the wall clock is the slowest single request, not the sum.
-async fn fetch_lookup() -> Result<ExitIp, ExitIpError> {
-    let client = client()?;
+async fn fetch_lookup(proxy: Option<ExitIpProxy>) -> Result<ExitIp, ExitIpError> {
+    let client = client(proxy)?;
     let (trace, v4, v6) = tokio::join!(
         fetch_trace(&client),
         fetch_family(&client, IPV4_URL, false),
@@ -141,12 +176,369 @@ async fn fetch_lookup() -> Result<ExitIp, ExitIpError> {
 /// Blocking lookup for a plain worker thread: builds a small current-thread
 /// reactor for the requests, the same shape the update checker uses, so no
 /// global runtime has to exist for the UI to learn its address.
-pub fn fetch_blocking() -> Result<ExitIp, ExitIpError> {
+///
+/// `proxy` is `None` only for the explicit disconnected-real-IP lookup. The
+/// shared UI cache passes the active session listener whenever it is connected.
+pub fn fetch_blocking_through(proxy: Option<ExitIpProxy>) -> Result<ExitIp, ExitIpError> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| ExitIpError::Client(e.to_string()))?;
-    rt.block_on(fetch_lookup())
+    rt.block_on(fetch_lookup(proxy))
+}
+
+/// Direct lookup retained for callers that explicitly want the device address.
+/// New UI code should use the route-aware cache instead.
+pub fn fetch_blocking() -> Result<ExitIp, ExitIpError> {
+    fetch_blocking_through(None)
+}
+
+const RETRY_DELAY: Duration = Duration::from_secs(2);
+const MAX_ATTEMPTS: u32 = 3;
+
+/// The identity of one lookup, not merely its port. A reconnect can reuse a
+/// port, so the generation and the connection state are part of the key as
+/// well as the listener.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RouteKey {
+    generation: u64,
+    listener: Option<(SocketAddr, bool)>,
+    direct: bool,
+    connected: bool,
+    starting: bool,
+}
+
+impl RouteKey {
+    fn for_route(route: &RouteSnapshot, show_real: bool) -> Option<Self> {
+        let attached = route.connected || route.starting || route.listener.is_some();
+        if attached {
+            // An attached session must never silently become a direct lookup.
+            // This also covers the interval where a listener is published
+            // before telemetry changes to Connected.
+            return route.listener.map(|listener| Self {
+                generation: route.generation,
+                listener: Some(listener),
+                direct: false,
+                connected: route.connected,
+                starting: route.starting,
+            });
+        }
+        if show_real {
+            return Some(Self {
+                generation: route.generation,
+                listener: None,
+                direct: true,
+                connected: false,
+                starting: false,
+            });
+        }
+        None
+    }
+
+    fn worker_proxy(&self) -> Option<ExitIpProxy> {
+        if self.direct {
+            return None;
+        }
+        self.listener.map(|(listener, socks)| ExitIpProxy { listener, socks })
+    }
+}
+
+struct Request {
+    key: RouteKey,
+    epoch: u64,
+}
+
+struct State {
+    epoch: u64,
+    /// The route the next poll is asking about. It changes before an old
+    /// worker is allowed to publish into the visible snapshot.
+    key: Option<RouteKey>,
+    result_key: Option<RouteKey>,
+    status: u32,
+    info: ExitIp,
+    /// Only the newest request for a key is tracked. If a route changes while
+    /// an old request is in flight, a new request may replace it; the old
+    /// worker's completion is then ignored by the key/epoch check.
+    in_flight: Option<RouteKey>,
+    refresh: bool,
+    /// Number of requests started for the current key. Automatic retries stop
+    /// after MAX_ATTEMPTS; a route change or explicit Refresh starts over.
+    attempts: u32,
+    retry_at: Option<Instant>,
+}
+
+impl State {
+    fn new(epoch: u64) -> Self {
+        Self {
+            epoch,
+            key: None,
+            result_key: None,
+            status: FCAE_EXIT_IP_DISCONNECTED,
+            info: ExitIp::default(),
+            in_flight: None,
+            refresh: false,
+            attempts: 0,
+            retry_at: None,
+        }
+    }
+}
+
+pub struct Poll {
+    pub generation: u64,
+    pub state: u32,
+    pub info: ExitIp,
+}
+
+impl Poll {
+    fn loading(generation: u64) -> Self {
+        Self {
+            generation,
+            state: FCAE_EXIT_IP_LOADING,
+            info: ExitIp::default(),
+        }
+    }
+
+    fn idle(generation: u64, state: u32) -> Self {
+        Self {
+            generation,
+            state,
+            info: ExitIp::default(),
+        }
+    }
+}
+
+/// Thread-safe cache shared by the ImGui and RmlUi frontends.
+pub struct Cache {
+    state: Mutex<State>,
+    epoch: AtomicU64,
+}
+
+impl Cache {
+    pub fn new() -> Self {
+        Self {
+            state: Mutex::new(State::new(0)),
+            epoch: AtomicU64::new(0),
+        }
+    }
+
+    /// Invalidate both the visible value and every worker that may still be
+    /// finishing. Used on lifecycle boundaries as well as route changes.
+    pub fn reset(&self) {
+        let epoch = self.epoch.fetch_add(1, Ordering::AcqRel) + 1;
+        *self.state.lock() = State::new(epoch);
+    }
+
+    /// Ask for a fresh lookup on the next poll. If a request is already in
+    /// flight, its result is discarded and the next poll starts a follow-up.
+    pub fn refresh(&self) {
+        let mut state = self.state.lock();
+        state.refresh = true;
+        state.retry_at = None;
+    }
+
+    pub fn poll(self: &Arc<Self>, route: &RouteSnapshot, show_real: bool) -> Poll {
+        let key = RouteKey::for_route(route, show_real);
+        let attached = route.connected || route.starting || route.listener.is_some();
+        let desired = if key.is_some() || attached {
+            FCAE_EXIT_IP_LOADING
+        } else {
+            FCAE_EXIT_IP_DISCONNECTED
+        };
+        let request = {
+            let mut state = self.state.lock();
+            if state.key != key {
+                state.key = key.clone();
+                state.result_key = None;
+                state.info = ExitIp::default();
+                state.status = desired;
+                state.retry_at = None;
+                state.attempts = 0;
+                // A new route fetches regardless of an old manual refresh.
+                state.refresh = false;
+            }
+
+            if key.is_none() {
+                state.result_key = None;
+                state.info = ExitIp::default();
+                state.status = if attached { FCAE_EXIT_IP_LOADING } else { FCAE_EXIT_IP_DISCONNECTED };
+                state.refresh = false;
+                state.retry_at = None;
+                return Poll::idle(route.generation, state.status);
+            }
+            let key = key.expect("checked above");
+
+            if state.refresh {
+                // A manual refresh always asks for a new lookup. While the
+                // current worker is still running, hide its result and let the
+                // completion handler release the slot for the follow-up.
+                state.result_key = None;
+                state.info = ExitIp::default();
+                state.status = FCAE_EXIT_IP_LOADING;
+                state.retry_at = None;
+                if state.in_flight.as_ref() != Some(&key) {
+                    state.refresh = false;
+                    state.attempts = 0;
+                }
+            }
+
+            if state.status == FCAE_EXIT_IP_READY
+                && state.result_key.as_ref() == Some(&key)
+                && !state.refresh
+            {
+                return Poll {
+                    generation: route.generation,
+                    state: FCAE_EXIT_IP_READY,
+                    info: state.info.clone(),
+                };
+            }
+
+            if state.in_flight.as_ref() == Some(&key) {
+                return Poll {
+                    generation: route.generation,
+                    state: state.status,
+                    info: if state.status == FCAE_EXIT_IP_READY
+                        && state.result_key.as_ref() == Some(&key)
+                    {
+                        state.info.clone()
+                    } else {
+                        ExitIp::default()
+                    },
+                };
+            }
+
+            if state.status == FCAE_EXIT_IP_FAILED && !state.refresh {
+                match state.retry_at {
+                    // Wait out the bounded backoff; do not spin a thread per
+                    // render frame while a lookup is failing.
+                    Some(at) if Instant::now() < at => {
+                        return Poll::idle(route.generation, FCAE_EXIT_IP_FAILED);
+                    }
+                    // None means that MAX_ATTEMPTS was exhausted. Only an
+                    // explicit Refresh or a new route may try again.
+                    None => return Poll::idle(route.generation, FCAE_EXIT_IP_FAILED),
+                    Some(_) => {}
+                }
+            }
+
+            state.refresh = false;
+            state.result_key = None;
+            state.info = ExitIp::default();
+            state.status = FCAE_EXIT_IP_LOADING;
+            state.retry_at = None;
+            state.attempts = state.attempts.saturating_add(1);
+            state.in_flight = Some(key.clone());
+            Request {
+                key,
+                epoch: state.epoch,
+            }
+        };
+
+        self.spawn(request);
+        Poll::loading(route.generation)
+    }
+
+    fn spawn(self: &Arc<Self>, request: Request) {
+        let cache = self.clone();
+        let error_key = request.key.clone();
+        let error_epoch = request.epoch;
+        let spawned = std::thread::Builder::new()
+            .name("fcae-exit-ip".into())
+            .spawn(move || {
+                let result = fetch_blocking_through(request.key.worker_proxy());
+                cache.finish(request, result);
+            });
+        if let Err(error) = spawned {
+            self.spawn_failed(error_key, error_epoch, error);
+        }
+    }
+
+    fn finish(&self, request: Request, result: Result<ExitIp, ExitIpError>) {
+        let mut state = self.state.lock();
+        if state.epoch != request.epoch || state.in_flight.as_ref() != Some(&request.key) {
+            return;
+        }
+        // The poll-side key check is the final guard: even if the route changed
+        // without another poll, a stale result cannot be returned as current.
+        if state.key.as_ref() != Some(&request.key) {
+            state.in_flight = None;
+            return;
+        }
+        state.in_flight = None;
+        if state.refresh {
+            // Refresh was requested while this request was running. Do not
+            // publish its answer; the next poll starts the requested new one.
+            state.result_key = None;
+            state.info = ExitIp::default();
+            state.status = FCAE_EXIT_IP_LOADING;
+            state.retry_at = None;
+            return;
+        }
+        match result {
+            Ok(info) if !info.ip4.is_empty() || !info.ip6.is_empty() => {
+                state.info = info;
+                state.result_key = Some(request.key);
+                state.status = FCAE_EXIT_IP_READY;
+                state.attempts = 0;
+                state.retry_at = None;
+            }
+            _ => {
+                state.info = ExitIp::default();
+                state.result_key = None;
+                state.status = FCAE_EXIT_IP_FAILED;
+                state.retry_at = if state.attempts < MAX_ATTEMPTS {
+                    Some(Instant::now() + RETRY_DELAY)
+                } else {
+                    None
+                };
+            }
+        }
+    }
+
+    fn spawn_failed(&self, key: RouteKey, epoch: u64, _error: std::io::Error) {
+        let mut state = self.state.lock();
+        if state.epoch != epoch
+            || state.in_flight.as_ref() != Some(&key)
+            || state.key.as_ref() != Some(&key)
+        {
+            return;
+        }
+        state.in_flight = None;
+        state.result_key = None;
+        state.info = ExitIp::default();
+        state.status = FCAE_EXIT_IP_FAILED;
+        state.retry_at = if state.attempts < MAX_ATTEMPTS {
+            Some(Instant::now() + RETRY_DELAY)
+        } else {
+            None
+        };
+    }
+}
+
+
+/// The process-wide exit-IP cache shared by the FFI and both UI layers.
+///
+/// Keeping the owner here means there is exactly one cache implementation and
+/// one owner; the C ABI is only a marshalling boundary.
+static GLOBAL_CACHE: once_cell::sync::OnceCell<Arc<Cache>> = once_cell::sync::OnceCell::new();
+
+/// Return the shared cache, creating it on first use.
+pub fn global() -> &'static Arc<Cache> {
+    GLOBAL_CACHE.get_or_init(|| Arc::new(Cache::new()))
+}
+
+/// Invalidate the visible answer and any worker still finishing.
+pub fn reset() {
+    global().reset();
+}
+
+/// Request a fresh lookup on the next poll.
+pub fn refresh() {
+    global().refresh();
+}
+
+/// Poll the shared cache for one route snapshot.
+pub fn poll(route: &RouteSnapshot, show_real: bool) -> Poll {
+    global().poll(route, show_real)
 }
 
 #[cfg(test)]

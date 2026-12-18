@@ -53,6 +53,7 @@ struct Entry {
 inline const Entry kEntries[] = {
     // -- App settings ------------------------------------------------------
     { "auto_update",            Kind::Bool, &g_app.auto_update_check, 0 },
+    { "show_disconnected_real_ip", Kind::Bool, &g_app.show_disconnected_real_ip, 0 },
     { "prereleases",            Kind::Bool, &g_app.check_prereleases, 0 },
     { "lan_sharing",            Kind::Bool, &g_app.lan_sharing, 0 },
     { "logging",                Kind::AtomicBool, &g_app.logging_enabled, 0 },

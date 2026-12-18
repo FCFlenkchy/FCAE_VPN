@@ -65,6 +65,7 @@
 								<span class="ip-line ip-line6"><span class="ip-key">IPv6:</span><span class="ip-address" id="exit-ip6">-</span></span>
 							</span>
 							<span class="ip-cc" id="exit-cc"></span>
+							<div class="icon-button icon-refresh" id="exit-ip-refresh" title="Refresh the shared exit-IP lookup"></div>
 						</div>
 						<div class="net-divider"></div>
 						<div class="stat-row row-upload"><span class="stat-label">↑ UPLOAD</span><span class="stat-value v-violet"><span class="v value" id="upload-rate">187.70</span><span class="u unit" id="upload-unit">KB/s</span></span></div>

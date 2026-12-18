@@ -744,6 +744,7 @@ static uint64_t config_signature(bool include_tests = true) {
     h = fnv_value(h, g_app.auto_scroll);
     h = fnv_value(h, g_app.purple_wash);
     h = fnv_value(h, g_app.auto_update_check);
+    h = fnv_value(h, g_app.show_disconnected_real_ip);
     h = fnv_value(h, g_app.check_prereleases);
     h = fnv_value(h, g_app.sys_profile);
     h = fnv_value(h, g_app.engine_log);
@@ -1628,6 +1629,8 @@ static void apply_config_kv(const std::string& key, const std::string& val) {
     else if (key == "logging_enabled") g_app.logging_enabled = atoi(val.c_str()) != 0;
     else if (key == "auto_scroll") g_app.auto_scroll = atoi(val.c_str()) != 0;
     else if (key == "auto_update_check") g_app.auto_update_check = atoi(val.c_str()) != 0;
+    else if (key == "show_disconnected_real_ip" || key == "disconnected_real_ip" || key == "show_real_ip")
+        g_app.show_disconnected_real_ip = atoi(val.c_str()) != 0;
     else if (key == "check_prereleases") g_app.check_prereleases = atoi(val.c_str()) != 0;
     else if (key == "ui_scale_percent") {
         // Clamped on load: a hand-edited file must not be able to ask for a
@@ -1867,6 +1870,7 @@ static bool save_config(bool quiet = false) {
     fprintf(f, "logging_enabled=%d\n", g_app.logging_enabled ? 1 : 0);
     fprintf(f, "auto_scroll=%d\n", g_app.auto_scroll ? 1 : 0);
     fprintf(f, "auto_update_check=%d\n", g_app.auto_update_check ? 1 : 0);
+    fprintf(f, "show_disconnected_real_ip=%d\n", g_app.show_disconnected_real_ip ? 1 : 0);
     fprintf(f, "check_prereleases=%d\n", g_app.check_prereleases ? 1 : 0);
     fprintf(f, "ui_scale_percent=%d\n", g_app.ui_scale_percent);
     fprintf(f, "sys_profile=%d\n", g_app.sys_profile);
@@ -7972,54 +7976,39 @@ float ui_sponsor_card_height(unsigned message_scale) {
 // show the same two rows without either of them speaking HTTP itself.
 // Mirrors the RmlUi home's IP card.
 static void render_home_ip_card(bool connected) {
-    static std::atomic<int> exit_state{0}; // 0 idle, 1 fetching, 2 ready, 3 shown, 4 failed
-    static std::mutex exit_mutex;
-    static std::string exit_ip, exit_ip6, exit_cc;
-    static bool exit_shown = false;
-    static bool exit_prev = false;
-    if (connected && !exit_prev) {
-        exit_state.store(0); // a fresh connect re-arms a failed lookup
-        exit_shown = false;
-    }
-    exit_prev = connected;
-    const int st = exit_state.load();
-    if (connected && st == 0) {
-        exit_state.store(1);
-        std::thread([] {
-            char ip[46] = {};
-            char ip6[46] = {};
-            char cc[4] = {};
-            const bool ok = fcae_fetch_exit_ip(ip, sizeof(ip), ip6, sizeof(ip6),
-                                               cc, sizeof(cc)) == FCAE_OK;
-            std::lock_guard<std::mutex> lock(exit_mutex);
-            if (ok && (ip[0] || ip6[0])) {
-                exit_ip = ip;
-                exit_ip6 = ip6;
-                exit_cc = cc;
-                exit_state.store(2);
-            } else {
-                exit_state.store(4);
-            }
-        }).detach();
-    } else if (st == 2) {
-        std::lock_guard<std::mutex> lock(exit_mutex);
-        exit_shown = true;
-        exit_state.store(3);
-    }
-
-    char ip4_text[48] = "-";
-    char ip6_text[48] = "-";
-    char cc_text[8] = {};
-    {
-        std::lock_guard<std::mutex> lock(exit_mutex);
-        if (exit_shown) {
-            if (!exit_ip.empty())
-                snprintf(ip4_text, sizeof(ip4_text), "%s", exit_ip.c_str());
-            if (!exit_ip6.empty())
-                snprintf(ip6_text, sizeof(ip6_text), "%s", exit_ip6.c_str());
-            snprintf(cc_text, sizeof(cc_text), "%s", exit_cc.c_str());
-        }
-    }
+    // Both renderers poll the same Rust cache. In particular, do not add a
+    // second worker here: a connected card must not race a direct lookup or
+    // publish an answer from an earlier listener.
+    (void)connected; // the Rust cache owns the route state, including starting
+    uint64_t exit_ip_generation = 0;
+    uint32_t exit_ip_state = FCAE_EXIT_IP_DISCONNECTED;
+    char exit_ip4[46] = {};
+    char exit_ip6[46] = {};
+    char exit_country[4] = {};
+    const FcaeStatus exit_ip_status = fcae_poll_exit_ip(
+        &exit_ip_generation, &exit_ip_state, g_app.show_disconnected_real_ip,
+        exit_ip4, sizeof(exit_ip4), exit_ip6, sizeof(exit_ip6),
+        exit_country, sizeof(exit_country));
+    (void)exit_ip_generation;
+    if (exit_ip_status != FCAE_OK) exit_ip_state = FCAE_EXIT_IP_FAILED;
+    const bool ready = exit_ip_status == FCAE_OK && exit_ip_state == FCAE_EXIT_IP_READY;
+    const std::string ip4_text = ready && exit_ip4[0] ? std::string(exit_ip4) : std::string("-");
+    const std::string ip6_text = ready && exit_ip6[0] ? std::string(exit_ip6) : std::string("-");
+    const std::string country = ready ? RegionUi::upper(exit_country) : std::string();
+    const char* cc_text = country.c_str();
+    const bool country_code = country.size() == 2
+        && cc_text[0] >= 'A' && cc_text[0] <= 'Z'
+        && cc_text[1] >= 'A' && cc_text[1] <= 'Z';
+    // FCAE-Emoji.ttf maps each supported regional-indicator pair to one
+    // private-use glyph. ImGui does not shape the two code points into that
+    // glyph itself, so use the same mapping as UiBidi's text path. This draws
+    // the actual COLR/CPAL flag, never two replacement diamonds or a code badge.
+    const char32_t flag_code = country_code
+        ? UiBidi::flag_glyph(0x1F1E6 + (cc_text[0] - 'A'), 0x1F1E6 + (cc_text[1] - 'A'))
+        : 0;
+    std::string flag;
+    if (flag_code) UiBidi::append_utf8(flag, flag_code);
+    else if (ready || exit_ip_state == FCAE_EXIT_IP_FAILED) flag = u8"❔";
 
     const ImGuiStyle& style = ImGui::GetStyle();
     const float panel_pad = home_panel_padding();
@@ -8027,38 +8016,48 @@ static void render_home_ip_card(bool connected) {
     const float base_x = ImGui::GetCursorPosX();
     const float card_y = ImGui::GetCursorPosY();
     const float flag_w = 36.0f, flag_h = 24.0f;
-    const float card_h = panel_pad * 2.0f + flag_h;
+    const float refresh_size = icon_button_size();
+    const float row_h = std::max(flag_h, refresh_size);
+    // Refresh is on this row, beside the addresses, not on an extra row below.
+    const float card_h = panel_pad * 2.0f + row_h;
     const ImVec2 card_min = ImGui::GetCursorScreenPos();
     home_panel_background(card_min, ImVec2(card_min.x + panel_w, card_min.y + card_h));
 
-    // The Netherlands tricolour drawn as three bars: the same flag the RmlUi
-    // decorator shows, with no texture and no build step behind it.
     ImDrawList* draw = ImGui::GetWindowDrawList();
     const ImVec2 flag_min(card_min.x + panel_pad,
-                          card_min.y + (card_h - flag_h) * 0.5f);
+                          card_min.y + panel_pad + (row_h - flag_h) * 0.5f);
     const ImVec2 flag_max(flag_min.x + flag_w, flag_min.y + flag_h);
-    draw->PushClipRect(flag_min, flag_max, true);
-    draw->AddRectFilled(flag_min, ImVec2(flag_max.x, flag_min.y + flag_h / 3.0f + 0.5f),
-                        IM_COL32(174, 28, 40, 255));
-    draw->AddRectFilled(ImVec2(flag_min.x, flag_min.y + flag_h / 3.0f),
-                        ImVec2(flag_max.x, flag_min.y + flag_h * 2.0f / 3.0f + 0.5f),
-                        IM_COL32(255, 255, 255, 255));
-    draw->AddRectFilled(ImVec2(flag_min.x, flag_min.y + flag_h * 2.0f / 3.0f),
-                        flag_max, IM_COL32(33, 70, 139, 255));
-    draw->PopClipRect();
-    draw->AddRect(flag_min, flag_max, IM_COL32(255, 255, 255, 64), 4.0f, 0, 1.0f);
+    ImFontBaked* const baked_font = ImGui::GetFontBaked();
+    const bool flag_supported = !flag.empty() && (flag_code
+        ? baked_font->FindGlyphNoFallback((ImWchar)flag_code)
+        : baked_font->FindGlyphNoFallback((ImWchar)0x2754));
+    if (flag_supported) {
+        ImGui::PushFont(nullptr, flag_h);
+        const ImVec2 flag_size = ImGui::CalcTextSize(flag.c_str());
+        draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
+                      ImVec2(flag_min.x + (flag_w - flag_size.x) * 0.5f,
+                             flag_min.y + (flag_h - flag_size.y) * 0.5f),
+                      IM_COL32(255, 255, 255, 255), flag.c_str());
+        ImGui::PopFont();
+    }
 
     // Two family rows inside the flag's height: the key small and muted, the
-    // address beside it, and a family the network cannot reach reading "-".
+    // address beside it, and a missing family reading a dash. The flag slot
+    // separately shows ❔ when the country is unknown.
     const float text_x = flag_max.x + 10.0f;
     const float line_h = flag_h / 2.0f;
     const ImVec4 key_ink(0.545f, 0.596f, 0.678f, 1.0f);  // #8b98ad
     const ImVec4 addr_ink(0.910f, 0.929f, 0.961f, 1.0f); // #e8edf5
-    const float cc_right = card_min.x + panel_w - panel_pad;
+    const float refresh_x = card_min.x + panel_w - panel_pad - refresh_size;
+    const float refresh_y = card_min.y + panel_pad + (row_h - refresh_size) * 0.5f;
+    const float cc_w = cc_text[0] ? ImGui::CalcTextSize(cc_text).x : 0.0f;
+    const float cc_right = refresh_x - 8.0f;
+    const float cc_x = cc_right - cc_w;
+    const float address_right = cc_text[0] ? cc_x - 8.0f : cc_right;
     auto family_row = [&](int row, const char* key, const char* addr) {
         const float top = flag_min.y + (float)row * line_h;
-        const ImVec4 text_clip(text_x - 2.0f, top,
-                               cc_right - (cc_text[0] ? 34.0f : 0.0f), top + line_h);
+        const float clip_right = std::max(text_x + 1.0f, address_right);
+        const ImVec4 text_clip(text_x - 2.0f, top, clip_right, top + line_h);
         draw->PushClipRect(ImVec2(text_clip.x, text_clip.y),
                            ImVec2(text_clip.z, text_clip.w), true);
         ImGui::PushFont(nullptr, 9.5f);
@@ -8075,15 +8074,21 @@ static void render_home_ip_card(bool connected) {
         ImGui::PopFont();
         draw->PopClipRect();
     };
-    family_row(0, "IPv4:", ip4_text);
-    family_row(1, "IPv6:", ip6_text);
+    family_row(0, "IPv4:", ip4_text.c_str());
+    family_row(1, "IPv6:", ip6_text.c_str());
 
     if (cc_text[0]) {
-        const float cc_w = ImGui::CalcTextSize(cc_text).x;
-        draw->AddText(ImVec2(cc_right - cc_w,
-                             card_min.y + (card_h - ImGui::GetTextLineHeight()) * 0.5f),
+        draw->AddText(ImVec2(cc_x,
+                             flag_min.y + (flag_h - ImGui::GetTextLineHeight()) * 0.5f),
                       IM_COL32(139, 152, 174, 255), cc_text);
     }
+
+    // This is the sponsor refresh control itself: the same round surface and
+    // the same cached kRefresh texture used by the sponsor button. Clicking it
+    // only asks the shared cache for a new lookup; it never starts HTTP here.
+    ImGui::SetCursorScreenPos(ImVec2(refresh_x, refresh_y));
+    if (round_icon_button("##exit_ip_refresh", UiIcon::Refresh, false, "Refresh exit IP"))
+        (void)fcae_refresh_exit_ip();
 
     ImGui::SetCursorPos(ImVec2(base_x, card_y + card_h + style.ItemSpacing.y));
     ImGui::Dummy(ImVec2(0.0f, 0.0f));
@@ -10306,6 +10311,56 @@ void render_ui() {
                 if (ImGui::IsItemHovered())
                     UiText::Tooltip("How many routes or configs the Test buttons test at once.\n0 tests every job of a batch at the same time (up to 32).");
                 fcae::Switch("Auto update check", &g_app.auto_update_check);
+                if (fcae::Switch("Show real IP while disconnected", &g_app.show_disconnected_real_ip)) {
+                    save_config();
+                    (void)fcae_refresh_exit_ip();
+                }
+                {
+                    uint64_t exit_ip_generation = 0;
+                    uint32_t exit_ip_state = FCAE_EXIT_IP_DISCONNECTED;
+                    char exit_ip4[46] = {};
+                    char exit_ip6[46] = {};
+                    char exit_country[4] = {};
+                    const FcaeStatus exit_ip_status = fcae_poll_exit_ip(
+                        &exit_ip_generation, &exit_ip_state, g_app.show_disconnected_real_ip,
+                        exit_ip4, sizeof(exit_ip4), exit_ip6, sizeof(exit_ip6),
+                        exit_country, sizeof(exit_country));
+                    (void)exit_ip_generation;
+                    if (exit_ip_status != FCAE_OK) exit_ip_state = FCAE_EXIT_IP_FAILED;
+                    const bool ready = exit_ip_status == FCAE_OK && exit_ip_state == FCAE_EXIT_IP_READY;
+                    std::string readout;
+                    if (ready) {
+                        if (!exit_ip4[0] && !exit_ip6[0]) {
+                            readout = "-";
+                        } else {
+                            readout = !exit_ip4[0] ? std::string(exit_ip6) : std::string(exit_ip4);
+                            if (exit_ip4[0] && exit_ip6[0]) readout += " / " + std::string(exit_ip6);
+                        }
+                        if (exit_country[0]) readout += " (" + std::string(exit_country) + ")";
+                    } else if (exit_ip_state == FCAE_EXIT_IP_LOADING) {
+                        readout = "Looking up...";
+                    } else if (exit_ip_state == FCAE_EXIT_IP_FAILED) {
+                        readout = "-";
+                    } else {
+                        readout = g_app.show_disconnected_real_ip ? "Not connected" : "Hidden while disconnected";
+                    }
+                    // Match the RmlUi Settings row: the caption gets its own
+                    // line, while the value and its action share the next one.
+                    // Reserve the action before fitting the value, otherwise a
+                    // dual-stack address pushes Refresh beyond a phone viewport.
+                    ImGui::TextUnformatted("Current exit IP");
+                    const float refresh_size = icon_button_size();
+                    const float row_gap = ImGui::GetStyle().ItemSpacing.x;
+                    const float row_right = ImGui::GetCursorScreenPos().x
+                        + std::max(1.0f, ImGui::GetContentRegionAvail().x);
+                    const float readout_width = std::max(1.0f,
+                        ImGui::GetContentRegionAvail().x - refresh_size - row_gap);
+                    const std::string fitted_readout = fit_core_name(readout, readout_width);
+                    ImGui::TextUnformatted(fitted_readout.c_str());
+                    same_line_right_aligned(row_right, refresh_size, row_gap);
+                    if (round_icon_button("##settings_exit_ip_refresh", UiIcon::Refresh, false, "Refresh exit IP"))
+                        (void)fcae_refresh_exit_ip();
+                }
                 if (fcae::Switch("Also check for pre-releases", &g_app.check_prereleases)) {
                     // Channel change takes effect immediately, like the Android
                     // switch: without a re-check the panel keeps serving the

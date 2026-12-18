@@ -566,6 +566,15 @@ fn fill(buf: &mut [c_char], s: &str) {
     buf[end] = 0;
 }
 
+/// Copy a Rust string into a caller-provided C buffer. The capacity includes
+/// the terminating NUL, and a zero capacity is rejected by the entry point.
+unsafe fn write_c_string(dst: *mut c_char, capacity: u32, value: &str) {
+    let bytes = value.as_bytes();
+    let len = bytes.len().min(capacity as usize - 1);
+    std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst.cast::<u8>(), len);
+    *dst.add(len) = 0;
+}
+
 
 /// Fill `out` with a fully-defaulted, correctly-stamped config.
 ///
@@ -724,6 +733,7 @@ pub unsafe extern "C" fn fcae_init(options: *const FcaeInitOptions) -> FcaeStatu
         crash_log::init();
         config::check_init_options(opts)?;
         let opts = &*opts;
+        exit_ip::reset();
 
         #[cfg(feature = "urnetwork")]
         fcae_bridge_tun2socks::urnetwork::set_log_callback(Some(fcae_ur_log));
@@ -951,6 +961,7 @@ unsafe fn start_parsed_session(mut parsed: config::SessionConfig, routing: *cons
         }
 
         let sponsor_proxy = sponsor_proxy_for(&parsed);
+        exit_ip::reset();
         rt.supervisor.start(parsed)?;
         log::info!("[session] worker started");
         fcae_sponsor::set_proxy(sponsor_proxy);
@@ -966,6 +977,7 @@ unsafe fn start_parsed_session(mut parsed: config::SessionConfig, routing: *cons
 pub extern "C" fn fcae_stop() -> FcaeStatus {
     guard("fcae_stop", || {
         let rt = runtime()?;
+        exit_ip::reset();
         let result = rt.supervisor.stop();
         fcae_sponsor::set_connected(false);
         fcae_sponsor::set_proxy(None);
@@ -980,6 +992,7 @@ pub extern "C" fn fcae_stop() -> FcaeStatus {
 #[no_mangle]
 pub extern "C" fn fcae_stop_begin() -> FcaeStatus {
     guard("fcae_stop_begin", || {
+        exit_ip::reset();
         runtime()?.supervisor.begin_stop();
         fcae_sponsor::set_connected(false);
         fcae_sponsor::set_proxy(None);
@@ -1067,19 +1080,89 @@ pub unsafe extern "C" fn fcae_fetch_exit_ip(
         if out_cc.is_null() || cc_cap == 0 {
             return Err(CoreError::NullArgument("out_cc"));
         }
-        let info = exit_ip::fetch_blocking()
+        let rt = runtime()?;
+        let route = rt.supervisor.route_snapshot();
+        let attached = route.connected || route.starting || route.listener.is_some();
+        let proxy = if attached {
+            let (listener, socks) = route.listener.ok_or_else(|| {
+                CoreError::StartFailed(
+                    "the session has no final proxy listener yet; wait for it to come up".into(),
+                )
+            })?;
+            Some(exit_ip::ExitIpProxy { listener, socks })
+        } else {
+            // The legacy blocking entry point retains its explicit direct
+            // behavior only when there is genuinely no session attached.
+            None
+        };
+        let info = exit_ip::fetch_blocking_through(proxy)
             .map_err(|e| CoreError::Internal(e.to_string()))?;
-        fn write_c(dst: *mut c_char, cap: u32, s: &str) {
-            unsafe {
-                let bytes = s.as_bytes();
-                let len = bytes.len().min(cap as usize - 1);
-                std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst.cast::<u8>(), len);
-                *dst.add(len) = 0;
-            }
+        let current = rt.supervisor.route_snapshot();
+        if current.generation != route.generation
+            || current.listener != route.listener
+            || current.connected != route.connected
+            || current.starting != route.starting
+        {
+            return Err(CoreError::StartFailed(
+                "the session route changed during the exit-IP lookup".into(),
+            ));
         }
-        write_c(out_ip, ip_cap, &info.ip4);
-        write_c(out_ip6, ip6_cap, &info.ip6);
-        write_c(out_cc, cc_cap, &info.country);
+        write_c_string(out_ip, ip_cap, &info.ip4);
+        write_c_string(out_ip6, ip6_cap, &info.ip6);
+        write_c_string(out_cc, cc_cap, &info.country);
+        Ok(())
+    })
+}
+
+/// Poll the one shared exit-IP snapshot without blocking the render thread.
+///
+/// `show_real` enables the disconnected-real-IP lookup only while there is no
+/// session starting or connected. Connected lookups always use the active
+/// final listener. The returned state is one of `FCAE_EXIT_IP_*`; address
+/// buffers are empty unless the state is `FCAE_EXIT_IP_READY`.
+///
+/// # Safety
+/// All output pointers must be writable; each string capacity must be at least
+/// one byte. `generation` and `state` must be writable as well.
+#[no_mangle]
+pub unsafe extern "C" fn fcae_poll_exit_ip(
+    generation: *mut u64,
+    state: *mut u32,
+    show_real: bool,
+    out_ip: *mut c_char,
+    ip_cap: u32,
+    out_ip6: *mut c_char,
+    ip6_cap: u32,
+    out_cc: *mut c_char,
+    cc_cap: u32,
+) -> FcaeStatus {
+    guard("fcae_poll_exit_ip", move || {
+        if generation.is_null() || state.is_null() {
+            return Err(CoreError::NullArgument("generation/state"));
+        }
+        if out_ip.is_null() || ip_cap == 0 || out_ip6.is_null() || ip6_cap == 0
+            || out_cc.is_null() || cc_cap == 0
+        {
+            return Err(CoreError::NullArgument("exit IP output buffer"));
+        }
+        let rt = runtime()?;
+        let poll = exit_ip::poll(&rt.supervisor.route_snapshot(), show_real);
+        *generation = poll.generation;
+        *state = poll.state;
+        let info = if poll.state == FCAE_EXIT_IP_READY { poll.info } else { exit_ip::ExitIp::default() };
+        write_c_string(out_ip, ip_cap, &info.ip4);
+        write_c_string(out_ip6, ip6_cap, &info.ip6);
+        write_c_string(out_cc, cc_cap, &info.country);
+        Ok(())
+    })
+}
+
+/// Request a fresh lookup on the next `fcae_poll_exit_ip` call.
+#[no_mangle]
+pub extern "C" fn fcae_refresh_exit_ip() -> FcaeStatus {
+    guard("fcae_refresh_exit_ip", || {
+        runtime()?;
+        exit_ip::refresh();
         Ok(())
     })
 }
@@ -3397,6 +3480,7 @@ pub extern "C" fn fcae_shutdown() -> FcaeStatus {
         let _ = fcae_runtime::desktop_app_routing::request(r#"{"action":"shutdown"}"#);
         fcae_sponsor::set_connected(false);
         fcae_sponsor::set_proxy(None);
+        exit_ip::reset();
         if let Some(rt) = RUNTIME.get() {
             let _ = rt.supervisor.stop();
             // stop() is instant for the UI; this call additionally means

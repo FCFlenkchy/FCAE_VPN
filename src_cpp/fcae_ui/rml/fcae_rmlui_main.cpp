@@ -179,6 +179,20 @@ public:
 
 static PointerTracker g_pointer_tracker;
 
+// Refresh is deliberately a separate listener: it only asks the shared Rust
+// cache for a new lookup and never performs network I/O in the UI process.
+class ExitIpRefresh : public Rml::EventListener
+{
+public:
+    void ProcessEvent(Rml::Event& event) override
+    {
+        (void)fcae_refresh_exit_ip();
+        event.StopPropagation();
+        ui_request_redraw();
+    }
+};
+static ExitIpRefresh g_exit_ip_refresh;
+
 /// The application's tooltip, for the several things on these pages that are
 /// explained by a sentence somewhere else: the `.note` spans under a setting,
 /// the `title` an element has carried since the markup was written (RmlUi
@@ -1729,6 +1743,10 @@ private:
     // beside it starts and stops the tunnel.
     void WireHomeControls()
     {
+        for (const char* id : { "exit-ip-refresh", "settings-exit-ip-refresh" })
+            if (Rml::Element* button = document->GetElementById(id))
+                button->AddEventListener("click", &g_exit_ip_refresh);
+
         // The hero's hexagon: one control for the whole session. Its click
         // runs the verb, and the document watches the press so a drag can
         // turn the shape before the verb ever fires.
@@ -2838,6 +2856,8 @@ public:
                     fcae_settings::Read(*binding.entry) == "1" ? "0" : "1");
                 if (std::strcmp(binding.entry->field, "prereleases") == 0)
                     ui_update_channel_changed();
+                if (std::strcmp(binding.entry->field, "show_disconnected_real_ip") == 0)
+                    (void)fcae_refresh_exit_ip();
                 break;
 
             case fcae_settings::Kind::Int:
@@ -3134,6 +3154,85 @@ static void UpdateTestButtons(Rml::ElementDocument* document)
     }
 }
 
+void SetExitIpText(Rml::Element* element, const std::string& text)
+{
+    if (!element) return;
+    // Lookup responses are data, not markup. Keep the existing RML update
+    // path, but escape the three characters that can start a tag or entity.
+    std::string escaped;
+    escaped.reserve(text.size());
+    for (char c : text) {
+        if (c == '&') escaped += "&amp;";
+        else if (c == '<') escaped += "&lt;";
+        else if (c == '>') escaped += "&gt;";
+        else escaped += c;
+    }
+    if (element->GetInnerRML() != escaped) element->SetInnerRML(escaped);
+}
+
+/// Paint the Home network card exclusively from the shared route-aware cache.
+/// A loading, failed, hidden, or stale result clears every old field; in
+/// particular, a previous country can never leave a flag beside a new address.
+void UpdateExitIpCard(Rml::ElementDocument* document)
+{
+    uint64_t exit_ip_generation = 0;
+    uint32_t exit_ip_state = FCAE_EXIT_IP_DISCONNECTED;
+    char exit_ip4[46] = {};
+    char exit_ip6[46] = {};
+    char exit_country[4] = {};
+    const FcaeStatus exit_ip_status = fcae_poll_exit_ip(
+        &exit_ip_generation, &exit_ip_state, g_app.show_disconnected_real_ip,
+        exit_ip4, sizeof(exit_ip4), exit_ip6, sizeof(exit_ip6),
+        exit_country, sizeof(exit_country));
+    (void)exit_ip_generation;
+    if (exit_ip_status != FCAE_OK) exit_ip_state = FCAE_EXIT_IP_FAILED;
+    const bool ready = exit_ip_status == FCAE_OK && exit_ip_state == FCAE_EXIT_IP_READY;
+    SetExitIpText(document->GetElementById("exit-ip"), ready && exit_ip4[0] ? std::string(exit_ip4) : std::string("-"));
+    SetExitIpText(document->GetElementById("exit-ip6"), ready && exit_ip6[0] ? std::string(exit_ip6) : std::string("-"));
+    SetExitIpText(document->GetElementById("exit-cc"), ready ? std::string(exit_country) : std::string());
+    const std::string flag = ready ? RegionUi::flag(RegionUi::upper(exit_country)) : std::string();
+    const std::string flag_text = !flag.empty() ? flag
+        : (ready || exit_ip_state == FCAE_EXIT_IP_FAILED ? std::string(u8"❔") : std::string());
+    SetExitIpText(document->GetElementById("exit-flag-glyph"), flag_text);
+    if (Rml::Element* element = document->GetElementById("exit-flag"))
+        element->SetClass("empty", flag_text.empty());
+}
+
+/// The App Settings readout is a second view of the very same snapshot, not a
+/// second fetch. It remains live while the settings page is open.
+void UpdateExitIpSettings(Rml::ElementDocument* document)
+{
+    uint64_t exit_ip_generation = 0;
+    uint32_t exit_ip_state = FCAE_EXIT_IP_DISCONNECTED;
+    char exit_ip4[46] = {};
+    char exit_ip6[46] = {};
+    char exit_country[4] = {};
+    const FcaeStatus exit_ip_status = fcae_poll_exit_ip(
+        &exit_ip_generation, &exit_ip_state, g_app.show_disconnected_real_ip,
+        exit_ip4, sizeof(exit_ip4), exit_ip6, sizeof(exit_ip6),
+        exit_country, sizeof(exit_country));
+    (void)exit_ip_generation;
+    if (exit_ip_status != FCAE_OK) exit_ip_state = FCAE_EXIT_IP_FAILED;
+    const bool ready = exit_ip_status == FCAE_OK && exit_ip_state == FCAE_EXIT_IP_READY;
+    std::string text;
+    if (ready) {
+        if (!exit_ip4[0] && !exit_ip6[0]) {
+            text = "-";
+        } else {
+            text = !exit_ip4[0] ? std::string(exit_ip6) : std::string(exit_ip4);
+            if (exit_ip4[0] && exit_ip6[0]) text += " / " + std::string(exit_ip6);
+        }
+        if (exit_country[0]) text += " (" + std::string(exit_country) + ")";
+    } else if (exit_ip_state == FCAE_EXIT_IP_LOADING) {
+        text = "Looking up...";
+    } else if (exit_ip_state == FCAE_EXIT_IP_FAILED) {
+        text = "-";
+    } else {
+        text = g_app.show_disconnected_real_ip ? "Not connected" : "Hidden while disconnected";
+    }
+    SetExitIpText(document->GetElementById("settings-exit-ip"), text);
+}
+
 void UpdateHomeControls(Rml::ElementDocument* document)
 {
     // The hero's hexagon, as one control: its fill, its word, and the spin it
@@ -3231,78 +3330,7 @@ void UpdateHomeControls(Rml::ElementDocument* document)
             if (label->GetInnerRML() != text) label->SetInnerRML(text);
     }
 
-    // The exit addresses belong to the Rust core: fcae_fetch_exit_ip does the
-    // HTTPS lookups (both address families) on a worker thread, and this side
-    // only asks once per session and paints the answer. A family the network
-    // cannot reach reads "-", a failed lookup is not retried until the next
-    // connect, so a dead network cannot spin a thread per frame.
-    {
-        static std::atomic<int> exit_state{0}; // 0 idle, 1 fetching, 2 ready, 3 shown, 4 failed
-        static std::mutex exit_mutex;
-        static std::string exit_ip, exit_ip6, exit_cc;
-        static bool exit_shown = false;
-        static bool exit_prev = false;
-        const bool on = g_state.connected;
-        if (on && !exit_prev) {
-            exit_state.store(0); // fresh connect re-arms a failed lookup
-            exit_shown = false;
-        }
-        if (!on && exit_shown) {
-            exit_shown = false;
-            if (Rml::Element* e = document->GetElementById("exit-ip"))
-                if (e->GetInnerRML() != "-") e->SetInnerRML("-");
-            if (Rml::Element* e = document->GetElementById("exit-ip6"))
-                if (e->GetInnerRML() != "-") e->SetInnerRML("-");
-            if (Rml::Element* e = document->GetElementById("exit-cc"))
-                if (!e->GetInnerRML().empty()) e->SetInnerRML("");
-            if (Rml::Element* glyph = document->GetElementById("exit-flag-glyph"))
-                if (!glyph->GetInnerRML().empty()) glyph->SetInnerRML("");
-            if (Rml::Element* flag = document->GetElementById("exit-flag"))
-                flag->SetClass("empty", true);
-        }
-        exit_prev = on;
-        const int st = exit_state.load();
-        if (on && st == 0) {
-            exit_state.store(1);
-            std::thread([] {
-                char ip[46] = {};
-                char ip6[46] = {};
-                char cc[4] = {};
-                const bool ok = fcae_fetch_exit_ip(ip, sizeof(ip), ip6, sizeof(ip6),
-                                                   cc, sizeof(cc)) == FCAE_OK;
-                std::lock_guard<std::mutex> lock(exit_mutex);
-                if (ok && (ip[0] || ip6[0])) {
-                    exit_ip = ip;
-                    exit_ip6 = ip6;
-                    exit_cc = cc;
-                    exit_state.store(2);
-                } else {
-                    exit_state.store(4);
-                }
-            }).detach();
-        } else if (st == 2) {
-            std::string ip, ip6, cc;
-            {
-                std::lock_guard<std::mutex> lock(exit_mutex);
-                ip = exit_ip;
-                ip6 = exit_ip6;
-                cc = exit_cc;
-            }
-            if (Rml::Element* e = document->GetElementById("exit-ip"))
-                if (e->GetInnerRML() != ip) e->SetInnerRML(ip.empty() ? "-" : ip);
-            if (Rml::Element* e = document->GetElementById("exit-ip6"))
-                if (e->GetInnerRML() != ip6) e->SetInnerRML(ip6.empty() ? "-" : ip6);
-            if (Rml::Element* e = document->GetElementById("exit-cc"))
-                if (e->GetInnerRML() != cc) e->SetInnerRML(cc);
-            const std::string flag = RegionUi::flag(RegionUi::upper(cc));
-            if (Rml::Element* glyph = document->GetElementById("exit-flag-glyph"))
-                if (glyph->GetInnerRML() != flag) glyph->SetInnerRML(flag);
-            if (Rml::Element* flag_element = document->GetElementById("exit-flag"))
-                flag_element->SetClass("empty", flag.empty());
-            exit_shown = true;
-            exit_state.store(3);
-        }
-    }
+    UpdateExitIpCard(document);
 
     UpdateTransportLine(document);
 
@@ -4802,6 +4830,7 @@ void Frame(double delta_time)
                 if (message->GetInnerRML()!=text) message->SetInnerRML(text);
             }
             RefreshBindingsIfChanged();
+            UpdateExitIpSettings(document);
             g_host.pages.SyncPsiphonRegions();
             UpdateBackgroundPicker(document);
             break;

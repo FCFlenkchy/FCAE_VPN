@@ -46,6 +46,12 @@ extern "C" {
 /* Bumped on ANY layout change. Compare with fcae_abi_version() at runtime. */
 #define FCAE_ABI_VERSION 27
 
+/* Query states for fcae_poll_exit_ip (not FcaeState values). */
+#define FCAE_EXIT_IP_DISCONNECTED 0u
+#define FCAE_EXIT_IP_LOADING     1u
+#define FCAE_EXIT_IP_READY       2u
+#define FCAE_EXIT_IP_FAILED      3u
+
 /* Protocol-list positions at and above this index name a saved Xray, sing-box
  * or Mihomo config (its position in FcaeCore::library) instead of one of the
  * built-in transports. Shared by the desktop and Android UIs, so a saved config
@@ -662,6 +668,18 @@ FcaeStatus fcae_fetch_exit_ip(char *out_ip, uint32_t ip_cap,
                               char *out_ip6, uint32_t ip6_cap,
                               char *out_cc, uint32_t cc_cap);
 
+/* Nonblocking shared snapshot for both UI layers. `show_real` permits a direct
+ * lookup only while fully disconnected; a connected lookup always uses the
+ * active final SOCKS5/HTTP listener. Address buffers are empty except in the
+ * FCAE_EXIT_IP_READY state. All output pointers are required. */
+FcaeStatus fcae_poll_exit_ip(uint64_t *generation, uint32_t *state, bool show_real,
+                             char *out_ip, uint32_t ip_cap,
+                             char *out_ip6, uint32_t ip6_cap,
+                             char *out_cc, uint32_t cc_cap);
+
+/* Request a fresh lookup on the next fcae_poll_exit_ip call. */
+FcaeStatus fcae_refresh_exit_ip(void);
+
 /* Android: hand over the VpnService descriptor. The library dups it and
  * closes only its own copy, so ParcelFileDescriptor stays the owner. */
 FcaeStatus fcae_set_tun_fd(int32_t fd);
@@ -985,4 +1003,4 @@ FcaeStatus fcae_sponsor_copy_background_rgba(uint8_t *out, size_t capacity);
 
 #endif /* FCAE_H */
 
-/* fcae-abi-fingerprint: 0x151922a49b9909e0 */
+/* fcae-abi-fingerprint: 0xcc1eadba76fbb321 */

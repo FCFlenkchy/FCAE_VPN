@@ -102,6 +102,8 @@
 			</div><div class="card tight">
 <span class="section-title spaced">Network</span>
 				<div class="row"><span class="label">Outbound IP version</span><select class="text-field wide" data-set="ip_version" aria-label="Outbound IP version"><option value="4">IPv4</option><option value="6">IPv6</option><option value="10">Dual-Stack</option></select></div>
+				<div class="row"><span class="label">Show real IP while disconnected</span><div class="toggle on" data-hint="Only used while fully disconnected. A connected session always looks up through its active tunnel listener." data-set="show_disconnected_real_ip"><span class="toggle-track"><span class="knob"></span></span></div></div>
+				<div class="row exit-ip-row" id="settings-exit-ip-row"><span class="label">Current exit IP</span><div class="exit-ip-value-row"><span id="settings-exit-ip" class="settings-exit-ip">-</span><div class="icon-button icon-refresh" id="settings-exit-ip-refresh" title="Refresh the shared exit-IP lookup"></div></div></div>
 			</div><div class="card">
 <span class="section-title spaced">Upstream proxy</span><input type="text" class="text-field" data-set="upstream_proxy" placeholder="socks5://host:port" /><span class="note" data-hint="Left empty, traffic leaves through the selected protocol only.">Left empty, traffic leaves through the selected protocol only.</span><span id="proxy-validation" class="note validation-error"></span></div></div>
 <div id="settings-1" class="setting-group"><div class="card tight">

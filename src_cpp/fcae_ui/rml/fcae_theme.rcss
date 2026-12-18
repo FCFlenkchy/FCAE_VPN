@@ -4584,8 +4584,8 @@ select selectbox {
 	font-family: FCAECode; font-size: 11dp; font-weight: 600;
 	letter-spacing: 0.3dp; color: #e8edf5;
 }
-/* Country code the Rust fetch reports beside the flag (no per-country
-   flag assets ship, so the code carries the country itself). */
+/* Country code the Rust fetch reports beside the flag. The flag itself is
+   the bundled FCAE Emoji artwork, not a per-country image asset. */
 .ip-cc {
 	font-family: FCAEText; font-size: 14dp; font-weight: 700;
 	letter-spacing: 1.5dp; color: #8b98ad;
@@ -5287,7 +5287,8 @@ dialog button, #connection-error-close, #update-dialog-buttons button {
 #sponsor-card #sponsor-heading { display: block; font-size: 15dp; font-weight: 500; color: #9aa9bc; }
 #sponsor-card .sponsor-center { flex: 1; display: flex; justify-content: center; align-items: center; }
 #sponsor-card .sponsor-link { font-size: 16dp; font-weight: 600; color: #8bc1ff; }
-#sponsor-card .icon-refresh, #sponsor-card .icon-sound {
+#sponsor-card .icon-refresh, #sponsor-card .icon-sound,
+#wedge .ip-row .icon-refresh, #settings-exit-ip-refresh {
 	width: 26dp; height: 26dp; border-radius: 6dp;
 	background: #1f2b3a; border: 0;
 }
@@ -6452,3 +6453,107 @@ body { background-color: transparent; }
 /* Keep the phone transport choices and the hero controls on the same true
    viewport centerline instead of centering the octagon in its old side inset. */
 #main #page-header .transport-row { margin-left: auto; margin-right: auto; }
+
+/* The exit-IP action is the sponsor refresh button's surface and decorator,
+   moved onto the existing IP row. Only its row margin differs. */
+#wedge .ip-row .icon-refresh, #settings-exit-ip-refresh {
+    margin-left: 0;
+    flex: none;
+}
+#settings .row.exit-ip-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4dp;
+}
+#settings .row.exit-ip-row > .label {
+    flex: none;
+    width: 100%;
+    min-width: 0;
+    margin-bottom: 0;
+    white-space: normal;
+}
+#settings .exit-ip-value-row {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 8dp;
+    min-width: 0;
+}
+#settings .exit-ip-value-row .settings-exit-ip {
+    flex: 1 1 auto;
+    min-width: 0;
+    color: #e8edf5;
+    font-family: FCAECode;
+    font-size: 11dp;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+#settings .exit-ip-value-row #settings-exit-ip-refresh { flex: 0 0 26dp; }
+
+/* RmlUi 6.3 select widgets generate their own children. Style those boxes
+   explicitly instead of relying on the old, pre-widget select appearance. */
+select.text-field {
+    box-sizing: border-box;
+    display: block;
+    min-width: 0;
+    height: 36dp;
+    min-height: 36dp;
+    padding: 0dp 0dp 0dp 10dp;
+    position: relative;
+}
+select.text-field selectvalue {
+    display: block;
+    box-sizing: border-box;
+    width: auto;
+    height: 34dp;
+    min-height: 0;
+    margin: 0dp 30dp 0dp 0dp;
+    padding: 7dp 0dp 0dp 0dp;
+    color: #e8edf5;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+select.text-field selectarrow {
+    position: absolute;
+    right: auto;
+    top: auto;
+    width: 16dp;
+    height: 16dp;
+    min-width: 0;
+    min-height: 0;
+    margin: 9dp 8dp 0dp 0dp;
+    padding: 0dp;
+    opacity: 0.85;
+    decorator: image( fcae://icon/chevron-down );
+}
+select.text-field selectbox {
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    height: auto;
+    max-height: 240dp;
+    margin: 0dp;
+    padding: 5dp;
+    overflow-y: auto;
+    border-width: 1dp;
+    border-color: #33465c;
+    border-radius: 10dp;
+    background: #131a22;
+    box-shadow: 0 8dp 24dp rgba(0, 0, 0, 45%);
+}
+select.text-field selectbox option {
+    display: block;
+    box-sizing: border-box;
+    width: auto;
+    min-height: 28dp;
+    padding: 6dp 8dp;
+    color: #e8edf5;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+select.text-field selectbox option:hover,
+select.text-field selectbox option:checked { background: #1b2531; }
