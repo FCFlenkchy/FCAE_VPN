@@ -10098,11 +10098,8 @@ void render_ui() {
                 const float line_h = ImGui::GetTextLineHeight();
                 const float row_gap = style.ItemSpacing.y;
 
-                // Three metrics, three boxes in one row: each box takes a
-                // wash of its metric's colour -- blue for the download, green
-                // for the round trip (red when it fails), orange for the
-                // upload -- and every line sits centred, so the row reads as
-                // three dials instead of one ruled panel.
+                // Keep each metric in its own box, but use one neutral
+                // surface so the three values read as a unified status row.
                 const float box_pad = 7.0f;
                 const float cell_gap_y = 2.0f;
                 const float small_h = line_h * 0.74f;
@@ -10140,11 +10137,8 @@ void render_ui() {
                     const float box_x = base_x + (box_w + box_gap) * (float)c;
                     const ImVec2 box_min = to_screen(box_x, card_y);
                     const ImVec2 box_max = to_screen(box_x + box_w, card_y + box_h);
-                    home_panel_background(box_min, box_max);
-                    // The wash over the panel tone: the box reads as its
-                    // metric's colour without losing the page's surface.
                     strip_draw->AddRectFilled(box_min, box_max,
-                        (cells[c].accent & 0x00FFFFFFu) | (40u << 24), 10.0f);
+                        IM_COL32(17, 22, 33, 255), 10.0f);
 
                     const StatCell& cell = cells[c];
                     const float content_w = std::max(1.0f, box_w - 16.0f);
