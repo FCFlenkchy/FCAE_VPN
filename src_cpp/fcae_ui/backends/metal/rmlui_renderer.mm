@@ -14,6 +14,7 @@
 #include "mountain_png.h"
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <cmath>
 #include <memory>
 #include <vector>
@@ -176,7 +177,7 @@ public:
         FCAE_RELEASE(blur_lib);
         if(!pipeline_opaque || !pipeline_mask || !pipeline_blur) return false;
 
-        auto make_dss=[](MTLStencilCompareFunction cmp,MTLStencilOperation pass_op,MTLStencilWriteMask wmask)->id<MTLDepthStencilState>{
+        auto make_dss=[](MTLCompareFunction cmp,MTLStencilOperation pass_op,uint32_t wmask)->id<MTLDepthStencilState>{
             MTLDepthStencilDescriptor* d=[[MTLDepthStencilDescriptor alloc] init];
             d.depthCompareFunction=MTLCompareFunctionAlways;
             MTLStencilDescriptor* st=[[MTLStencilDescriptor alloc] init];
@@ -192,9 +193,9 @@ public:
         MTLDepthStencilDescriptor* bypass=[[MTLDepthStencilDescriptor alloc] init];
         bypass.depthCompareFunction=MTLCompareFunctionAlways; // nil stencil = test off
         dss_bypass=[device newDepthStencilStateWithDescriptor:bypass]; FCAE_RELEASE(bypass);
-        dss_mask_write=make_dss(MTLStencilCompareFunctionAlways,MTLStencilOperationReplace,0xFF);
-        dss_mask_incr=make_dss(MTLStencilCompareFunctionAlways,MTLStencilOperationIncrementClamp,0xFF);
-        dss_mask_test=make_dss(MTLStencilCompareFunctionEqual,MTLStencilOperationKeep,0x0);
+        dss_mask_write=make_dss(MTLCompareFunctionAlways,MTLStencilOperationReplace,0xFF);
+        dss_mask_incr=make_dss(MTLCompareFunctionAlways,MTLStencilOperationIncrementClamp,0xFF);
+        dss_mask_test=make_dss(MTLCompareFunctionEqual,MTLStencilOperationKeep,0x0);
         queue=[device newCommandQueue];
         FCAE_RELEASE(vs); FCAE_RELEASE(fs); FCAE_RELEASE(library); FCAE_RELEASE(blur_fs);
         if(!dss_bypass||!dss_mask_write||!dss_mask_incr||!dss_mask_test||!queue) return false;
