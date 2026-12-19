@@ -242,31 +242,27 @@ struct LiveTun {
 /// that started through an earlier listener can therefore never be published
 /// as the answer for a later connection, even when both listeners happen to
 /// use the same port.
-static ROUTE_GENERATION: AtomicU64 = AtomicU64::new(1);
-
-fn advance_route_generation() {
-    ROUTE_GENERATION.fetch_add(1, Ordering::AcqRel);
+fn advance_route_generation(generation: &AtomicU64) {
+    generation.fetch_add(1, Ordering::AcqRel);
 }
 
-fn publish_route(slot: &Arc<Mutex<Option<LiveTun>>>, live: LiveTun) {
+fn publish_route(slot: &Arc<Mutex<Option<LiveTun>>>, generation: &AtomicU64, live: LiveTun) {
     let mut slot = slot.lock();
     *slot = Some(live);
-    advance_route_generation();
+    advance_route_generation(generation);
 }
 
-fn clear_route(slot: &Arc<Mutex<Option<LiveTun>>>) {
+fn clear_route(slot: &Arc<Mutex<Option<LiveTun>>>, generation: &AtomicU64) {
     let mut slot = slot.lock();
     if slot.take().is_some() {
-        advance_route_generation();
+        advance_route_generation(generation);
     }
 }
 
-fn reset_route(slot: &Arc<Mutex<Option<LiveTun>>>) {
+fn reset_route(slot: &Arc<Mutex<Option<LiveTun>>>, generation: &AtomicU64) {
     let mut slot = slot.lock();
     *slot = None;
-    // Reset also invalidates a direct (disconnected) lookup. Clearing an
-    // already-empty slot is still a new route lifecycle.
-    advance_route_generation();
+    advance_route_generation(generation);
 }
 
 /// A consistent-enough view of the route a network request may use.
@@ -309,6 +305,7 @@ pub struct Supervisor {
     tun_paused: Arc<AtomicBool>,
     tun_control: Arc<Mutex<()>>,
     live_tun: Arc<Mutex<Option<LiveTun>>>,
+    route_generation: Arc<AtomicU64>,
     /// Deadline of the current TUN transition window ([`TUN_SETTLE`]); health
     /// checks stay out of it so a rebuild cannot be mistaken for a drop.
     tun_settle: Arc<Mutex<Option<std::time::Instant>>>,
@@ -324,6 +321,7 @@ impl Supervisor {
             tun_paused: Arc::new(AtomicBool::new(false)),
             tun_control: Arc::new(Mutex::new(())),
             live_tun: Arc::new(Mutex::new(None)),
+            route_generation: Arc::new(AtomicU64::new(1)),
             tun_settle: Arc::new(Mutex::new(None)),
         }
     }
@@ -391,7 +389,7 @@ impl Supervisor {
                     .or_else(|| endpoints.http.map(|listener| (listener, false)))?;
                 Some((local_listener(listener)?, socks))
             });
-            (ROUTE_GENERATION.load(Ordering::Acquire), listener)
+            (self.route_generation.load(Ordering::Acquire), listener)
         };
         // A backend can publish its final listener before telemetry reaches
         // Connected. That is still an attached session, not a disconnected
@@ -635,7 +633,7 @@ impl Supervisor {
             .begin_session(config.backend, config.mode, config.lan_sharing);
 
         self.tun_paused.store(false, Ordering::SeqCst);
-        reset_route(&self.live_tun);
+        reset_route(&self.live_tun, &self.route_generation);
 
         let cancel = CancelToken::new();
         let telemetry = self.telemetry.clone();
@@ -649,6 +647,7 @@ impl Supervisor {
         let tun_paused = self.tun_paused.clone();
         let tun_control = self.tun_control.clone();
         let live_tun = self.live_tun.clone();
+        let route_generation = self.route_generation.clone();
         let tun_settle = self.tun_settle.clone();
 
         let thread = std::thread::Builder::new()
@@ -684,6 +683,7 @@ impl Supervisor {
                         tun_paused,
                         tun_control,
                         live_tun,
+                        route_generation,
                         tun_settle,
                     ))
                 }));
@@ -983,6 +983,7 @@ impl Supervisor {
 
 struct LiveGuard {
     live: Arc<Mutex<Option<LiveTun>>>,
+    generation: Arc<AtomicU64>,
     paused: Arc<AtomicBool>,
     control: Arc<Mutex<()>>,
 }
@@ -990,7 +991,7 @@ struct LiveGuard {
 impl Drop for LiveGuard {
     fn drop(&mut self) {
         let _control = self.control.lock();
-        clear_route(&self.live);
+        clear_route(&self.live, &self.generation);
         self.paused.store(false, Ordering::SeqCst);
     }
 }
@@ -1008,10 +1009,12 @@ async fn run_session(
     tun_paused: Arc<AtomicBool>,
     tun_control: Arc<Mutex<()>>,
     live_tun: Arc<Mutex<Option<LiveTun>>>,
+    route_generation: Arc<AtomicU64>,
     tun_settle: Arc<Mutex<Option<std::time::Instant>>>,
 ) -> Result<()> {
     let _live_guard = LiveGuard {
         live: live_tun.clone(),
+        generation: route_generation.clone(),
         paused: tun_paused.clone(),
         control: tun_control.clone(),
     };
@@ -1133,7 +1136,7 @@ async fn run_session(
 
         let tun_start = {
             let _control = tun_control.lock();
-            publish_route(&live_tun, LiveTun { config: config.clone(), endpoints: endpoints.clone(), exit: handles.last().cloned() });
+            publish_route(&live_tun, &route_generation, LiveTun { config: config.clone(), endpoints: endpoints.clone(), exit: handles.last().cloned() });
             if config.is_tun() && !cancel.is_cancelled() && !tun_paused.load(Ordering::SeqCst) {
                 let started = tun_bridge.start_cancellable(&config, &endpoints, &cancel);
                 if started.is_ok() {
@@ -1149,7 +1152,7 @@ async fn run_session(
             // There is no session to re-raise a device on while this attempt
             // unwinds; leaving the snapshot published let resume_tun believe
             // otherwise and build a TUN over the backends being torn down.
-            clear_route(&live_tun);
+            clear_route(&live_tun, &route_generation);
             stop_all(&mut handles, stop_timeout).await;
             if cancel.is_cancelled() {
                 return Ok(());
@@ -1256,7 +1259,7 @@ async fn run_session(
                         endpoints = Endpoints { peer_ip, ..handles[index].endpoints() };
                         *live.lock() = LiveHops::new(&handles, &config).probing(&endpoints);
                         hop_up.truncate(handles.len());
-                        clear_route(&live_tun);
+                        clear_route(&live_tun, &route_generation);
                         continue;
                     }
                     if handles.len() != index + 1 {
@@ -1291,7 +1294,7 @@ async fn run_session(
                                 }
                             }
                             endpoints = rebuilt;
-                            publish_route(&live_tun, LiveTun { config: config.clone(), endpoints: endpoints.clone(), exit: handles.last().cloned() });
+                            publish_route(&live_tun, &route_generation, LiveTun { config: config.clone(), endpoints: endpoints.clone(), exit: handles.last().cloned() });
                             hop_up = vec![true; handles.len()];
                             sink.set_state(
                                 FcaeState::Connected,
@@ -1310,7 +1313,7 @@ async fn run_session(
         }
         {
             let _control = tun_control.lock();
-            clear_route(&live_tun);
+            clear_route(&live_tun, &route_generation);
             tun_bridge.stop(stop_timeout);
         }
         stop_all(&mut handles, stop_timeout).await;
@@ -2009,7 +2012,12 @@ mod tests {
             Arc::new(TelemetryCell::new()),
             SupervisorConfig::default(),
         );
+        let observer = Supervisor::new(
+            Arc::new(TelemetryCell::new()),
+            SupervisorConfig::default(),
+        );
         let initial = supervisor.route_snapshot().generation;
+        let observer_generation = observer.route_snapshot().generation;
         let endpoints = Endpoints {
             socks: None,
             http: Some("0.0.0.0:12346".parse().unwrap()),
@@ -2019,6 +2027,7 @@ mod tests {
         };
         publish_route(
             &supervisor.live_tun,
+            &supervisor.route_generation,
             LiveTun {
                 config: SessionConfig::default(),
                 endpoints,
@@ -2027,15 +2036,18 @@ mod tests {
         );
         let published = supervisor.route_snapshot();
         assert!(published.generation > initial);
+        assert_eq!(observer.route_snapshot().generation, observer_generation);
         assert_eq!(published.listener, Some(("127.0.0.1:12346".parse().unwrap(), false)));
 
-        clear_route(&supervisor.live_tun);
+        clear_route(&supervisor.live_tun, &supervisor.route_generation);
         let cleared = supervisor.route_snapshot();
         assert!(cleared.generation > published.generation);
+        assert_eq!(observer.route_snapshot().generation, observer_generation);
         assert!(cleared.listener.is_none());
 
-        reset_route(&supervisor.live_tun);
+        reset_route(&supervisor.live_tun, &supervisor.route_generation);
         assert!(supervisor.route_snapshot().generation > cleared.generation);
+        assert_eq!(observer.route_snapshot().generation, observer_generation);
     }
 
     #[test]
@@ -2388,7 +2400,7 @@ mod tests {
         let result = rt.block_on(run_session(Arc::new(HttpOnlyBackend), cfg, sink,
             CancelToken::new(), Arc::new(NoTun), Duration::from_millis(10), false, 0,
             Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(())), Arc::new(Mutex::new(None)),
-            Arc::new(Mutex::new(None))));
+            Arc::new(AtomicU64::new(1)), Arc::new(Mutex::new(None))));
         assert!(result.unwrap_err().to_string().contains("TUN mode requires a SOCKS5 endpoint"));
         assert!(STOPPED.load(Ordering::SeqCst));
     }
@@ -2423,7 +2435,7 @@ mod tests {
             TelemetrySink::new(cell.clone()), CancelToken::new(), Arc::new(NoTun),
             Duration::from_millis(10), false, 0,
             Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(())), Arc::new(Mutex::new(None)),
-            Arc::new(Mutex::new(None))));
+            Arc::new(AtomicU64::new(1)), Arc::new(Mutex::new(None))));
         assert!(result.is_err());
         assert_ne!(cell.snapshot().state, FcaeState::Connected);
 
@@ -2488,7 +2500,7 @@ mod tests {
                 cancel.clone(), Arc::new(CheckTun { cancel, checked: checked.clone(), chained }),
                 Duration::from_millis(10), false, 0,
                 Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(())), Arc::new(Mutex::new(None)),
-                Arc::new(Mutex::new(None)))).unwrap();
+                Arc::new(AtomicU64::new(1)), Arc::new(Mutex::new(None)))).unwrap();
             assert!(checked.load(Ordering::SeqCst));
         }
     }
@@ -2534,6 +2546,7 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
             Arc::new(Mutex::new(())),
             Arc::new(Mutex::new(None)),
+            Arc::new(AtomicU64::new(1)),
             Arc::new(Mutex::new(None)),
         ));
         assert!(result.is_err());

@@ -10132,7 +10132,7 @@ void render_ui() {
                 const float text_top = card_y + box_pad;
                 const float foot_y = card_y + box_h - box_pad - small_h;
                 const ImVec2 card_max = to_screen(base_x + avail_w, card_y + box_h);
-                strip_draw->AddRectFilled(card_min, card_max, IM_COL32(17, 22, 33, 255), 10.0f);
+                home_panel_background(card_min, card_max);
                 for (int c = 0; c < 3; c++)
                 {
                     const float box_x = base_x + box_w * (float)c;
