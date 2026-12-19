@@ -470,10 +470,10 @@ public:
         FCAE_RELEASE(quad); quad_w=w; quad_h=h;
         if(w<=0||h<=0) return;
         const Rml::Vertex v[4]={
-            {{0.f,0.f},{0.f,0.f},{255,255,255,255}},
-            {{float(w),0.f},{1.f,0.f},{255,255,255,255}},
-            {{0.f,float(h)},{0.f,1.f},{255,255,255,255}},
-            {{float(w),float(h)},{1.f,1.f},{255,255,255,255}},
+            {{0.f,0.f},{255,255,255,255},{0.f,0.f}},
+            {{float(w),0.f},{255,255,255,255},{1.f,0.f}},
+            {{0.f,float(h)},{255,255,255,255},{0.f,1.f}},
+            {{float(w),float(h)},{255,255,255,255},{1.f,1.f}},
         };
         quad=[device newBufferWithBytes:v length:sizeof(v) options:MTLResourceStorageModeShared];
     }

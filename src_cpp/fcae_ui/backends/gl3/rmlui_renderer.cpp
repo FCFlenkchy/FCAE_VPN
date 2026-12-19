@@ -300,6 +300,14 @@ public:
         program = 0;
     }
 
+    static void ClearLayerColor() {
+        const GLboolean scissor_enabled = glIsEnabled(GL_SCISSOR_TEST);
+        if (scissor_enabled) glDisable(GL_SCISSOR_TEST);
+        const GLfloat transparent[4] = {0.f, 0.f, 0.f, 0.f};
+        glClearBufferfv(GL_COLOR, 0, transparent);
+        if (scissor_enabled) glEnable(GL_SCISSOR_TEST);
+    }
+
     void BeginFrame(int width, int height) {
         // Everything RmlUi draws goes into the base layer; EndFrame() puts it
         // on the default framebuffer. The viewport the host set is remembered
@@ -329,7 +337,7 @@ public:
             // there, which is what the direct path produced. The stencil goes
             // too: a clip mask belongs to the element that wrote it, not to the
             // next frame.
-            glClear(GL_COLOR_BUFFER_BIT);
+            ClearLayerColor();
             glClear(GL_STENCIL_BUFFER_BIT);
         }
 
@@ -618,7 +626,7 @@ public:
         glViewport(0, 0, framebuffer_width, framebuffer_height);
         // Only the colour buffer: the stencil is shared and its contents are
         // still in force for the draws that follow.
-        glClear(GL_COLOR_BUFFER_BIT);
+        ClearLayerColor();
         return (Rml::LayerHandle)(layers_size - 1);
     }
 
@@ -838,6 +846,8 @@ public:
                      GL_RGBA, GL_UNSIGNED_BYTE, source.data());
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         glBindTexture(GL_TEXTURE_2D, 0);
         return (Rml::TextureHandle)(uintptr_t)id;
     }

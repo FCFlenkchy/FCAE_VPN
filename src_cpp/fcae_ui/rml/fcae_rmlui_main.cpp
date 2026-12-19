@@ -1891,8 +1891,6 @@ private:
         for (const char* type : { "wheel", "mousescroll" })
         {
             document->AddEventListener(type, this);
-            scroll_sheet->AddEventListener(type, this);
-            scroll_viewport->AddEventListener(type, this);
         }
     }
 
@@ -2114,6 +2112,9 @@ private:
             // under it answers the wrong question.
             if (auto* overlay = document->GetElementById("core-config-overlay"))
                 if (!overlay->IsClassSet("hidden")) return;
+            // Native scroll areas (including open select boxes) consume their own wheel input.
+            if (auto* target = event.GetTargetElement())
+                if (target->GetClosestScrollableContainer()) return;
             // RmlUi 6 sends `mousescroll` with wheel_delta_x / wheel_delta_y;
             // the older `wheel` spelling carried one wheel_delta. Read both, so
             // the sheet moves whichever event reaches it.
@@ -3919,7 +3920,7 @@ void UpdateScrim(Rml::ElementDocument* document)
     if (!scrim) return;
     scrim->SetClass("hidden", no_image);
     const int dim = g_app.background_dim < 0 ? 0 : (g_app.background_dim > 100 ? 100 : g_app.background_dim);
-    const int alpha = std::min(100, (dim * 3 + 1) / 2);
+    const int alpha = dim;
     char colour[64];
     std::snprintf(colour, sizeof(colour), "rgba(6, 10, 24, %d%%)", alpha);
     scrim->SetProperty("background-color", colour);

@@ -48,6 +48,7 @@ Rml::Vector2f rml_touch_position;
 Rml::Vector2f rml_touch_origin;
 Rml::Vector2f rml_touch_previous;
 bool rml_touch_scroll_claimed = false;
+bool rml_touch_custom_scroll = false;
 int rml_modifiers(int modifiers) {
     return ((modifiers & 0x1000) ? Rml::Input::KM_CTRL : 0)
         | ((modifiers & 1) ? Rml::Input::KM_SHIFT : 0)
@@ -66,12 +67,13 @@ Rml::Input::KeyIdentifier rml_key(int code) {
     }
 }
 void rml_cancel_touch() {
-    if (rml_touch_active && fcae_rmlui::Context()) {
+    if (rml_touch_active && !rml_touch_scroll_claimed && fcae_rmlui::Context()) {
         Rml::TouchList touches{{0, rml_touch_position}};
         fcae_rmlui::Context()->ProcessTouchCancel(touches);
     }
     rml_touch_active = false;
     rml_touch_scroll_claimed = false;
+    rml_touch_custom_scroll = false;
 }
 #endif
 float density = 1.0f;
@@ -757,25 +759,41 @@ Java_com_fc_fcaevpn_ImGuiBridge_nativePointer(JNIEnv*, jclass, jfloat x, jfloat 
             if (action == 0) {
                 rml_cancel_touch(); rml_touch_active = true; rml_touch_position = position;
                 rml_touch_origin = rml_touch_previous = position; rml_touch_scroll_claimed = false;
+                Rml::Element* hit = context->GetElementAtPoint(position);
+                const bool native_scroll = hit && hit->GetClosestScrollableContainer();
+                for (Rml::Element* element = hit; element && !native_scroll; element = element->GetParentNode()) {
+                    if (element->IsClassSet("slider") || element->GetTagName() == "input" ||
+                        element->GetTagName() == "textarea") break;
+                    if (element->GetId() == "settings") { rml_touch_custom_scroll = true; break; }
+                }
                 context->ProcessTouchStart(points, 0);
             }
             else if (action == 2 && rml_touch_active) {
                 rml_touch_position = position;
-                context->ProcessTouchMove(points, 0);
+                if (!rml_touch_scroll_claimed) context->ProcessTouchMove(points, 0);
                 const float dx = position.x - rml_touch_origin.x;
                 const float dy = position.y - rml_touch_origin.y;
                 const float slop = 8.0f * density;
-                const bool claim_scroll = !rml_touch_scroll_claimed && std::max(std::abs(dx), std::abs(dy)) >= slop && std::abs(dy) >= std::abs(dx) * 0.82f;
-                if (claim_scroll) rml_touch_scroll_claimed = true;
+                const bool claim_scroll = rml_touch_custom_scroll && !rml_touch_scroll_claimed &&
+                    std::max(std::abs(dx), std::abs(dy)) >= slop && std::abs(dy) >= std::abs(dx) * 0.82f;
+                if (claim_scroll) {
+                    // Cancel the pressed control away from the pointer so a swipe cannot activate it.
+                    context->ProcessMouseMove(-1, -1, 0);
+                    context->ProcessTouchCancel(points);
+                    rml_touch_scroll_claimed = true;
+                }
                 if (rml_touch_scroll_claimed) {
                     const float step = claim_scroll ? dy : position.y - rml_touch_previous.y;
+                    context->ProcessMouseMove((int)position.x, (int)position.y, 0);
                     if (std::abs(step) > 0.01f) context->ProcessMouseWheel(-step / (120.0f * density), 0);
                 }
                 rml_touch_previous = position;
             }
             else if (action == 1 && rml_touch_active) {
-                context->ProcessTouchEnd(points, 0); rml_touch_active = false; rml_touch_scroll_claimed = false;
-                rml_editor_tapped = fcae_rmlui::WantsTextInput();
+                if (!rml_touch_scroll_claimed) context->ProcessTouchEnd(points, 0);
+                const bool was_scroll = rml_touch_scroll_claimed;
+                rml_touch_active = false; rml_touch_scroll_claimed = false; rml_touch_custom_scroll = false;
+                rml_editor_tapped = !was_scroll && fcae_rmlui::WantsTextInput();
                 if (rml_editor_tapped) android_ui_command("clipboardRead");
             }
             else if (action == 3) rml_cancel_touch();

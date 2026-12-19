@@ -216,10 +216,10 @@ inline bool request(const Press& press, std::vector<Config> jobs, uint32_t worke
             shared.pumping = true;
             shared.running_press = press;
             shared.owed.assign(owed.begin(), owed.end());
+            shared.running = true;
             const bool started = start(jobs, workers, callback, user_data);
-            if (started) {
-                shared.running = true;
-            } else {
+            if (!started) {
+                shared.running = false;
                 shared.running_press = Press{};
                 shared.owed.clear();
             }
@@ -261,10 +261,10 @@ inline void pump() {
                 external = true;
             } else {
                 shared.pumping = true;
+                shared.running = true;
                 const bool started = start(next.jobs, next.workers, next.callback, next.user_data);
-                if (started) {
-                    shared.running = true;
-                } else {
+                if (!started) {
+                    shared.running = false;
                     // The engine would not take it. Drop it and try the next one
                     // rather than leaving a press that can never run at the head
                     // of the line.

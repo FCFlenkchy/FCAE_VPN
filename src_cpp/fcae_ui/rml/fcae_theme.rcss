@@ -6554,3 +6554,21 @@ select selectarrow:checked,
     #update-dialog-detail { flex: none; max-height: 240dp; }
     #update-dialog .dlg-fill { border-radius: 12dp; }
 }
+
+@media (max-width: 520dp) {
+    select.text-field, #settings select.text-field {
+        height: 44dp;
+        min-height: 44dp;
+    }
+    select.text-field selectvalue {
+        height: 42dp;
+        padding-top: 11dp;
+    }
+    select.text-field selectarrow { margin-top: 13dp; }
+    select.text-field selectbox option {
+        min-height: 44dp;
+        padding: 11dp 8dp;
+        line-height: 20dp;
+    }
+    #settings .row button { min-height: 44dp; }
+}

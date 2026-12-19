@@ -36,6 +36,7 @@
 #include <vector>
 #include <memory>
 #include <unordered_map>
+#include <map>
 #include <algorithm>
 #include <iterator>
 #include <cctype>
@@ -6260,24 +6261,31 @@ static bool start_core_batch(const fcae_core_test::Press& press,
                              std::vector<fcae_core_test::Config> jobs,
                              const std::vector<int64_t>& rows) {
     const uint32_t workers = (uint32_t)std::clamp(g_app.test_workers, 0, 32);
-    // The rows this press will report against travel with it: a press that is
-    // queued has not reached start() yet, so the context it needs is the lane's
-    // to hold until it runs.
+    struct PreviousRow { size_t row; int64_t saved_ms; };
+    std::vector<PreviousRow> previous_rows;
+    std::map<std::pair<int, std::string>, fcae_core_test::Result> previous_results;
+    previous_rows.reserve(std::min(jobs.size(), rows.size()));
+    for (size_t i = 0; i < jobs.size() && i < rows.size(); ++i) {
+        if (rows[i] < 0 || (size_t)rows[i] >= g_app.core_configs.size()) continue;
+        const size_t row = (size_t)rows[i];
+        previous_rows.push_back({row, g_app.core_configs[row].last_test_ms});
+        g_app.core_configs[row].last_test_ms = -2;
+        const auto key = std::make_pair(jobs[i].backend, jobs[i].text);
+        if (previous_results.find(key) != previous_results.end()) continue;
+        fcae_core_test::Result result;
+        if (fcae_core_test::get(jobs[i], result)) {
+            previous_results.emplace(key, std::move(result));
+            fcae_core_test::put(jobs[i], {-2, {}});
+        }
+    }
     auto* queued_context = new CoreTestRows{rows};
     if (!fcae_core_test::request(press, jobs, workers, rows,
                                  &CoreTestRows::on_result, queued_context)) {
         delete queued_context;
+        for (const auto& item : previous_rows) g_app.core_configs[item.row].last_test_ms = item.saved_ms;
+        for (const auto& item : previous_results)
+            fcae_core_test::put({item.first.first, item.first.second}, item.second);
         return false;
-    }
-    // The press was taken, so the rows it covers lose their old numbers here --
-    // after the request, so a refused press leaves the board exactly as it was.
-    // Otherwise the row kept its last result while the new test was still
-    // connecting, and a stale figure read as the answer to this press.
-    for (size_t i = 0; i < jobs.size() && i < rows.size(); ++i) {
-        const int64_t row = rows[i];
-        if (row < 0 || (size_t)row >= g_app.core_configs.size()) continue;
-        g_app.core_configs[(size_t)row].last_test_ms = -2;
-        fcae_core_test::put(jobs[i], {-2, {}});
     }
     return true;
 }
