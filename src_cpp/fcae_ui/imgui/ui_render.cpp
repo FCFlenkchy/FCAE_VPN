@@ -10098,8 +10098,7 @@ void render_ui() {
                 const float line_h = ImGui::GetTextLineHeight();
                 const float row_gap = style.ItemSpacing.y;
 
-                // Keep all three metrics on one shared surface, separated only
-                // by subtle internal dividers.
+                // Keep all three metrics on one shared surface.
                 const float box_pad = 7.0f;
                 const float cell_gap_y = 2.0f;
                 const float small_h = line_h * 0.74f;
@@ -10138,11 +10137,6 @@ void render_ui() {
                     const float box_x = base_x + box_w * (float)c;
                     const ImVec2 box_min = to_screen(box_x, card_y);
                     const ImVec2 box_max = to_screen(box_x + box_w, card_y + box_h);
-                    if (c > 0) {
-                        const ImVec2 divider_min = to_screen(box_x, card_y + 7.0f);
-                        const ImVec2 divider_max = to_screen(box_x, card_y + box_h - 7.0f);
-                        strip_draw->AddLine(divider_min, divider_max, IM_COL32(38, 50, 69, 255), 1.0f);
-                    }
 
                     const StatCell& cell = cells[c];
                     const float content_w = std::max(1.0f, box_w - 16.0f);

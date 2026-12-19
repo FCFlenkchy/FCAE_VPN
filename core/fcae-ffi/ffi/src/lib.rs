@@ -2154,7 +2154,7 @@ fn idle_route_test(candidate: config::SessionConfig) -> Result<Option<u32>, Core
     // with it, and the session's own log showed exactly that -- a second
     // `[core] listening` followed by `[tun:hev] stopping` on the live session.
     // A test is never worth the tunnel, so it is refused instead.
-    if rt.supervisor.session_attached() {
+    if rt.supervisor.is_running() {
         return Err(CoreError::StartFailed(
             "a session is running, so a test will not start an engine beside it; \
              press Test again once the tunnel is up"
@@ -2302,9 +2302,10 @@ fn live_upstream(listener: std::net::SocketAddr, socks: bool) -> fcae_runtime::u
 enum LiveListener {
     /// Connected, with a listener a probe can be sent through.
     Up { listener: std::net::SocketAddr, socks: bool },
-    /// A session is in the slot but has not published a listener yet: it is
-    /// still coming up, so there is nothing to test through and nothing that
-    /// should be started beside it.
+    /// A session worker is alive but has not published a usable listener yet:
+    /// it is still coming up (or tearing down), so there is nothing to test
+    /// through and nothing that should be started beside it. A worker that has
+    /// already finished is not coming up and must not read as this.
     Starting,
     /// Nothing is connected and nothing is coming up: the isolated path is the
     /// honest thing to do, because a route has to connect before it can be timed.
@@ -2322,7 +2323,7 @@ fn live_session_listener(rt: &Runtime) -> LiveListener {
         }
         return LiveListener::Starting;
     }
-    if rt.supervisor.session_attached() {
+    if rt.supervisor.is_running() {
         return LiveListener::Starting;
     }
     LiveListener::None
@@ -2753,9 +2754,8 @@ pub unsafe extern "C" fn fcae_core_test_profiles_async(
                 unsafe { callback(index,ms,error.as_ptr(),context as *mut c_void); }
             },
             move || { profile_test_jobs::finish(); unsafe { callback(u32::MAX,u32::MAX,std::ptr::null(),context as *mut c_void); } },
-            // One barrier for the batch: taking it per profile would let a real
-            // session slip in between two of them, and would keep every worker
-            // but one waiting.
+            // One barrier for the batch: per-profile holds would keep every
+            // worker but one waiting on the engines between tests.
             move |body| supervisor.with_idle_engines_best_effort(|| { body(); Ok(()) }).map_err(|error| error.to_string()),
         );
         if let Err(e)=spawned { profile_test_jobs::finish(); return Err(CoreError::Internal(format!("cannot start profile test worker: {e}"))); }

@@ -300,6 +300,12 @@ pub struct Supervisor {
     /// than racing the teardown. Arc so a timed-out join can still clear it
     /// from the reaper thread once the session actually exits.
     stopping: Arc<AtomicBool>,
+    /// An isolated engine-owning operation (a config or route test) holds the
+    /// engines. This is deliberately not `stopping`: a test batch is neither a
+    /// session nor a teardown, and folding it into that flag made a test look
+    /// like a draining stop -- a Connect stalled behind it and the exit-IP
+    /// cache hid the device's address for a session that did not exist.
+    engines_held: AtomicBool,
     /// TUN data plane is down while the session/backend stay up (Android
     /// notification Stop). Resume re-raises TUN on the stored endpoints.
     tun_paused: Arc<AtomicBool>,
@@ -318,6 +324,7 @@ impl Supervisor {
             telemetry,
             running: Mutex::new(None),
             stopping: Arc::new(AtomicBool::new(false)),
+            engines_held: AtomicBool::new(false),
             tun_paused: Arc::new(AtomicBool::new(false)),
             tun_control: Arc::new(Mutex::new(())),
             live_tun: Arc::new(Mutex::new(None)),
@@ -460,9 +467,9 @@ impl Supervisor {
             .is_some_and(|r| !r.thread.is_finished())
     }
 
-    /// Reserve the same engine barrier used by stop/reclaim while an isolated
-    /// operation owns a core. The running-slot lock makes the reservation
-    /// atomic with a concurrent start or stop. Drop clears it even on panic.
+    /// Reserve the engine barrier while an isolated operation owns a core.
+    /// The running-slot lock makes the reservation atomic with a concurrent
+    /// start or stop. Drop clears it even on panic.
     pub fn with_idle_engines<T>(&self, operation: impl FnOnce() -> Result<T>) -> Result<T> {
         let mut slot = self.running.lock();
         // A session that exited on its own has completed its worker cleanup,
@@ -476,14 +483,17 @@ impl Supervisor {
                 }
             }
         }
-        if slot.is_some() || self.stopping.swap(true, Ordering::SeqCst) {
+        if slot.is_some()
+            || self.stopping.load(Ordering::SeqCst)
+            || self.engines_held.swap(true, Ordering::SeqCst)
+        {
             return Err(CoreError::Internal("Disconnect and wait for cleanup before testing configs".into()));
         }
         struct Release<'a>(&'a AtomicBool);
         impl Drop for Release<'_> {
             fn drop(&mut self) { self.0.store(false, Ordering::SeqCst); }
         }
-        let _release = Release(&self.stopping);
+        let _release = Release(&self.engines_held);
         drop(slot);
         operation()
     }
@@ -494,9 +504,10 @@ impl Supervisor {
     /// waiting for it to end: there is nothing to wait for. A route test starts
     /// its own cores and its supervisor is `isolated`, so its teardown leaves a
     /// session's instances alone, and the gates above keep tests from sharing an
-    /// engine with each other. When the slot is free the reservation is taken as
-    /// usual, so a connect cannot slip in mid-batch; when a session is live the
-    /// operation simply runs, and the test reports whatever it measured.
+    /// engine with each other. When the slot is free the reservation is taken,
+    /// which keeps the other isolated operations off the engines; it never
+    /// blocks a session lifecycle, because a test already runs beside a live
+    /// session and reports whatever it measured.
     pub fn with_idle_engines_best_effort<T>(&self, operation: impl FnOnce() -> Result<T>) -> Result<T> {
         let mut slot = self.running.lock();
         // A session that exited on its own has completed its worker cleanup but
@@ -508,7 +519,13 @@ impl Supervisor {
                 }
             }
         }
-        if slot.is_some() || self.stopping.swap(true, Ordering::SeqCst) {
+        // A live session, a draining teardown, or another operation already
+        // holding the engines: run beside them without a reservation of our
+        // own, so the owner's release is never stolen from under it.
+        if slot.is_some()
+            || self.stopping.load(Ordering::SeqCst)
+            || self.engines_held.swap(true, Ordering::SeqCst)
+        {
             drop(slot);
             return operation();
         }
@@ -516,7 +533,7 @@ impl Supervisor {
         impl Drop for Release<'_> {
             fn drop(&mut self) { self.0.store(false, Ordering::SeqCst); }
         }
-        let _release = Release(&self.stopping);
+        let _release = Release(&self.engines_held);
         drop(slot);
         operation()
     }
@@ -2089,6 +2106,45 @@ mod tests {
         release.send(()).unwrap();
         let finished = supervisor.running.lock().take().unwrap();
         finished.thread.join().unwrap();
+    }
+
+    #[test]
+    fn engine_reservation_is_neither_a_stop_nor_a_starting_route() {
+        let cell = Arc::new(TelemetryCell::new());
+        cell.set_state(FcaeState::Disconnected, "Disconnected".into());
+        let supervisor = Supervisor::new(cell, SupervisorConfig::default());
+        supervisor
+            .with_idle_engines_best_effort(|| {
+                assert!(supervisor.engines_held.load(Ordering::SeqCst));
+                // A test batch is not a teardown and not a session: a start
+                // must not stall behind it, and the exit-IP cache must keep
+                // seeing a disconnected device whose direct lookup is valid.
+                assert!(!supervisor.stopping.load(Ordering::SeqCst));
+                let route = supervisor.route_snapshot();
+                assert!(!route.starting);
+                assert!(!route.connected);
+                assert!(route.listener.is_none());
+                Ok(())
+            })
+            .unwrap();
+        assert!(!supervisor.engines_held.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn nested_idle_operations_keep_the_outer_reservation() {
+        let supervisor = Supervisor::new(Arc::new(TelemetryCell::new()), SupervisorConfig::default());
+        supervisor
+            .with_idle_engines_best_effort(|| {
+                supervisor.with_idle_engines_best_effort(|| Ok(())).unwrap();
+                assert!(
+                    supervisor.engines_held.load(Ordering::SeqCst),
+                    "a nested run must not release the hold it borrowed"
+                );
+                assert!(supervisor.with_idle_engines(|| Ok(())).is_err());
+                Ok(())
+            })
+            .unwrap();
+        assert!(!supervisor.engines_held.load(Ordering::SeqCst));
     }
 
     /// A bridge that reports a platform-supplied fd, like Android's.
