@@ -11,6 +11,7 @@
 // no check had run, and never say CHECKING at all; the ImGui pill had the
 // opposite fault and called a fresh start up to date.
 #include "fcae.h"
+#include <string>
 
 namespace fcae_update {
 
@@ -40,6 +41,34 @@ inline State classify(FcaeStatus status, const FcaeUpdateInfo& info)
     if (!info.check_done) return State::Idle;
     if (info.error_kind != FCAE_UPDATE_ERROR_NONE) return State::Failed;
     return info.update_available ? State::Available : State::Latest;
+}
+
+/// Whether a completed check has something a dialog should report. Latest is
+/// deliberately pill-only: neither a pill press nor an automatic check may
+/// open a dialog for it.
+inline bool dialog_for(State state)
+{
+    return state == State::Available || state == State::Failed;
+}
+
+/// A compact identity for one observable result. The UI keeps this value so a
+/// dialog is opened once for a completed check, not once per rendered frame.
+/// Include the diagnostic fields as well as the coarse state: two failures can
+/// have different reasons even when both are labelled FAILED.
+inline std::string result_signature(State state, const FcaeUpdateInfo& info)
+{
+    std::string signature = std::to_string(static_cast<unsigned>(state));
+    signature += "|";
+    signature += info.status_message;
+    signature += "|";
+    signature += info.latest_version;
+    signature += "|";
+    signature += std::to_string(info.error_kind);
+    signature += "|";
+    signature += info.download_url;
+    signature += "|";
+    signature += info.raw_body;
+    return signature;
 }
 
 /// The header pill's word for a state. Short, because the pill is a fact and the

@@ -173,10 +173,13 @@ static std::chrono::steady_clock::time_point s_check_start_time = std::chrono::s
 // override could never arrive.)
 static bool s_update_in_progress = false;
 // Set when a person asks for a check (the pill, or Retry in the error dialog),
-// cleared by the first answer that check gives. Only a check somebody asked
-// for opens its dialog by itself: the check the runtime starts on its own at
-// startup must not greet a fresh window with a dialog.
+// cleared by the first answer that check gives. Available and Failed results
+// open their dialog once per completed check; Latest is always pill-only.
 static bool s_update_check_requested = false;
+// Identity of the last completed result observed by the pill. Clearing it when
+// a check starts lets an identical answer from a new check open once more,
+// while ordinary frames cannot reopen a dialog the user just dismissed.
+static std::string s_update_result_signature;
 
 // Both frontends must discard the old channel result and trigger the same
 // refresh when the pre-release preference changes.
@@ -184,12 +187,45 @@ void ui_update_channel_changed() {
     FcaeUpdateInfo info = {};
     info.struct_size = sizeof(info);
     info.abi_version = FCAE_ABI_VERSION;
-    if (fcae_poll_update(&info) == FCAE_OK && info.check_in_progress) return;
+    // A timeout still means the worker is running; do not launch a competing
+    // channel change or clear the result observation while it is in flight.
+    if (info.check_in_progress) return;
     fcae_check_update_async(FCAE_VERSION, g_app.check_prereleases);
     s_update_checked = false;
     s_update_available = false;
     s_check_start_time = std::chrono::steady_clock::now();
+    s_update_result_signature.clear();
     ui_request_redraw();
+}
+
+// Both ImGui update controls use this one observation point. A completed
+// Available/Failed result opens its dialog once; Latest never opens one. A
+// Busy/Idle transition arms the next completed result, including an identical
+// answer to a repeated check, without reopening a result on every frame.
+static void observe_update_result(fcae_update::State state, const FcaeUpdateInfo& info)
+{
+    if (state == fcae_update::State::Busy || state == fcae_update::State::Idle) {
+        s_update_result_signature.clear();
+        return;
+    }
+    const std::string signature = fcae_update::result_signature(state, info);
+    const bool fresh_result = signature != s_update_result_signature;
+    s_update_result_signature = signature;
+    if (!fcae_update::dialog_for(state)) {
+        if (state == fcae_update::State::Latest) s_update_check_requested = false;
+        return;
+    }
+    if (fresh_result || s_update_check_requested) {
+        s_update_check_requested = false;
+        if (state == fcae_update::State::Available) {
+            s_update_popup_open = true;
+        } else if (s_update_error_kind == FCAE_UPDATE_ERROR_DECODE) {
+            s_update_decode_popup_open = true;
+        } else {
+            s_update_error_popup_open = true;
+        }
+        ui_request_redraw();
+    }
 }
 
 static FcaeSponsorInfo s_sponsor = {};
@@ -7991,15 +8027,16 @@ static void render_home_ip_card(bool connected) {
         exit_country, sizeof(exit_country));
     (void)exit_ip_generation;
     if (exit_ip_status != FCAE_OK) exit_ip_state = FCAE_EXIT_IP_FAILED;
-    const bool ready = exit_ip_status == FCAE_OK && exit_ip_state == FCAE_EXIT_IP_READY;
-    // With disconnected real-IP display off, the cache deliberately returns
-    // DISCONNECTED without starting a worker. Keep that state visible as a
-    // question mark instead of leaving the flag slot blank.
+    // The cache returns the last successful answer for this route even while a
+    // refresh is loading or a retry is failing. Only a hidden disconnected
+    // route has no answer to show; route changes are invalidated in the cache.
     const bool hidden_disconnected = exit_ip_state == FCAE_EXIT_IP_DISCONNECTED
         && !g_app.show_disconnected_real_ip;
-    const std::string ip4_text = ready && exit_ip4[0] ? std::string(exit_ip4) : std::string("-");
-    const std::string ip6_text = ready && exit_ip6[0] ? std::string(exit_ip6) : std::string("-");
-    const std::string country = ready ? RegionUi::upper(exit_country) : std::string();
+    const bool has_cached = exit_ip_status == FCAE_OK && !hidden_disconnected
+        && (exit_ip4[0] || exit_ip6[0] || exit_country[0]);
+    const std::string ip4_text = has_cached && exit_ip4[0] ? std::string(exit_ip4) : std::string("-");
+    const std::string ip6_text = has_cached && exit_ip6[0] ? std::string(exit_ip6) : std::string("-");
+    const std::string country = has_cached ? RegionUi::upper(exit_country) : std::string();
     const char* cc_text = country.c_str();
     const bool country_code = country.size() == 2
         && cc_text[0] >= 'A' && cc_text[0] <= 'Z'
@@ -8013,7 +8050,9 @@ static void render_home_ip_card(bool connected) {
         : 0;
     std::string flag;
     if (flag_code) UiBidi::append_utf8(flag, flag_code);
-    else if (ready || exit_ip_state == FCAE_EXIT_IP_FAILED || hidden_disconnected) flag = u8"❔";
+    // A missing or invalid country is an unknown flag, not an empty slot. This
+    // also covers a first loading lookup and privacy-hidden disconnected state.
+    else flag = u8"❔";
 
     const ImGuiStyle& style = ImGui::GetStyle();
     const float panel_pad = home_panel_padding();
@@ -8371,6 +8410,8 @@ static UpdatePillState poll_update_pill()
             pill.state = fcae_update::State::Failed;
             s_update_error_kind = FCAE_UPDATE_ERROR_NETWORK;
             snprintf(s_update_status, sizeof(s_update_status), "Check timed out (network unreachable?)");
+            snprintf(info.status_message, sizeof(info.status_message), "%s", s_update_status);
+            info.error_kind = FCAE_UPDATE_ERROR_NETWORK;
         }
     } else if (pill.state != fcae_update::State::Idle) {
         // A finished check, and the pill carries the fields its dialogs print,
@@ -8421,26 +8462,10 @@ static UpdatePillState poll_update_pill()
         break;
     }
 
-    // The answer to a check somebody asked for is not something to make them go
-    // looking for: a newer build and a failed check both open their dialog the
-    // moment the check comes back, and a clean "up to date" says so on the
-    // pill and nothing more. fcae_check_update_async() clears the previous
-    // answer before it returns, so the first finished state seen after the
-    // request is this check's own, never the one it replaced.
-    if (s_update_check_requested && pill.state != fcae_update::State::Busy
-        && pill.state != fcae_update::State::Idle) {
-        s_update_check_requested = false;
-        if (pill.state == fcae_update::State::Available) {
-            s_update_popup_open = true;
-        } else if (pill.state == fcae_update::State::Failed) {
-            // A manifest that could not be decoded gets the dialog that quotes
-            // what the server actually returned; every other failure gets the
-            // one that says why and offers to try again.
-            if (s_update_error_kind == FCAE_UPDATE_ERROR_DECODE) s_update_decode_popup_open = true;
-            else s_update_error_popup_open = true;
-        }
-        ui_request_redraw();
-    }
+    // The pill and the older update button share the same once-per-result
+    // observation. Latest is deliberately pill-only, including after an
+    // automatic check; Available and Failed open their dialog once.
+    observe_update_result(pill.state, info);
     return pill;
 }
 
@@ -8473,7 +8498,7 @@ static void draw_update_pill(const UpdatePillState& pill)
     ImGui::InvisibleButton("##update_pill", ImVec2(pill_w, pill_h));
     const bool hovered = ImGui::IsItemHovered();
     if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-    UiText::ItemTooltip(pill.state == fcae_update::State::Available ? "A newer build is available -- press to open it"
+    UiText::ItemTooltip(pill.state == fcae_update::State::Available ? "A newer build is available -- press to view details"
                        : pill.state == fcae_update::State::Failed ? "The last check failed -- press to see why"
                        : pill.state == fcae_update::State::Busy ? "Checking for updates"
                        : pill.state == fcae_update::State::Idle ? "No check yet -- press to check for updates"
@@ -8497,19 +8522,24 @@ static void draw_update_pill(const UpdatePillState& pill)
                   ImGui::GetColorU32(pill.ink), pill.label);
 
     if (ImGui::IsItemClicked()) {
-        if (pill.state == fcae_update::State::Available) s_update_popup_open = true;
-        else if (pill.state == fcae_update::State::Failed) {
+        if (pill.state == fcae_update::State::Available) {
+            s_update_popup_open = true;
+            s_update_check_requested = false;
+        } else if (pill.state == fcae_update::State::Failed) {
             // A manifest that could not be decoded gets the dialog that quotes
             // what the server actually returned; every other failure gets the
             // one that says why and offers to try again.
             if (s_update_error_kind == FCAE_UPDATE_ERROR_DECODE) s_update_decode_popup_open = true;
             else s_update_error_popup_open = true;
+            s_update_check_requested = false;
         } else if (pill.state != fcae_update::State::Busy) {
             fcae_check_update_async(FCAE_VERSION, g_app.check_prereleases);
             s_update_checked = false;
             s_update_available = false;
             s_check_start_time = std::chrono::steady_clock::now();
-            // Somebody asked for this one, so its answer opens its own dialog.
+            s_update_result_signature.clear();
+            // Idle and Latest ask for another check. If that check says Latest,
+            // the result remains on the pill and no dialog is opened.
             s_update_check_requested = true;
         }
         ui_request_redraw();
@@ -8518,109 +8548,107 @@ static void draw_update_pill(const UpdatePillState& pill)
 
 static void draw_update_button(float update_w, float update_h)
 {
-    const float update_w_arg = update_w;
-    const float update_btn_h_arg = update_h;
-    {
-            const ImGuiStyle& style = ImGui::GetStyle();
-            float btn_width = 0.0f;
-            for (const char* label : {"Check for Updates", "Update Available!", "Check Timed Out",
-                                      "Checking... 999s", "ATTENTION!", "Check Failed", "Up to Date"})
-                btn_width = std::max(btn_width, ImGui::CalcTextSize(label).x);
-            const float update_btn_h = update_btn_h_arg;
-            ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.5f, 0.5f));
-            FcaeUpdateInfo info = {};
-            info.struct_size = sizeof(info);
-            info.abi_version = FCAE_ABI_VERSION;
-            bool done = (fcae_poll_update(&info) == FCAE_OK);
-            s_update_in_progress = info.check_in_progress;
-            snprintf(s_update_date, sizeof(s_update_date), "%s", info.release_date);
+    ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.5f, 0.5f));
+    FcaeUpdateInfo info = {};
+    info.struct_size = sizeof(info);
+    info.abi_version = FCAE_ABI_VERSION;
+    const FcaeStatus status = fcae_poll_update(&info);
+    fcae_update::State state = fcae_update::classify(status, info);
+    const bool was_in_progress = s_update_in_progress;
+    s_update_in_progress = state == fcae_update::State::Busy;
+    long long elapsed = 0;
+    bool timed_out = false;
+    snprintf(s_update_date, sizeof(s_update_date), "%s", info.release_date);
 
-            if (info.check_in_progress) {
-                auto now = std::chrono::steady_clock::now();
-                auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - s_check_start_time).count();
-                if (elapsed > 15) {
-                    const bool new_result = !s_update_checked;
-                    s_update_checked = true;
-                    if (new_result) s_update_error_popup_open = true;
-                    s_update_available = false;
-                    s_update_error_kind = FCAE_UPDATE_ERROR_NETWORK;
-                    snprintf(s_update_status, sizeof(s_update_status), "Check timed out (network unreachable?)");
-                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.62f, 0.14f, 0.14f, 1.0f));
-                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.76f, 0.19f, 0.19f, 1.0f));
-                    if (fcae::Button("Check Timed Out", ImVec2(update_w_arg, update_btn_h)))
-                        s_update_error_popup_open = true;
-                    ImGui::PopStyleColor(2);
-                } else {
-                    char checking_label[32];
-                    // Padded to two digits so the button does not change width
-                    // when the counter rolls from 9 to 10.
-                    snprintf(checking_label, sizeof(checking_label), "Checking... %2llds", (long long)elapsed);
-                    ImGui::BeginDisabled();
-                    fcae::Button(checking_label, ImVec2(update_w_arg, update_btn_h));
-                    ImGui::EndDisabled();
-                }
-            } else if (done && info.update_available) {
-                const bool new_result = !s_update_checked;
-                s_update_available = true;
-                s_update_checked = true;
-                if (new_result) s_update_popup_open = true;
-                snprintf(s_update_latest, sizeof(s_update_latest), "%s", info.latest_version);
-                snprintf(s_update_notes, sizeof(s_update_notes), "%s", info.release_notes);
-                snprintf(s_update_dl_url, sizeof(s_update_dl_url), "%s", info.download_url);
-                snprintf(s_update_status, sizeof(s_update_status), "%s", info.status_message);
-                s_update_error_kind = FCAE_UPDATE_ERROR_NONE;
-
-                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(1.0f, 0.55f, 0.0f, 1.0f));
-                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(1.0f, 0.65f, 0.1f, 1.0f));
-                if (fcae::Button("Update Available!", ImVec2(update_w_arg, update_btn_h))) {
-                    s_update_popup_open = true;
-                }
-                ImGui::PopStyleColor(2);
-            } else if (done && !info.update_available) {
-                const bool new_result = !s_update_checked;
-                s_update_available = false;
-                s_update_checked = true;
-                s_update_error_kind = info.error_kind;
-                snprintf(s_update_status, sizeof(s_update_status), "%s", info.status_message);
-                snprintf(s_update_raw_body, sizeof(s_update_raw_body), "%s", info.raw_body);
-                if (s_update_error_kind == FCAE_UPDATE_ERROR_DECODE) {
-                    if (new_result) s_update_decode_popup_open = true;
-                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.78f, 0.16f, 0.16f, 1.0f));
-                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.90f, 0.22f, 0.22f, 1.0f));
-                    if (fcae::Button("ATTENTION!", ImVec2(update_w_arg, update_btn_h)))
-                        s_update_decode_popup_open = true;
-                    ImGui::PopStyleColor(2);
-                } else {
-                    const bool failed = s_update_error_kind != FCAE_UPDATE_ERROR_NONE;
-                    if (new_result && failed) s_update_error_popup_open = true;
-                    ImGui::PushStyleColor(ImGuiCol_Button,
-                        failed ? ImVec4(0.62f, 0.14f, 0.14f, 1.0f)
-                               : ImVec4(0.12f, 0.48f, 0.20f, 1.0f));
-                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
-                        failed ? ImVec4(0.76f, 0.19f, 0.19f, 1.0f)
-                               : ImVec4(0.16f, 0.60f, 0.26f, 1.0f));
-                    if (fcae::Button(failed ? "Check Failed" : "Up to Date", ImVec2(update_w_arg, update_btn_h))) {
-                        if (failed) {
-                            s_update_error_popup_open = true;
-                        } else {
-                            fcae_check_update_async(FCAE_VERSION, g_app.check_prereleases);
-                            s_update_checked = false;
-                            s_update_available = false;
-                            s_check_start_time = std::chrono::steady_clock::now();
-                        }
-                    }
-                    ImGui::PopStyleColor(2);
-                }
-            } else {
-                if (fcae::Button("Check for Updates", ImVec2(update_w_arg, update_btn_h))) {
-                    fcae_check_update_async(FCAE_VERSION, g_app.check_prereleases);
-                    s_update_checked = false;
-                    s_update_available = false;
-                    s_check_start_time = std::chrono::steady_clock::now();
-                }
-            }
-            ImGui::PopStyleVar();
+    if (state == fcae_update::State::Busy) {
+        const auto now = std::chrono::steady_clock::now();
+        if (!was_in_progress) s_check_start_time = now;
+        elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - s_check_start_time).count();
+        if (elapsed > 15) {
+            timed_out = true;
+            state = fcae_update::State::Failed;
+            s_update_error_kind = FCAE_UPDATE_ERROR_NETWORK;
+            snprintf(s_update_status, sizeof(s_update_status), "Check timed out (network unreachable?)");
+            snprintf(info.status_message, sizeof(info.status_message), "%s", s_update_status);
+            info.error_kind = FCAE_UPDATE_ERROR_NETWORK;
         }
+    } else if (state != fcae_update::State::Idle) {
+        snprintf(s_update_status, sizeof(s_update_status), "%s", info.status_message);
+        snprintf(s_update_raw_body, sizeof(s_update_raw_body), "%s", info.raw_body);
+        s_update_error_kind = info.error_kind;
+        if (state == fcae_update::State::Available) {
+            snprintf(s_update_latest, sizeof(s_update_latest), "%s", info.latest_version);
+            snprintf(s_update_notes, sizeof(s_update_notes), "%s", info.release_notes);
+            snprintf(s_update_dl_url, sizeof(s_update_dl_url), "%s", info.download_url);
+        }
+    }
+    if (timed_out) snprintf(s_update_raw_body, sizeof(s_update_raw_body), "%s", info.raw_body);
+
+    s_update_checked = state != fcae_update::State::Idle && state != fcae_update::State::Busy;
+    s_update_available = state == fcae_update::State::Available;
+    observe_update_result(state, info);
+
+    auto start_check = [&]() {
+        fcae_check_update_async(FCAE_VERSION, g_app.check_prereleases);
+        s_update_checked = false;
+        s_update_available = false;
+        s_check_start_time = std::chrono::steady_clock::now();
+        s_update_result_signature.clear();
+        s_update_check_requested = true;
+        ui_request_redraw();
+    };
+    auto show_failure = [&]() {
+        if (s_update_error_kind == FCAE_UPDATE_ERROR_DECODE) s_update_decode_popup_open = true;
+        else s_update_error_popup_open = true;
+        s_update_check_requested = false;
+        ui_request_redraw();
+    };
+
+    if (state == fcae_update::State::Busy) {
+        char checking_label[32];
+        // Padded to two digits so the button does not change width when the
+        // counter rolls from 9 to 10.
+        snprintf(checking_label, sizeof(checking_label), "Checking... %2llds", elapsed);
+        ImGui::BeginDisabled();
+        fcae::Button(checking_label, ImVec2(update_w, update_h));
+        ImGui::EndDisabled();
+    } else {
+        const char* label = "Check for Updates";
+        ImVec4 color = ImGui::GetStyleColorVec4(ImGuiCol_Button);
+        ImVec4 hovered = ImGui::GetStyleColorVec4(ImGuiCol_ButtonHovered);
+        if (state == fcae_update::State::Available) {
+            label = "Update Available!";
+            color = ImVec4(1.0f, 0.55f, 0.0f, 1.0f);
+            hovered = ImVec4(1.0f, 0.65f, 0.1f, 1.0f);
+        } else if (state == fcae_update::State::Failed) {
+            label = timed_out ? "Check Timed Out"
+                : s_update_error_kind == FCAE_UPDATE_ERROR_DECODE ? "ATTENTION!" : "Check Failed";
+            color = ImVec4(0.62f, 0.14f, 0.14f, 1.0f);
+            hovered = ImVec4(0.76f, 0.19f, 0.19f, 1.0f);
+        } else if (state == fcae_update::State::Latest) {
+            label = "Up to Date";
+            color = ImVec4(0.12f, 0.48f, 0.20f, 1.0f);
+            hovered = ImVec4(0.16f, 0.60f, 0.26f, 1.0f);
+        }
+        ImGui::PushStyleColor(ImGuiCol_Button, color);
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, hovered);
+        const bool pressed = fcae::Button(label, ImVec2(update_w, update_h));
+        ImGui::PopStyleColor(2);
+        if (pressed) {
+            if (state == fcae_update::State::Available) {
+                s_update_popup_open = true;
+                s_update_check_requested = false;
+                ui_request_redraw();
+            } else if (state == fcae_update::State::Failed) {
+                show_failure();
+            } else {
+                // Idle and Latest ask for another check. A Latest answer is
+                // pill-only and never opens a dialog.
+                start_check();
+            }
+        }
+    }
+    ImGui::PopStyleVar();
 }
 
 static void render_home_transport_card()
@@ -9431,9 +9459,9 @@ void render_ui() {
                     s_update_checked = false;
                     s_update_available = false;
                     s_check_start_time = std::chrono::steady_clock::now();
-                    // Retry is a check somebody asked for: whatever it answers
-                    // opens its own dialog, so a second failure does not leave
-                    // the reader staring at a pill that says FAILED.
+                    s_update_result_signature.clear();
+                    // Retry is a check somebody asked for. Available and a new
+                    // failure open their dialog; a Latest answer stays on the pill.
                     s_update_check_requested = true;
                 }
                 ImGui::SameLine();

@@ -870,11 +870,10 @@ private:
     bool visible = false;
 };
 
-// The update dialog: what a check somebody asked for came back with. It opens
-// by itself on the first answer such a check gives, so a newer build and a
-// failed check are both shown rather than left for the reader to find on the
-// pill. The Dear ImGui page opens its own modal from the same two states; the
-// check the runtime starts on its own at startup opens nothing.
+// The update dialog: Available and Failed results get a dialog once for each
+// completed check. Latest is pill-only, for both automatic and requested checks.
+// The observation is shared by every page, so changing documents cannot reopen
+// or lose the result accidentally.
 class UpdateDialog : public Rml::EventListener {
 public:
     void Wire(Rml::ElementDocument* document) {
@@ -886,24 +885,55 @@ public:
         open_button = document->GetElementById("update-dialog-open");
         retry_button = document->GetElementById("update-dialog-retry");
         close_button = document->GetElementById("update-dialog-close");
-        visible = false;
         if (overlay) {
             overlay->AddEventListener("click", this);
             overlay->AddEventListener("keydown", this);
         }
+        // Pages are replaced as the user navigates. Reattach an already open
+        // dialog to the new document instead of leaving a hidden overlay behind.
+        if (visible && has_result && overlay) Show(last_state, last_info);
     }
 
-    // A check somebody asked for is in flight (or about to be): the pill and
-    // Retry both say so, and the first finished answer clears it.
-    void Request() { requested = true; }
+    // A check somebody asked for is in flight (or about to be). Clearing the
+    // observation makes an identical answer from this new check a fresh result.
+    void Request() { requested = true; observed_result.clear(); }
     bool Requested() const { return requested; }
     void Answered() { requested = false; }
 
+    // Observe every poll, including automatic checks. A result is opened once;
+    // Latest never opens one, and an already-dismissed result stays dismissed.
+    bool Observe(fcae_update::State state, const FcaeUpdateInfo& info) {
+        if (state == fcae_update::State::Busy || state == fcae_update::State::Idle) {
+            observed_result.clear();
+            return false;
+        }
+        const std::string signature = fcae_update::result_signature(state, info);
+        const bool fresh_result = signature != observed_result;
+        observed_result = signature;
+        if (!fcae_update::dialog_for(state)) {
+            requested = false;
+            return false;
+        }
+        if (fresh_result || requested) {
+            requested = false;
+            Show(state, info);
+            return true;
+        }
+        return false;
+    }
+
     void Show(fcae_update::State state, const FcaeUpdateInfo& info) {
-        if (!overlay || !title || !detail) return;
         const bool available = state == fcae_update::State::Available;
         const bool failed = state == fcae_update::State::Failed;
-        if (!available && !failed) return;
+        // This guard is intentional even though Observe also filters: Latest
+        // must never auto-open a dialog from any future caller.
+        if (!fcae_update::dialog_for(state)) return;
+        if (!overlay || !title || !detail) return;
+        requested = false;
+        last_state = state;
+        last_info = info;
+        has_result = true;
+        observed_result = fcae_update::result_signature(state, info);
         title->SetClass("failed", failed);
         SetText(title, available ? "Update Available" : "Update Check Failed");
         SetText(detail, Detail(available, info));
@@ -926,6 +956,8 @@ public:
         if (overlay) overlay->SetClass("hidden", true);
     }
 
+    bool Open() const { return visible && has_result; }
+
     void ProcessEvent(Rml::Event& event) override {
         if (event.GetType() == "keydown") {
             const int key = event.GetParameter<int>("key_identifier", 0);
@@ -946,10 +978,9 @@ public:
             } else if (hit == retry_button) {
                 Hide();
                 fcae_check_update_async(FCAE_VERSION, g_app.check_prereleases);
-                // Retry is a check somebody asked for: whatever it answers
-                // opens this dialog again, so a second failure does not leave
-                // the reader looking at a pill that says FAILED.
-                requested = true;
+                // Retry starts a new check. Available or another failure opens
+                // once; Latest is shown only on the pill.
+                Request();
                 ui_request_redraw();
             } else if (hit == overlay) {
                 // A press on the panel's own body is not a press on the scrim.
@@ -1001,6 +1032,10 @@ private:
                 *raw = nullptr, *open_button = nullptr, *retry_button = nullptr, *close_button = nullptr;
     bool visible = false;
     bool requested = false;
+    bool has_result = false;
+    fcae_update::State last_state = fcae_update::State::Idle;
+    FcaeUpdateInfo last_info{};
+    std::string observed_result;
 };
 
 void UpdateBrandColour(Rml::ElementDocument* document) {
@@ -2289,14 +2324,20 @@ private:
                 continue;
             if (control->GetId() == "sponsor-update" || control->GetId() == "update-pill")
             {
-                // What a press means depends on what the pill is saying. With a
-                // newer build there, it opens that build's release page; every
-                // other state asks again. The pill reads the same poll, so the
-                // press can never act on an answer the pill is not showing.
-                if (!ui_open_update_download()) {
+                // Read the same result the pill is displaying. Available and
+                // Failed open their dialog directly; Idle and Latest start a
+                // check, and Busy leaves the in-flight check alone. In
+                // particular, neither a pill press nor its result can open a
+                // dialog for Latest.
+                FcaeUpdateInfo info = {};
+                info.struct_size = sizeof(info);
+                info.abi_version = FCAE_ABI_VERSION;
+                const FcaeStatus status = fcae_poll_update(&info);
+                const fcae_update::State state = fcae_update::classify(status, info);
+                if (fcae_update::dialog_for(state)) {
+                    update_dialog.Show(state, info);
+                } else if (state != fcae_update::State::Busy) {
                     fcae_check_update_async(FCAE_VERSION, g_app.check_prereleases);
-                    // A check somebody asked for: its answer opens the dialog by
-                    // itself when it is "a newer build" or "the check failed".
                     update_dialog.Request();
                 }
                 ui_request_redraw();
@@ -3174,8 +3215,8 @@ void SetExitIpText(Rml::Element* element, const std::string& text)
 }
 
 /// Paint the Home network card exclusively from the shared route-aware cache.
-/// A loading, failed, hidden, or stale result clears every old field; in
-/// particular, a previous country can never leave a flag beside a new address.
+/// The cache retains the last successful answer for the same route during a
+/// refresh or retry, but invalidates it on route changes and hidden disconnects.
 void UpdateExitIpCard(Rml::ElementDocument* document)
 {
     uint64_t exit_ip_generation = 0;
@@ -3189,19 +3230,20 @@ void UpdateExitIpCard(Rml::ElementDocument* document)
         exit_country, sizeof(exit_country));
     (void)exit_ip_generation;
     if (exit_ip_status != FCAE_OK) exit_ip_state = FCAE_EXIT_IP_FAILED;
-    const bool ready = exit_ip_status == FCAE_OK && exit_ip_state == FCAE_EXIT_IP_READY;
     const bool hidden_disconnected = exit_ip_state == FCAE_EXIT_IP_DISCONNECTED
         && !g_app.show_disconnected_real_ip;
-    SetExitIpText(document->GetElementById("exit-ip"), ready && exit_ip4[0] ? std::string(exit_ip4) : std::string("-"));
-    SetExitIpText(document->GetElementById("exit-ip6"), ready && exit_ip6[0] ? std::string(exit_ip6) : std::string("-"));
-    SetExitIpText(document->GetElementById("exit-cc"), ready ? std::string(exit_country) : std::string());
-    const std::string flag = ready ? RegionUi::flag(RegionUi::upper(exit_country)) : std::string();
-    const std::string flag_text = !flag.empty() ? flag
-        : (ready || exit_ip_state == FCAE_EXIT_IP_FAILED || hidden_disconnected
-            ? std::string(u8"❔") : std::string());
+    const bool has_cached = exit_ip_status == FCAE_OK && !hidden_disconnected
+        && (exit_ip4[0] || exit_ip6[0] || exit_country[0]);
+    SetExitIpText(document->GetElementById("exit-ip"), has_cached && exit_ip4[0] ? std::string(exit_ip4) : std::string("-"));
+    SetExitIpText(document->GetElementById("exit-ip6"), has_cached && exit_ip6[0] ? std::string(exit_ip6) : std::string("-"));
+    SetExitIpText(document->GetElementById("exit-cc"), has_cached ? std::string(exit_country) : std::string());
+    const std::string flag = has_cached ? RegionUi::flag(RegionUi::upper(exit_country)) : std::string();
+    const std::string flag_text = !flag.empty() ? flag : std::string(u8"❔");
     SetExitIpText(document->GetElementById("exit-flag-glyph"), flag_text);
     if (Rml::Element* element = document->GetElementById("exit-flag"))
-        element->SetClass("empty", flag_text.empty());
+        // The unknown glyph is visible content too; only a real flag replaces
+        // it, so the markup's initial `empty` hiding class must be cleared.
+        element->SetClass("empty", false);
 }
 
 void UpdateHomeControls(Rml::ElementDocument* document)
@@ -3312,7 +3354,6 @@ void UpdateHomeControls(Rml::ElementDocument* document)
 void UpdateHeaderUpdate(Rml::ElementDocument* document, UpdateDialog& dialog) {
     Rml::Element* label = document->GetElementById("update-label");
     Rml::Element* pill = document->GetElementById("update-pill");
-    if (!label && !pill) return;
     FcaeUpdateInfo info = {};
     info.struct_size = sizeof(info);
     info.abi_version = FCAE_ABI_VERSION;
@@ -3321,21 +3362,15 @@ void UpdateHeaderUpdate(Rml::ElementDocument* document, UpdateDialog& dialog) {
     // the fields. Reading it from the status is what made this pill say FAILED
     // on a fresh start, where no check had run, and never say CHECKING at all.
     const FcaeStatus status = fcae_poll_update(&info);
+    const fcae_update::State state = fcae_update::classify(status, info);
     fcae_rmlui_update::Apply(label, pill, status, info);
 
-    // A check somebody asked for (the pill, or Retry) opens the dialog on its
-    // first finished answer, and only then: an update being there and a failed
-    // check are both things the reader has to be told, not left for them to
-    // find on the pill. The check the runtime starts on its own at startup asks
-    // for nothing, so nothing opens on a launch.
-    if (dialog.Requested()) {
-        const fcae_update::State state = fcae_update::classify(status, info);
-        if (state != fcae_update::State::Busy && state != fcae_update::State::Idle) {
-            dialog.Answered();
-            dialog.Show(state, info);
-            ui_request_redraw();
-        }
-    }
+    // Observe automatic checks too. Available and Failed open once per result;
+    // Latest only changes the pill. The observation belongs to the dialog host,
+    // not to one document, so page changes cannot reopen a dismissed result.
+    const bool was_open = dialog.Open();
+    const bool shown = dialog.Observe(state, info);
+    if (shown || dialog.Open() != was_open) ui_request_redraw();
 }
 
 // Sponsor media is copied once by the shared UI poller, then uploaded only

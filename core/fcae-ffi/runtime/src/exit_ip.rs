@@ -1,8 +1,8 @@
 //! Public exit-IP lookup for the Home card.
 //!
-//! The fetch lives in the core, not in the UI shell: the shell asks once per
-//! tunnel through `fcae_fetch_exit_ip` and paints the answer, but never speaks
-//! HTTP of its own. Cloudflare's trace endpoint answers over HTTPS with a few
+//! The fetch lives in the core, not in the UI shell: the shell polls the
+//! route-aware cache through `fcae_poll_exit_ip` and paints its answer, but
+//! never speaks HTTP of its own. Cloudflare's trace endpoint answers over HTTPS with a few
 //! hundred bytes of `key=value` lines -- the address a peer sees and the ISO
 //! country behind the flag. Two family-forced echo endpoints fill in the other
 //! address family: each name resolves to one family only, so whichever
@@ -246,10 +246,16 @@ impl RouteKey {
 struct Request {
     key: RouteKey,
     epoch: u64,
+    /// Distinguishes two requests with the same route key. Route keys can
+    /// return after a transient listener loss; an old worker must not satisfy
+    /// the new request merely because the key and epoch match again.
+    request_id: u64,
 }
 
 struct State {
     epoch: u64,
+    next_request_id: u64,
+    in_flight_request_id: u64,
     /// The route the next poll is asking about. It changes before an old
     /// worker is allowed to publish into the visible snapshot.
     key: Option<RouteKey>,
@@ -271,6 +277,8 @@ impl State {
     fn new(epoch: u64) -> Self {
         Self {
             epoch,
+            next_request_id: 0,
+            in_flight_request_id: 0,
             key: None,
             result_key: None,
             status: FCAE_EXIT_IP_DISCONNECTED,
@@ -290,19 +298,19 @@ pub struct Poll {
 }
 
 impl Poll {
-    fn loading(generation: u64) -> Self {
+    fn loading(generation: u64, info: ExitIp) -> Self {
         Self {
             generation,
             state: FCAE_EXIT_IP_LOADING,
-            info: ExitIp::default(),
+            info,
         }
     }
 
-    fn idle(generation: u64, state: u32) -> Self {
+    fn idle(generation: u64, state: u32, info: ExitIp) -> Self {
         Self {
             generation,
             state,
-            info: ExitIp::default(),
+            info,
         }
     }
 }
@@ -344,41 +352,53 @@ impl Cache {
         } else {
             FCAE_EXIT_IP_DISCONNECTED
         };
+        let mut visible_info = ExitIp::default();
         let request = {
             let mut state = self.state.lock();
             if state.key != key {
+                // A route is a new privacy boundary. In particular, never carry
+                // an address or country from one listener/generation to another.
                 state.key = key.clone();
                 state.result_key = None;
                 state.info = ExitIp::default();
                 state.status = desired;
                 state.retry_at = None;
                 state.attempts = 0;
+                state.in_flight = None;
+                state.in_flight_request_id = 0;
                 // A new route fetches regardless of an old manual refresh.
                 state.refresh = false;
             }
 
             if key.is_none() {
+                // This includes both an attached route waiting for its listener
+                // and a disconnected route whose real-IP display is disabled.
+                // Neither may expose the previous route's answer.
                 state.result_key = None;
                 state.info = ExitIp::default();
                 state.status = if attached { FCAE_EXIT_IP_LOADING } else { FCAE_EXIT_IP_DISCONNECTED };
                 state.refresh = false;
                 state.retry_at = None;
-                return Poll::idle(route.generation, state.status);
+                state.in_flight = None;
+                state.in_flight_request_id = 0;
+                return Poll::idle(route.generation, state.status, ExitIp::default());
             }
             let key = key.expect("checked above");
 
             if state.refresh {
-                // A manual refresh always asks for a new lookup. While the
-                // current worker is still running, hide its result and let the
-                // completion handler release the slot for the follow-up.
-                state.result_key = None;
-                state.info = ExitIp::default();
+                // Keep result_key/info: they are the last successful answer for
+                // this exact route. The status says that a new lookup is pending,
+                // while the UI can keep painting the last known flag and IP.
                 state.status = FCAE_EXIT_IP_LOADING;
                 state.retry_at = None;
                 if state.in_flight.as_ref() != Some(&key) {
                     state.refresh = false;
                     state.attempts = 0;
                 }
+            }
+
+            if state.result_key.as_ref() == Some(&key) {
+                visible_info = state.info.clone();
             }
 
             if state.status == FCAE_EXIT_IP_READY
@@ -388,7 +408,7 @@ impl Cache {
                 return Poll {
                     generation: route.generation,
                     state: FCAE_EXIT_IP_READY,
-                    info: state.info.clone(),
+                    info: visible_info,
                 };
             }
 
@@ -396,51 +416,50 @@ impl Cache {
                 return Poll {
                     generation: route.generation,
                     state: state.status,
-                    info: if state.status == FCAE_EXIT_IP_READY
-                        && state.result_key.as_ref() == Some(&key)
-                    {
-                        state.info.clone()
-                    } else {
-                        ExitIp::default()
-                    },
+                    info: visible_info,
                 };
             }
 
             if state.status == FCAE_EXIT_IP_FAILED && !state.refresh {
                 match state.retry_at {
                     // Wait out the bounded backoff; do not spin a thread per
-                    // render frame while a lookup is failing.
+                    // render frame while a lookup is failing. The last known
+                    // same-route answer remains visible during the backoff.
                     Some(at) if Instant::now() < at => {
-                        return Poll::idle(route.generation, FCAE_EXIT_IP_FAILED);
+                        return Poll::idle(route.generation, FCAE_EXIT_IP_FAILED, visible_info);
                     }
                     // None means that MAX_ATTEMPTS was exhausted. Only an
                     // explicit Refresh or a new route may try again.
-                    None => return Poll::idle(route.generation, FCAE_EXIT_IP_FAILED),
+                    None => return Poll::idle(route.generation, FCAE_EXIT_IP_FAILED, visible_info),
                     Some(_) => {}
                 }
             }
 
             state.refresh = false;
-            state.result_key = None;
-            state.info = ExitIp::default();
+            // Do not clear result_key/info here. A retry is not a route change;
+            // replace the cached answer only when a new lookup completes.
             state.status = FCAE_EXIT_IP_LOADING;
             state.retry_at = None;
             state.attempts = state.attempts.saturating_add(1);
             state.in_flight = Some(key.clone());
+            state.next_request_id = state.next_request_id.wrapping_add(1);
+            state.in_flight_request_id = state.next_request_id;
             Request {
                 key,
                 epoch: state.epoch,
+                request_id: state.in_flight_request_id,
             }
         };
 
         self.spawn(request);
-        Poll::loading(route.generation)
+        Poll::loading(route.generation, visible_info)
     }
 
     fn spawn(self: &Arc<Self>, request: Request) {
         let cache = self.clone();
         let error_key = request.key.clone();
         let error_epoch = request.epoch;
+        let error_request_id = request.request_id;
         let spawned = std::thread::Builder::new()
             .name("fcae-exit-ip".into())
             .spawn(move || {
@@ -448,27 +467,32 @@ impl Cache {
                 cache.finish(request, result);
             });
         if let Err(error) = spawned {
-            self.spawn_failed(error_key, error_epoch, error);
+            self.spawn_failed(error_key, error_epoch, error_request_id, error);
         }
     }
 
     fn finish(&self, request: Request, result: Result<ExitIp, ExitIpError>) {
         let mut state = self.state.lock();
-        if state.epoch != request.epoch || state.in_flight.as_ref() != Some(&request.key) {
+        if state.epoch != request.epoch
+            || state.in_flight.as_ref() != Some(&request.key)
+            || state.in_flight_request_id != request.request_id
+        {
             return;
         }
         // The poll-side key check is the final guard: even if the route changed
         // without another poll, a stale result cannot be returned as current.
         if state.key.as_ref() != Some(&request.key) {
             state.in_flight = None;
+            state.in_flight_request_id = 0;
             return;
         }
         state.in_flight = None;
+        state.in_flight_request_id = 0;
         if state.refresh {
             // Refresh was requested while this request was running. Do not
             // publish its answer; the next poll starts the requested new one.
-            state.result_key = None;
-            state.info = ExitIp::default();
+            // The previous same-route answer is still the last known answer and
+            // remains available while that follow-up is loading.
             state.status = FCAE_EXIT_IP_LOADING;
             state.retry_at = None;
             return;
@@ -482,8 +506,9 @@ impl Cache {
                 state.retry_at = None;
             }
             _ => {
-                state.info = ExitIp::default();
-                state.result_key = None;
+                // A failed refresh does not erase the last successful answer for
+                // this route. It remains distinguishable from a fresh result by
+                // the FAILED status, and is replaced by the next success.
                 state.status = FCAE_EXIT_IP_FAILED;
                 state.retry_at = if state.attempts < MAX_ATTEMPTS {
                     Some(Instant::now() + RETRY_DELAY)
@@ -494,17 +519,19 @@ impl Cache {
         }
     }
 
-    fn spawn_failed(&self, key: RouteKey, epoch: u64, _error: std::io::Error) {
+    fn spawn_failed(&self, key: RouteKey, epoch: u64, request_id: u64, _error: std::io::Error) {
         let mut state = self.state.lock();
         if state.epoch != epoch
             || state.in_flight.as_ref() != Some(&key)
+            || state.in_flight_request_id != request_id
             || state.key.as_ref() != Some(&key)
         {
             return;
         }
         state.in_flight = None;
-        state.result_key = None;
-        state.info = ExitIp::default();
+        state.in_flight_request_id = 0;
+        // Thread-spawn failure has the same presentation semantics as a network
+        // failure: retain the last successful answer for this exact route.
         state.status = FCAE_EXIT_IP_FAILED;
         state.retry_at = if state.attempts < MAX_ATTEMPTS {
             Some(Instant::now() + RETRY_DELAY)
@@ -653,6 +680,38 @@ mod tests {
     }
 
     #[test]
+    fn loading_and_failed_polls_keep_the_last_same_route_answer() {
+        let cache = Arc::new(Cache::new());
+        let route = route(15, Some(("127.0.0.1:12350", true)), true, false);
+        let key = RouteKey::for_route(&route, false).unwrap();
+        let expected = ExitIp {
+            ip4: "203.0.113.20".into(),
+            ip6: "2001:db8::20".into(),
+            country: "SE".into(),
+        };
+        {
+            let mut state = cache.state.lock();
+            state.key = Some(key.clone());
+            state.result_key = Some(key.clone());
+            state.info = expected.clone();
+            state.status = FCAE_EXIT_IP_LOADING;
+            state.in_flight = Some(key.clone());
+            state.in_flight_request_id = 7;
+            state.next_request_id = 7;
+        }
+        let loading = cache.poll(&route, false);
+        assert_eq!(loading.state, FCAE_EXIT_IP_LOADING);
+        assert_eq!(loading.info, expected);
+        cache.finish(
+            Request { key, epoch: 0, request_id: 7 },
+            Err(ExitIpError::MissingIp),
+        );
+        let failed = cache.poll(&route, false);
+        assert_eq!(failed.state, FCAE_EXIT_IP_FAILED);
+        assert_eq!(failed.info, expected);
+    }
+
+    #[test]
     fn stale_completion_cannot_publish_over_a_new_route() {
         let cache = Arc::new(Cache::new());
         let old_route = route(12, Some(("127.0.0.1:12348", true)), true, false);
@@ -662,10 +721,11 @@ mod tests {
             let mut state = cache.state.lock();
             state.key = RouteKey::for_route(&new_route, false);
             state.in_flight = Some(old_key.clone());
+            state.in_flight_request_id = 41;
             state.status = FCAE_EXIT_IP_LOADING;
         }
         cache.finish(
-            Request { key: old_key, epoch: 0 },
+            Request { key: old_key, epoch: 0, request_id: 41 },
             Ok(ExitIp { ip4: "198.51.100.99".into(), ..ExitIp::default() }),
         );
         let state = cache.state.lock();
@@ -673,5 +733,32 @@ mod tests {
         assert!(state.result_key.is_none());
         assert!(state.info.ip4.is_empty() && state.info.ip6.is_empty());
         assert!(state.in_flight.is_none());
+    }
+
+    #[test]
+    fn stale_completion_cannot_satisfy_the_same_route_key_after_aba() {
+        let cache = Arc::new(Cache::new());
+        let route = route(14, Some(("127.0.0.1:12349", true)), true, false);
+        let key = RouteKey::for_route(&route, false).unwrap();
+        {
+            let mut state = cache.state.lock();
+            // The first request for this key finished its route lifetime, then
+            // a second request for the same key started before worker one ended.
+            state.key = Some(key.clone());
+            state.in_flight = Some(key.clone());
+            state.in_flight_request_id = 2;
+            state.next_request_id = 2;
+            state.status = FCAE_EXIT_IP_LOADING;
+        }
+        cache.finish(
+            Request { key: key.clone(), epoch: 0, request_id: 1 },
+            Ok(ExitIp { ip4: "198.51.100.100".into(), ..ExitIp::default() }),
+        );
+        let state = cache.state.lock();
+        assert_eq!(state.status, FCAE_EXIT_IP_LOADING);
+        assert!(state.result_key.is_none());
+        assert!(state.info.ip4.is_empty() && state.info.ip6.is_empty());
+        assert_eq!(state.in_flight, Some(key));
+        assert_eq!(state.in_flight_request_id, 2);
     }
 }

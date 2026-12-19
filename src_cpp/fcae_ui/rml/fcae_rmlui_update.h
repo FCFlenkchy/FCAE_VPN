@@ -20,9 +20,9 @@ inline std::string Title(fcae_update::State state, const FcaeUpdateInfo& info)
     case fcae_update::State::Busy:
         return "Checking for updates";
     case fcae_update::State::Available:
-        return (said.empty() ? std::string("A newer build is available") : said) + " -- press to open it";
+        return (said.empty() ? std::string("A newer build is available") : said) + " -- press to view details";
     case fcae_update::State::Failed:
-        return (said.empty() ? std::string("The last update check failed") : said) + " -- press to try again";
+        return (said.empty() ? std::string("The last update check failed") : said) + " -- press to view details";
     case fcae_update::State::Latest:
         return (said.empty() ? std::string("Up to date") : said) + " -- press to check again";
     case fcae_update::State::Idle:

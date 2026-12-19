@@ -23,7 +23,8 @@ use core::ffi::{c_char, c_void};
 pub const FCAE_ABI_VERSION: u32 = 27;
 
 /// States returned by `fcae_poll_exit_ip`; these are query states, not tunnel
-/// states. A loading/failed lookup deliberately has empty address buffers.
+/// states. Loading/failed polls may carry the last successful address buffers
+/// for the same route; route changes and hidden disconnected states clear them.
 pub const FCAE_EXIT_IP_DISCONNECTED: u32 = 0;
 pub const FCAE_EXIT_IP_LOADING: u32 = 1;
 pub const FCAE_EXIT_IP_READY: u32 = 2;

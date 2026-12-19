@@ -1049,8 +1049,8 @@ pub unsafe extern "C" fn fcae_detect_lan_ip(
 
 /// Fetch the public exit addresses (IPv4 and IPv6) and country for the Home IP card.
 ///
-/// The lookup runs in the core (`fcae_runtime::exit_ip`): the UI shell asks
-/// once per tunnel from a worker thread and never speaks HTTP itself.
+/// The lookup runs in the core (`fcae_runtime::exit_ip`). This is the blocking
+/// compatibility entry point; the shared UI uses `fcae_poll_exit_ip` instead.
 /// Blocking for up to five seconds -- never call it from the render thread.
 ///
 /// On `FCAE_OK` `out_ip` holds the IPv4 address (empty when the network has
@@ -1118,8 +1118,10 @@ pub unsafe extern "C" fn fcae_fetch_exit_ip(
 ///
 /// `show_real` enables the disconnected-real-IP lookup only while there is no
 /// session starting or connected. Connected lookups always use the active
-/// final listener. The returned state is one of `FCAE_EXIT_IP_*`; address
-/// buffers are empty unless the state is `FCAE_EXIT_IP_READY`.
+/// final listener. The returned state is one of `FCAE_EXIT_IP_*`. Address and
+/// country buffers contain the last successful answer for the same route while
+/// a lookup is loading or failed; they are empty when there is no such answer
+/// or when the disconnected real-IP display is hidden.
 ///
 /// # Safety
 /// All output pointers must be writable; each string capacity must be at least
@@ -1149,7 +1151,10 @@ pub unsafe extern "C" fn fcae_poll_exit_ip(
         let poll = exit_ip::poll(&rt.supervisor.route_snapshot(), show_real);
         *generation = poll.generation;
         *state = poll.state;
-        let info = if poll.state == FCAE_EXIT_IP_READY { poll.info } else { exit_ip::ExitIp::default() };
+        // The cache owns route/privacy invalidation. Marshall its snapshot for
+        // every query state so a same-route refresh does not blank the last
+        // known flag and addresses while the new lookup is in flight.
+        let info = poll.info;
         write_c_string(out_ip, ip_cap, &info.ip4);
         write_c_string(out_ip6, ip6_cap, &info.ip6);
         write_c_string(out_cc, cc_cap, &info.country);

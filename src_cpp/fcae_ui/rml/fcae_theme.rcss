@@ -2461,37 +2461,6 @@ input.text-field:placeholder-shown, textarea.text-field:placeholder-shown {
 #connection-error-close { width: 100dp; height: 36dp; line-height: 34dp; text-align: center; padding: 0; border-radius: 8dp; border-width: 1dp; border-color: #b3646d; color: #fff; background: #72343d; cursor: pointer; }
 #connection-error-close:hover, #connection-error-close:focus { background: #91434e; border-color: #ffc3c3; }
 
-/* The update dialog: what a check somebody asked for came back with. Same
-   shape as the connection error notice, so the two read as one family; it
-   opens by itself when the answer is "a newer build" or "the check failed",
-   the way the Dear ImGui page opens its own modal from the same states. */
-#update-overlay {
-    position: absolute; left: 0; top: 0; width: 100%; height: 100%; z-index: 101;
-    display: flex; align-items: center; justify-content: center;
-    background: rgba(8, 10, 18, 50%);
-}
-#update-overlay.hidden { display: none; }
-#update-dialog {
-    display: flex; flex-direction: column; width: 460dp; max-width: 92%;
-    max-height: 80%; padding: 20dp; border-radius: 12dp;
-    border-width: 1dp; border-color: #2a3644; background: #131a22;
-}
-#update-dialog-title { color: #e8edf5; font-size: 19dp; font-weight: 600; margin-bottom: 12dp; }
-#update-dialog-title.failed { color: #f87171; }
-#update-dialog-detail { color: #c3cddd; font-size: 14dp; line-height: 20dp; word-break: break-word; overflow-y: auto; max-height: 220dp; min-height: 20dp; }
-#update-dialog-raw { color: #9aa9bc; font-size: 12dp; line-height: 16dp; word-break: break-all; overflow-y: auto; max-height: 140dp; margin-top: 10dp; }
-#update-dialog-raw.hidden { display: none; }
-#update-dialog-buttons { display: flex; flex-direction: row; justify-content: flex-end; margin-top: 14dp; }
-#update-dialog-buttons button {
-    min-width: 96dp; height: 36dp; line-height: 34dp; text-align: center;
-    padding: 0; margin-left: 10dp; border-radius: 8dp; border-width: 1dp;
-    color: #fff; cursor: pointer;
-}
-#update-dialog-open { background: #059669; border-color: #34d399; }
-#update-dialog-retry { background: #2563eb; border-color: #409cff; }
-#update-dialog-close { background: #17212b; border-color: #2a3644; }
-#update-dialog-buttons button.hidden { display: none; }
-
 #core-config-overlay { position: absolute; left: 0; top: 0; width: 100%; height: 100%; z-index: 22; display: flex; align-items: center; justify-content: center; background: rgba(4, 6, 12, 62%); }
 #core-config-overlay.hidden { display: none; }
 #core-config-dialog { display: flex; flex-direction: column; width: 680dp; max-width: 94%; height: 480dp; max-height: 88%; background: #131a22; border-radius: 14dp; padding: 16dp; }
@@ -2607,13 +2576,12 @@ select selectbox { max-height: 240dp; overflow-y: auto; }
 }
 
 /* Dialogs always fill the available viewport, not a fixed desktop-sized cap. */
-#info-dialog, #transport-dialog, #core-config-dialog, #connection-error-dialog, #update-dialog {
+#info-dialog, #transport-dialog, #core-config-dialog, #connection-error-dialog {
     width: 100%; height: 100%; max-width: 100%; max-height: 100%;
     box-sizing: border-box; border-radius: 0;
 }
 #info-body, #transport-body { flex: 1; min-height: 0; overflow-y: auto; }
 #connection-error-detail { flex: 1; max-height: none; min-height: 20dp; }
-#update-dialog-detail { flex: 1; max-height: none; min-height: 20dp; }
 #core-config-list { height: 80%; }
 @media (max-height: 520dp) { #core-config-list { height: 62%; } }
 /* Keep the page behind full-screen, translucent dialogs legible but subdued. */
@@ -2928,11 +2896,9 @@ select selectvalue { white-space: nowrap; overflow: hidden; text-overflow: "..."
   #core-config-dialog { width: 760dp; height: 88%; max-width: 92%; max-height: 720dp; border-radius: 14dp; }
   #connection-error-dialog { width: 460dp; height: auto; max-width: 92%; max-height: 80%; border-radius: 12dp; }
   #connection-error-detail { flex: none; max-height: 180dp; }
-  #update-dialog { width: 460dp; height: auto; max-width: 92%; max-height: 80%; border-radius: 12dp; }
-  #update-dialog-detail { flex: none; max-height: 240dp; }
   #ur-dialog, .account-dialog { width: 640dp; height: 82%; max-width: 92%; max-height: 650dp; border-radius: 14dp; }
   #info-dialog, #transport-dialog, #core-config-dialog, #connection-error-dialog,
-  #update-dialog, #ur-dialog, .account-dialog { box-shadow: 0 18dp 56dp rgba(0, 0, 0, 60%); }
+  #ur-dialog, .account-dialog { box-shadow: 0 18dp 56dp rgba(0, 0, 0, 60%); }
 }
 /* Text has a full line box in touch-height buttons, so it stays vertically
    centered instead of sticking to the top when min-height expands the box. */
@@ -4314,7 +4280,7 @@ body {
 #sponsor-body { height: 56dp; }
 
 /* Dialogs are surfaces: they carry their own background. */
-#info-dialog, #transport-dialog, #core-config-dialog, #connection-error-dialog, #update-dialog {
+#info-dialog, #transport-dialog, #core-config-dialog, #connection-error-dialog {
     background: #0e1520;
     border: 1dp rgba(255, 255, 255, 10%);
 }
@@ -4327,7 +4293,7 @@ body {
 /* Dialog surface: the overlay carries the panel color (the one background
    that reliably paints), so every sheet reads as a solid surface. */
 #info-overlay, #transport-overlay { background: rgba(5, 9, 16, 64%); }
-#connection-error-overlay, #update-overlay, #core-config-overlay { background: #0e1520; }
+#connection-error-overlay, #core-config-overlay { background: #0e1520; }
 #log-panel { background-color: #131a22; }
 
 /* panel via decorator: the plain background on this scroll box never paints */
@@ -4533,7 +4499,7 @@ select selectbox {
 
 /* Dialogs: a real card over a lighter scrim instead of a black void. */
 #info-overlay, #transport-overlay { background: rgba(5, 9, 16, 55%); }
-#transport-dialog, #info-dialog, #connection-error-dialog, #update-dialog, #core-config-dialog {
+#transport-dialog, #info-dialog, #connection-error-dialog, #core-config-dialog {
 	background: #182234;
 	box-shadow: 0 16dp 48dp rgba(0, 0, 0, 55%);
 }
@@ -4595,12 +4561,12 @@ select selectbox {
 /* Dialogs must be the containing block for their own .dlg-fill: without
    position the absolute fill escaped onto the overlay and painted the whole
    screen black/void. The dialog's own border is the card edge. */
-#transport-dialog, #info-dialog, #connection-error-dialog, #update-dialog, #core-config-dialog {
+#transport-dialog, #info-dialog, #connection-error-dialog, #core-config-dialog {
 	position: relative;
 }
 .dlg-fill { border-width: 0dp; }
-/* The error/update/core scrim dims the page like the other overlays. */
-#connection-error-overlay, #update-overlay, #core-config-overlay {
+/* The error/core scrim dims the page like the other overlays. */
+#connection-error-overlay, #core-config-overlay {
 	background: rgba(5, 9, 16, 55%);
 }
 /* Idle face matches the teal octagon. */
@@ -4738,7 +4704,7 @@ body { background: #0a0e16; color: #e8edf5; }
 
 /* --- generic controls --------------------------------------------------- */
 .btn, .btn-secondary, .tool-button, #settings button, .button-ghost,
-dialog button, #connection-error-close, #update-dialog-buttons button {
+dialog button, #connection-error-close {
 	background: #17202f; border-width: 1.2dp; border-color: #1e2740; border-radius: 10dp;
 	color: #c7d2e4; font-weight: 600; font-size: 13dp;
 }
@@ -4997,7 +4963,7 @@ dialog button, #connection-error-close, #update-dialog-buttons button {
 
 /* --- dialogs (design surface) ------------------------------------------- */
 .dlg-fill { background: rgba(5,9,16,62%); }
-#transport-dialog, #info-dialog, #core-config-dialog, #update-dialog,
+#transport-dialog, #info-dialog, #core-config-dialog,
 #connection-error-dialog, #app-route-overlay > *, #ur-dialog, .dlg {
 	background: #182234; border-width: 1.5dp; border-color: #2a3550; border-radius: 16dp;
 	box-shadow: 0 12dp 40dp rgba(0,0,0,50%);
@@ -5005,7 +4971,6 @@ dialog button, #connection-error-close, #update-dialog-buttons button {
 #transport-dialog #transport-head .title,
 #info-dialog #info-head .title,
 #core-config-dialog .dialog-title,
-#update-dialog #update-dialog-title,
 #connection-error-dialog #connection-error-title {
 	font-size: 18dp; font-weight: 700; color: #ffffff;
 }
@@ -5019,7 +4984,6 @@ dialog button, #connection-error-close, #update-dialog-buttons button {
 .protocol-config-card.selected { border-color: #2e7dd1; }
 .protocol-ping.ok { color: #2dd4bf; }
 .protocol-ping.failed { color: #f2564b; }
-#update-dialog #update-dialog-buttons button.primary,
 #core-config-dialog button.primary {
 	background: #2e7dd1; border-color: #2e7dd1; color: #ffffff; font-weight: 700;
 }
@@ -5374,16 +5338,16 @@ dialog button, #connection-error-close, #update-dialog-buttons button {
 #nav .nav-button.selected:hover .nav-icon { opacity: 1; }
 
 /* -- dialogs: the design's add-subscription chrome ----------------------- */
-#transport-dialog, #info-dialog, #connection-error-dialog, #update-dialog {
+#transport-dialog, #info-dialog, #connection-error-dialog {
 	background: #182234;
 	border-width: 1.5dp; border-color: #2a3550; border-radius: 16dp;
 	box-shadow: 0 24dp 48dp rgba(0, 0, 0, 0.5);
 }
-#transport-overlay, #info-overlay, #connection-error-overlay, #update-overlay {
+#transport-overlay, #info-overlay, #connection-error-overlay {
 	background: rgba(5, 9, 16, 0.62);
 }
 #transport-dialog .title, #info-dialog .title,
-#connection-error-title, #update-dialog-title {
+#connection-error-title {
 	color: #f4f6fb; font-size: 18dp; font-weight: 700;
 }
 #transport-dialog .tool-button, #info-dialog .tool-button {
@@ -6532,4 +6496,61 @@ select.text-field selectbox option:checked { background: #1b2531; }
 select selectarrow:checked,
 #mode-combo.open .chevron {
     decorator: image( fcae://icon/chevron-up );
+}
+
+/* Update results use one modal layout on every page. Narrow screens fill the
+   work area; desktop keeps a bounded, centered card, matching the ImGui modal
+   helper. Keep these update-only rules out of the shared dialog groups above. */
+#update-overlay {
+    position: absolute; left: 0; top: 0; width: 100%; height: 100%; z-index: 101;
+    display: flex; align-items: center; justify-content: center;
+    background: rgba(5, 9, 16, 62%);
+}
+#update-overlay.hidden { display: none; }
+#update-dialog {
+    position: relative; display: flex; flex-direction: column;
+    box-sizing: border-box; width: 100%; height: 100%;
+    max-width: 100%; max-height: 100%; padding: 20dp;
+    border-width: 1dp; border-color: #2a3550; border-radius: 0;
+    background: #182234; box-shadow: none; overflow-y: auto;
+}
+#update-dialog .dlg-fill {
+    background: #182234; border-width: 0; border-radius: 0;
+}
+#update-dialog-title {
+    color: #f4f6fb; font-size: 18dp; font-weight: 700; margin-bottom: 12dp;
+}
+#update-dialog-title.failed { color: #f87171; }
+#update-dialog-detail {
+    flex: 1; min-height: 20dp; max-height: none;
+    color: #c3cddd; font-size: 14dp; line-height: 20dp;
+    word-break: break-word; overflow-y: auto;
+}
+#update-dialog-raw {
+    flex: none; color: #9aa9bc; font-size: 12dp; line-height: 16dp;
+    word-break: break-all; overflow-y: auto; max-height: 140dp; margin-top: 10dp;
+}
+#update-dialog-raw.hidden { display: none; }
+#update-dialog-buttons {
+    flex: none; display: flex; flex-direction: row; justify-content: flex-end;
+    margin-top: 14dp;
+}
+#update-dialog-buttons button {
+    box-sizing: border-box; min-width: 96dp; height: 36dp; line-height: 34dp;
+    text-align: center; padding: 0; margin-left: 10dp;
+    border-width: 1.2dp; border-radius: 10dp; color: #c7d2e4;
+    font-weight: 600; font-size: 13dp; cursor: pointer;
+}
+#update-dialog-open { background: #059669; border-color: #34d399; color: #ffffff; }
+#update-dialog-retry { background: #2563eb; border-color: #409cff; color: #ffffff; }
+#update-dialog-close { background: #17202f; border-color: #1e2740; }
+#update-dialog-buttons button.hidden { display: none; }
+@media (min-width: 600dp) {
+    #update-overlay { background: rgba(4, 6, 12, 68%); }
+    #update-dialog {
+        width: 460dp; height: auto; max-width: 92%; max-height: 80%;
+        border-radius: 12dp; box-shadow: 0 18dp 56dp rgba(0, 0, 0, 60%);
+    }
+    #update-dialog-detail { flex: none; max-height: 240dp; }
+    #update-dialog .dlg-fill { border-radius: 12dp; }
 }

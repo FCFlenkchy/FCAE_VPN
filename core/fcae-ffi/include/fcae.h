@@ -670,8 +670,10 @@ FcaeStatus fcae_fetch_exit_ip(char *out_ip, uint32_t ip_cap,
 
 /* Nonblocking shared snapshot for both UI layers. `show_real` permits a direct
  * lookup only while fully disconnected; a connected lookup always uses the
- * active final SOCKS5/HTTP listener. Address buffers are empty except in the
- * FCAE_EXIT_IP_READY state. All output pointers are required. */
+ * active final SOCKS5/HTTP listener. Address/country buffers may contain the
+ * last successful answer for the same route during LOADING or FAILED; route
+ * changes and privacy-hidden disconnected states return empty buffers. All
+ * output pointers are required. */
 FcaeStatus fcae_poll_exit_ip(uint64_t *generation, uint32_t *state, bool show_real,
                              char *out_ip, uint32_t ip_cap,
                              char *out_ip6, uint32_t ip6_cap,
