@@ -6572,3 +6572,50 @@ select selectarrow:checked,
     }
     #settings .row button { min-height: 44dp; }
 }
+
+/* A real scroll container lets RmlUi handle wheel, touch and inertial scrolling. */
+#main #settings {
+    display: block;
+    overflow-x: hidden;
+    overflow-y: auto;
+    min-height: 0;
+    min-width: 0;
+}
+#main #settings .panel { width: 100%; box-sizing: border-box; }
+
+/* Keep card gutters inside the available width, including on narrow screens. */
+#main #settings .setting-group {
+    box-sizing: border-box;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+}
+
+/* Avoid oversized shadow textures and their blur/overdraw on mobile GPUs. */
+#main #settings .panel, #main #connect-hex, #main .hero-glow { box-shadow: none; }
+#main #home-scroll { overflow-x: hidden; overflow-y: auto; }
+@media (max-height: 500dp) {
+    #settings-body { top: 112dp; padding-top: 0; padding-bottom: 0; gap: 4dp; }
+    #settings-navigation .subnav-item { height: 34dp; gap: 0; }
+    #settings-navigation .subnav-icon { width: 14dp; height: 14dp; }
+}
+
+@media (max-height: 500dp) {
+    #settings-navigation .settings-subnav select { display: block; width: 100%; margin: 0; }
+    #settings-navigation .settings-subnav .subnav-item { display: none; }
+    #settings-navigation #core-navigation { display: none; }
+    #aether-navigation .aether-chips select { display: block; width: 100%; margin: 0; }
+    #aether-navigation .aether-chips .achip { display: none; }
+}
+
+/* The home viewport ends above the pinned navigation instead of below the window. */
+#main #layout { position: absolute; top: 60dp; bottom: 100dp; left: 0; right: 0; height: auto; }
+#main #home-scroll { padding-bottom: 8dp; }
+@media (max-width: 520dp) {
+    #main #layout { top: 48dp; }
+    #main #control.hero-stage { top: 34dp; }
+    #home-body { margin-top: 264dp; }
+}
+/* Select menus must escape the navigation strip without escaping the window. */
+#main #settings-body { bottom: 100dp; overflow: visible; }
+#main #settings-navigation { position: relative; overflow: visible; z-index: 20; }

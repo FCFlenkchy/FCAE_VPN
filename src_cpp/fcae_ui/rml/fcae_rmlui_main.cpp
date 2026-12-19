@@ -1749,14 +1749,6 @@ private:
         menu_open = id;
     }
 
-    /// Whether a list is open. The mode list is two rows and has nothing to
-    /// scroll, so its wheel is swallowed here: an open list that scrolls the
-    /// page under it answers the wrong question.
-    bool ScrollOpenMenu(float)
-    {
-        return !menu_open.empty() && document->GetElementById(MenuIdFor(menu_open)) != nullptr;
-    }
-
     void ShowTransportDialog(bool open)
     {
         transport_open = open;
@@ -1856,42 +1848,12 @@ private:
         UpdateConnectionInfo(document, info_open);
     }
 
-    /// The settings sheet is taller than the window, and RmlUi shrink-wraps a
-    /// scrolling box -- so the page cannot be `overflow: auto`, because every
-    /// percentage width inside it would resolve against zero and each card
-    /// would collapse to its longest word. `overflow: hidden` on #settings
-    /// clips the sheet instead, and this moves it a wheel notch at a time.
     void WireSettingsScroll()
     {
-        scroll_sheet = document->GetElementById("panel-all");
         scroll_viewport = document->GetElementById("settings");
-        scroll_offset = 0.0f;
         if (auto* category = document->GetElementById("settings-category")) category->AddEventListener("change", this);
         if (auto* section = document->GetElementById("aether-section")) section->AddEventListener("change", this);
         UpdateSettingsNavigation();
-        if (!scroll_sheet || !scroll_viewport)
-            return;
-        // Measured the way they are used: the viewport is the clipping box, so
-        // its *box* height is what can be seen; the sheet is the content, whose
-        // offset height is how tall it is. Both are read fresh on every wheel
-        // event, because the sheet's height depends on what it holds -- the two
-        // columns' cards, the slider's readout, the background chips -- and none
-        // of that is laid out until the document has been updated. Read here,
-        // before the first layout, the sheet is 0 px tall and the travel is
-        // negative: the page then scrolls nowhere and reports success.
-        viewport_height = (float)scroll_viewport->GetBox().GetSize().y;
-        sheet_height = (float)scroll_sheet->GetOffsetHeight();
-        // On the document, not on the sheet: the pointer is over the page most
-        // of the time, not over the sheet's own dark box, and a wheel listener
-        // on an element only fires when the event reaches that element.
-        // Both spellings, because RmlUi 6 sends `mousescroll` -- that is the
-        // event Context::ProcessMouseWheel fires -- while a page-level handler
-        // or an older library sends `wheel`. Listening for `wheel` alone meant
-        // the sheet never moved at all.
-        for (const char* type : { "wheel", "mousescroll" })
-        {
-            document->AddEventListener(type, this);
-        }
     }
 
     void UpdateSettingsNavigation()
@@ -1917,33 +1879,7 @@ private:
             if (auto* element = document->GetElementById("achip-" + std::to_string(i))) element->SetClass("selected", i == subsection);
         for (int i = 0; i < 6; ++i)
             if (auto* element = document->GetElementById("aether-" + std::to_string(i))) element->SetClass("hidden", i != subsection);
-        scroll_offset = 0.0f;
-        if (scroll_sheet) scroll_sheet->SetProperty("top", "0px");
-    }
-
-    void ScrollBy(float delta)
-    {
-        if (!scroll_sheet)
-            return;
-        // Fresh on every notch, for the reason above.
-        const float viewport_now = (float)scroll_viewport->GetBox().GetSize().y;
-        // Floated desktop columns overlap vertically; on phones they stack.
-        // Measure the bottom of each column relative to the sheet, rather than
-        // just the tallest column, or the second phone column cannot be reached.
-        float content = 0.0f;
-        Rml::ElementList columns;
-        scroll_sheet->GetElementsByClassName(columns, "column");
-        for (Rml::Element* column : columns)
-            content = std::max(content, (float)(column->GetAbsoluteTop() - scroll_sheet->GetAbsoluteTop() + column->GetOffsetHeight()));
-        const float sheet_now = content > 0.0f ? content : (float)scroll_sheet->GetOffsetHeight();
-        viewport_height = viewport_now;
-        sheet_height = sheet_now;
-        const float travel = sheet_now - viewport_now;
-        scroll_offset = std::max(0.0f, std::min(scroll_offset + delta, std::max(0.0f, travel)));
-        // Negative: `top` is an offset from the sheet's own place, so scrolling
-        // down is the sheet moving *up* out of the viewport. Written positive, a
-        // wheel notch slid the sheet further down the page instead.
-        scroll_sheet->SetProperty("top", Rml::String(std::to_string(-(int)scroll_offset) + "px"));
+        if (scroll_viewport) scroll_viewport->SetScrollTop(0.0f);
     }
 
     /// The hexagon's press, move, and release: turn the shape under the
@@ -2102,33 +2038,6 @@ private:
             }
             return;
         }
-        if (event.GetType() == "wheel" || event.GetType() == "mousescroll")
-        {
-            if (auto* overlay = document->GetElementById("destination-overlay"))
-                if (!overlay->IsClassSet("hidden")) return;
-            if (auto* overlay = document->GetElementById("app-route-overlay"))
-                if (!overlay->IsClassSet("hidden")) return;
-            // An open list takes the wheel first: a list that scrolls the page
-            // under it answers the wrong question.
-            if (auto* overlay = document->GetElementById("core-config-overlay"))
-                if (!overlay->IsClassSet("hidden")) return;
-            // Native scroll areas (including open select boxes) consume their own wheel input.
-            if (auto* target = event.GetTargetElement())
-                if (target->GetClosestScrollableContainer()) return;
-            // RmlUi 6 sends `mousescroll` with wheel_delta_x / wheel_delta_y;
-            // the older `wheel` spelling carried one wheel_delta. Read both, so
-            // the sheet moves whichever event reaches it.
-            float delta = event.GetParameter<float>("wheel_delta_y", 0.0f);
-            if (delta == 0.0f) delta = event.GetParameter<float>("wheel_delta", 0.0f);
-            if (ScrollOpenMenu(-delta * 34.0f))
-                return;
-            // One notch is 1.0; about three lines' worth, the distance the Dear
-            // ImGui page moves for one notch. That is 120 design units, which
-            // the display's pixel ratio turns into physical pixels.
-            ScrollBy(-delta * 120.0f * g_pixel_ratio);
-            return;
-        }
-
         // The hexagon's press, move, and release. These three types stop
         // here whatever their target: the id dispatch below is click-only in
         // everything it does, and a hover over a button must not press it.
@@ -2657,13 +2566,7 @@ private:
     std::vector<Rml::Element*> log_actions;
     // Text selection on the log page, and the lines it is selecting over.
     LogSelection log_selection;
-    // The scrolling settings sheet: the element that moves, the box that clips
-    // it, and how far it has been moved.
-    Rml::Element* scroll_sheet = nullptr;
     Rml::Element* scroll_viewport = nullptr;
-    float scroll_offset = 0.0f;
-    float sheet_height = 0.0f;
-    float viewport_height = 0.0f;
 };
 
 // ---------------------------------------------------------------------------
