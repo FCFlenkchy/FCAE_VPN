@@ -9,6 +9,7 @@
 //! address the connection used is the one reported. A family the network
 //! cannot reach comes back empty and the card prints a dash for it.
 
+use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -153,24 +154,66 @@ fn looks_v6(addr: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// The full lookup: the trace (required) and both family echoes in parallel,
-/// so the wall clock is the slowest single request, not the sum.
-async fn fetch_lookup(proxy: Option<ExitIpProxy>) -> Result<ExitIp, ExitIpError> {
+/// Run all requests concurrently, reporting the trace result before waiting
+/// for an unavailable address family to time out.
+async fn fetch_lookup<F>(proxy: Option<ExitIpProxy>, publish: F) -> Result<ExitIp, ExitIpError>
+where
+    F: Fn(&ExitIp),
+{
     let client = client(proxy)?;
-    let (trace, v4, v6) = tokio::join!(
+    collect_lookup(
         fetch_trace(&client),
         fetch_family(&client, IPV4_URL, false),
         fetch_family(&client, IPV6_URL, true),
-    );
-    let (primary, country) = trace?;
-    // The trace's own address wins its family row: it is the address the
-    // country on the card belongs to.
-    let (ip4, ip6) = if looks_v6(&primary) {
-        (v4, primary)
-    } else {
-        (primary, v6)
-    };
-    Ok(ExitIp { ip4, ip6, country })
+        publish,
+    )
+    .await
+}
+
+async fn collect_lookup<T, V4, V6, F>(
+    trace_future: T,
+    v4_future: V4,
+    v6_future: V6,
+    publish: F,
+) -> Result<ExitIp, ExitIpError>
+where
+    T: Future<Output = Result<(String, String), ExitIpError>>,
+    V4: Future<Output = String>,
+    V6: Future<Output = String>,
+    F: Fn(&ExitIp),
+{
+    tokio::pin!(trace_future, v4_future, v6_future);
+
+    let mut trace: Option<(String, String)> = None;
+    let mut v4: Option<String> = None;
+    let mut v6: Option<String> = None;
+    let mut last_published: Option<ExitIp> = None;
+    loop {
+        tokio::select! {
+            result = &mut trace_future, if trace.is_none() => trace = Some(result?),
+            result = &mut v4_future, if v4.is_none() => v4 = Some(result),
+            result = &mut v6_future, if v6.is_none() => v6 = Some(result),
+        }
+        if let Some((primary, country)) = &trace {
+            let (ip4, ip6) = if looks_v6(primary) {
+                (v4.clone().unwrap_or_default(), primary.clone())
+            } else {
+                (primary.clone(), v6.clone().unwrap_or_default())
+            };
+            let info = ExitIp {
+                ip4,
+                ip6,
+                country: country.clone(),
+            };
+            if last_published.as_ref() != Some(&info) {
+                publish(&info);
+                last_published = Some(info.clone());
+            }
+            if v4.is_some() && v6.is_some() {
+                return Ok(info);
+            }
+        }
+    }
 }
 
 /// Blocking lookup for a plain worker thread: builds a small current-thread
@@ -184,7 +227,7 @@ pub fn fetch_blocking_through(proxy: Option<ExitIpProxy>) -> Result<ExitIp, Exit
         .enable_all()
         .build()
         .map_err(|e| ExitIpError::Client(e.to_string()))?;
-    rt.block_on(fetch_lookup(proxy))
+    rt.block_on(fetch_lookup(proxy, |_| {}))
 }
 
 /// Direct lookup retained for callers that explicitly want the device address.
@@ -197,15 +240,13 @@ const RETRY_DELAY: Duration = Duration::from_secs(2);
 const MAX_ATTEMPTS: u32 = 3;
 
 /// The identity of one lookup, not merely its port. A reconnect can reuse a
-/// port, so the generation and the connection state are part of the key as
-/// well as the listener.
+/// port, so the generation and listener identify a route even while its
+/// telemetry transitions from starting to connected.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct RouteKey {
     generation: u64,
     listener: Option<(SocketAddr, bool)>,
     direct: bool,
-    connected: bool,
-    starting: bool,
 }
 
 impl RouteKey {
@@ -219,8 +260,6 @@ impl RouteKey {
                 generation: route.generation,
                 listener: Some(listener),
                 direct: false,
-                connected: route.connected,
-                starting: route.starting,
             });
         }
         if show_real {
@@ -228,8 +267,6 @@ impl RouteKey {
                 generation: route.generation,
                 listener: None,
                 direct: true,
-                connected: false,
-                starting: false,
             });
         }
         None
@@ -463,12 +500,32 @@ impl Cache {
         let spawned = std::thread::Builder::new()
             .name("fcae-exit-ip".into())
             .spawn(move || {
-                let result = fetch_blocking_through(request.key.worker_proxy());
+                let result = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|e| ExitIpError::Client(e.to_string()))
+                    .and_then(|rt| rt.block_on(fetch_lookup(request.key.worker_proxy(), |info| {
+                        cache.publish(&request, info);
+                    })));
                 cache.finish(request, result);
             });
         if let Err(error) = spawned {
             self.spawn_failed(error_key, error_epoch, error_request_id, error);
         }
+    }
+
+    fn publish(&self, request: &Request, info: &ExitIp) {
+        let mut state = self.state.lock();
+        if state.epoch != request.epoch
+            || state.in_flight.as_ref() != Some(&request.key)
+            || state.in_flight_request_id != request.request_id
+            || state.key.as_ref() != Some(&request.key)
+            || state.refresh
+        {
+            return;
+        }
+        state.info = info.clone();
+        state.result_key = Some(request.key.clone());
     }
 
     fn finish(&self, request: Request, result: Result<ExitIp, ExitIpError>) {
