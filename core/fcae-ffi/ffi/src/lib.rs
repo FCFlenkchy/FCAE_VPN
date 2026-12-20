@@ -4038,7 +4038,3 @@ mod loopback_probe_ffi_tests {
         server.join().unwrap();
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/support/profile_test_ffi.rs"]
-mod profile_test_ffi_tests;

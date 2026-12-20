@@ -3064,7 +3064,7 @@ mod tests {
             &[hop(FcaeProtocol::Masque, false), hop(FcaeProtocol::Tor, false)],
         )
         .expect_err("tor cannot be used twice");
-        assert!(error.to_string().contains("uses Tor twice"), "{error}");
+        assert!(error.to_string().contains("lists Tor twice"), "{error}");
 
         let core_profile = std::ffi::CString::new("socks5://127.0.0.1:1080").unwrap();
         // A route that starts on another backend still gets its Aether layers

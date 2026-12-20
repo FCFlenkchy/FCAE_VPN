@@ -172,12 +172,23 @@ inline bool press_covers(const Press& press, const std::vector<int64_t>& owed_ro
     };
     switch (press.scope) {
         case TestScope::All:
-            return scope == TestScope::All ? !owed_rows.empty() : owed(id);
+            // Test All covers its own button while anything is still owed, and
+            // every row and group of the list as their rows report. A group's
+            // id is not a row id, so it cannot be compared with owed_rows; the
+            // whole group surface stays covered while the all-list run works.
+            if (scope == TestScope::All || scope == TestScope::Group) return !owed_rows.empty();
+            return owed(id);
         case TestScope::One:
-            return scope == TestScope::One && id == press.id && owed(press.id);
+            if (scope == TestScope::One) return id == press.id && owed(press.id);
+            // A row press also covers its own subscription's Test button:
+            // pressing the group would measure that same row a second time.
+            return scope == TestScope::Group && press.group >= 0 && id == press.group && owed(press.id);
         case TestScope::Group:
             if (scope == TestScope::Group) return id == press.id && !owed_rows.empty();
-            return id >= 0 && row_group >= 0 && row_group == press.group && owed(id);
+            if (scope == TestScope::One)
+                return id >= 0 && row_group >= 0 && row_group == press.group && owed(id);
+            // Test All queues behind a group run and re-measures the list.
+            return false;
     }
     return false;
 }

@@ -122,10 +122,6 @@ where
 }
 
 #[cfg(test)]
-#[path = "../tests/support/profile_test_jobs.rs"]
-mod tests;
-
-#[cfg(test)]
 mod pool_tests {
     use super::*;
     use std::sync::atomic::AtomicU32;

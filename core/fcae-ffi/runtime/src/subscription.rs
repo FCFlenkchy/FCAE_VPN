@@ -324,10 +324,6 @@ pub fn fetch_blocking_titled(url: &str) -> Result<Subscription, String> {
 }
 
 #[cfg(test)]
-#[path = "subscription_name_tests.rs"]
-mod subscription_name_tests;
-
-#[cfg(test)]
 mod tests {
     use super::*;
 

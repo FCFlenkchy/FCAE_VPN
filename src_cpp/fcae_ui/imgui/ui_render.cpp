@@ -4756,8 +4756,14 @@ bool start_protocol_jobs(const std::vector<int>& transports,
 static bool ui_auto_route_active() { return auto_route_state().active.load(); }
 
 bool ui_test_protocol(int transport) {
+    int group = -1;
+    if (transport >= kCoreTransportBase) {
+        const auto* entry = g_app.core_config_at(transport);
+        if (entry && entry->group >= 0 && entry->group < (int)g_app.core_groups.size())
+            group = entry->group;
+    }
     return start_protocol_jobs({transport},
-        fcae_core_test::Press{fcae_core_test::TestDomain::Protocol, fcae_core_test::TestScope::One, transport, -1});
+        fcae_core_test::Press{fcae_core_test::TestDomain::Protocol, fcae_core_test::TestScope::One, transport, group});
 }
 /// Test every route again -- the ones with a result included. Only a route an
 /// already-running batch is measuring is left out: it is being tested right now,
@@ -4795,6 +4801,34 @@ static void constrain_modal() {
     ImGui::SetNextWindowSizeConstraints(ImVec2(1, 1), modal_size(10000.0f, 10000.0f));
 }
 
+/// Which subscription groups a list shows opened, keyed by their identity
+/// (URL + name) rather than their position. Adding, removing or refreshing a
+/// group must not transfer one subscription's state to another, and the state
+/// must survive any number of frames while the dialog stays open.
+static std::map<std::string, bool> s_core_group_open;
+static std::map<std::string, bool> s_protocol_group_open;
+static std::string core_group_state_key(const AppState::CoreGroupEntry& group) {
+    return group.url + "\n" + group.name;
+}
+static bool core_group_expanded(const std::map<std::string, bool>& states, const std::string& key) {
+    const auto it = states.find(key);
+    return it != states.end() && it->second;
+}
+static void set_core_group_expanded(std::map<std::string, bool>& states, const std::string& key, bool open) {
+    if (open) states[key] = true;
+    else states.erase(key);
+}
+static void transfer_core_group_state(const std::string& old_key, const std::string& new_key) {
+    if (old_key == new_key) return;
+    for (auto* states : {&s_core_group_open, &s_protocol_group_open}) {
+        const auto it = states->find(old_key);
+        if (it == states->end()) continue;
+        const bool open = it->second;
+        states->erase(it);
+        if (open) (*states)[new_key] = true;
+    }
+}
+
 /// The protocol dialog, opened from the Protocol button on the card. It is the
 /// only place the route and the chain of extra exits are edited, and both
 /// drafts start from what the session has now -- Add exit appends to the chain
@@ -4812,6 +4846,7 @@ void fcae_preview_open_protocol_builtin() { apply_transport(0); open_protocol_ed
 void fcae_preview_open_connection_info() { s_connection_info_popup_open = true; }
 void fcae_preview_open_protocol_routes() {
     g_app.core_configs.clear(); g_app.core_groups.clear();
+    s_core_group_open.clear(); s_protocol_group_open.clear();
     AppState::CoreGroupEntry group; group.name = "Example subscription"; group.url = "https://example.com/feed";
     g_app.core_groups.push_back(group);
     for (int i = 0; i < 3; ++i) {
@@ -4878,10 +4913,6 @@ static std::string s_core_fetch_name;
 /// become the group's only once the download has succeeded.
 enum CoreFetchOrigin { kCoreFetchList, kCoreFetchManage, kCoreFetchImport };
 static CoreFetchOrigin s_core_fetch_origin = kCoreFetchList;
-/// Which groups the saved-configs list shows opened, by position.
-static std::vector<char> s_core_group_open;
-/// Which groups the protocol list shows opened, by position.
-static std::vector<char> s_protocol_group_open;
 #if defined(FCAE_UI_TESTING)
 static ImVec4 s_preview_group_button{};
 #endif
@@ -4977,7 +5008,7 @@ void fcae_preview_core_group() {
         if (i > 0) g_app.core_configs[i].name="Example config with a very long name that must be truncated on narrow screens";
         g_app.core_configs[i].group=i==0?-1:0;
     }
-    s_core_group_open.assign(1,0); s_preview_group_button=ImVec4();
+    s_core_group_open.clear(); s_protocol_group_open.clear(); s_preview_group_button=ImVec4();
     fcae_core_test::clear();
 }
 bool fcae_preview_group_button(float* x,float* y) {
@@ -4986,7 +5017,8 @@ bool fcae_preview_group_button(float* x,float* y) {
     *y=(s_preview_group_button.y+s_preview_group_button.w)*0.5f; return true;
 }
 bool fcae_preview_group_test_ok() {
-    if (g_app.core_configs.size()!=3 || s_core_group_open.empty() || !s_core_group_open[0] || fcae_core_test::busy()) return false;
+    if (g_app.core_configs.size()!=3 || g_app.core_groups.empty() || fcae_core_test::busy()) return false;
+    if (!core_group_expanded(s_core_group_open, core_group_state_key(g_app.core_groups[0]))) return false;
     fcae_core_test::Result one,two,other;
     const auto& a=g_app.core_configs[0]; const auto& b=g_app.core_configs[1]; const auto& c=g_app.core_configs[2];
     return fcae_core_test::get({AppState::core_backend_id(b.backend),b.text},one) && one.ms==-1 &&
@@ -5749,9 +5781,10 @@ static void core_group_remove(int group) {
         rebuilt.push_back(std::move(entry));
     }
     g_app.core_configs.swap(rebuilt);
+    const std::string removed_key = core_group_state_key(g_app.core_groups[(size_t)group]);
+    s_core_group_open.erase(removed_key);
+    s_protocol_group_open.erase(removed_key);
     g_app.core_groups.erase(g_app.core_groups.begin() + group);
-    if ((size_t)group < s_core_group_open.size())
-        s_core_group_open.erase(s_core_group_open.begin() + group);
     core_configs_remap(moved);
     // The dialogs name groups by position as well, and so does a download that
     // is still on its way: one for this group is left with a position no group
@@ -5856,6 +5889,8 @@ static void finish_core_subscription_fetch(const std::string& body, const std::s
         g_app.core_groups.emplace_back();
         group = (int)g_app.core_groups.size() - 1;
     }
+    const std::string old_group_key = creating ? std::string()
+        : core_group_state_key(g_app.core_groups[(size_t)group]);
     CoreGroupChange change;
     if (!core_group_apply(group, name, parsed, change)) {
         if (creating) g_app.core_groups.pop_back();
@@ -5874,12 +5909,12 @@ static void finish_core_subscription_fetch(const std::string& body, const std::s
         entry.backend = parsed.profiles.empty() ? 0 : parsed.profiles.front().backend;
         entry.updated = (int64_t)std::time(nullptr);
     }
-    if (s_core_group_open.size() < g_app.core_groups.size())
-        s_core_group_open.resize(g_app.core_groups.size(), 0);
+    const std::string new_group_key = core_group_state_key(g_app.core_groups[(size_t)group]);
+    if (!creating) transfer_core_group_state(old_group_key, new_group_key);
     if (s_core_fetch_origin == kCoreFetchImport) {
         // An import answers in the list: the dialog closes on the group it
         // made, or found, opened and in view.
-        s_core_group_open[(size_t)group] = 1;
+        set_core_group_expanded(s_core_group_open, new_group_key, true);
         s_core_group_reveal = group;
         s_core_import_should_close = true;
     } else if (s_core_fetch_origin == kCoreFetchManage && s_core_import_group == group) {
@@ -6305,7 +6340,35 @@ static bool start_core_batch(const fcae_core_test::Press& press,
 /// so a row never offers a second test of a config while one is already running.
 static bool test_press_covers(fcae_core_test::TestDomain domain, fcae_core_test::TestScope scope,
                               int64_t id, int group) {
+    // A subscription's Test button stands for every saved config in that
+    // group, in either list (both lists test a group through the same Core
+    // rows). It is covered while any row of the group is still owed by a
+    // press in either domain -- a row's Test, the group's own Test, a Test All
+    // over the library, or a protocol Test All that includes the saved routes.
+    // Comparing the group index with the owed row numbers (which are unrelated)
+    // used to grey the wrong groups or none at all.
+    if (scope == fcae_core_test::TestScope::Group &&
+        domain == fcae_core_test::TestDomain::Core) {
+        if (id < 0) return false;
+        for (size_t row = 0; row < g_app.core_configs.size(); ++row) {
+            if (g_app.core_configs[row].group != (int)id) continue;
+            if (fcae_core_test::covers(fcae_core_test::TestDomain::Core,
+                                       fcae_core_test::TestScope::One,
+                                       (int64_t)row, (int)id))
+                return true;
+            if (fcae_core_test::covers(fcae_core_test::TestDomain::Protocol,
+                                       fcae_core_test::TestScope::One,
+                                       kCoreTransportBase + (int64_t)row))
+                return true;
+        }
+        return false;
+    }
     if (fcae_core_test::covers(domain, scope, id, group)) return true;
+    if (scope == fcae_core_test::TestScope::All) {
+        // Test All stays live behind a row or group press and queues; only its
+        // own all-list press covers it (handled by covers() above).
+        return false;
+    }
     if (scope != fcae_core_test::TestScope::One) return false;
     if (domain == fcae_core_test::TestDomain::Core)
         return fcae_core_test::covers(fcae_core_test::TestDomain::Protocol,
@@ -6407,7 +6470,9 @@ bool ui_core_group_save(int group, const std::string& raw_url, const std::string
     const std::string url=trim_subscription_text(raw_url);
     if (url.empty() || url.size()>4096 || name.size()>kMaxCoreConfigName) { error="Enter a valid URL and a group name of at most 48 bytes."; return false; }
     auto& entry=g_app.core_groups[(size_t)group];
+    const std::string old_key = core_group_state_key(entry);
     entry.name=core_group_auto_name(name,{},url,group); entry.url=url;
+    transfer_core_group_state(old_key, core_group_state_key(entry));
     ui_save_config(); error.clear(); return true;
 }
 bool ui_core_group_remove(int group, std::string& error) {
@@ -6812,8 +6877,10 @@ static void render_core_subscription_import() {
         core_button_tooltip(save, "Keep the name and URL as written here without downloading anything.");
         if (save) {
             AppState::CoreGroupEntry& group = g_app.core_groups[(size_t)s_core_import_group];
+            const std::string old_key = core_group_state_key(group);
             group.url = trim_subscription_text(s_core_import_url);
             group.name = core_group_auto_name(s_core_import_name, {}, group.url, s_core_import_group);
+            transfer_core_group_state(old_key, core_group_state_key(group));
             snprintf(s_core_import_name, sizeof(s_core_import_name), "%s", group.name.c_str());
             snprintf(s_core_import_url, sizeof(s_core_import_url), "%s", group.url.c_str());
             set_core_import_status(false, false, "Saved.");
@@ -6936,6 +7003,7 @@ static void core_config_row(int i, int& edit_row, int& remove_row) {
 static bool core_group_header(int g, int& refresh_group, int& manage_group) {
     const ImGuiStyle& style = ImGui::GetStyle();
     const AppState::CoreGroupEntry& group = g_app.core_groups[(size_t)g];
+    const std::string state_key = core_group_state_key(group);
     const int count = core_group_size(g);
     const std::string name = group.name.empty() ? "(unnamed group)" : group.name;
     char count_text[32];
@@ -6952,12 +7020,12 @@ static bool core_group_header(int g, int& refresh_group, int& manage_group) {
     ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.13f, 0.18f, 0.27f, 1.0f));
     ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(0.17f, 0.24f, 0.36f, 1.0f));
     ImGui::PushStyleColor(ImGuiCol_HeaderActive, ImVec4(0.21f, 0.31f, 0.45f, 1.0f));
-    ImGui::SetNextItemOpen(s_core_group_open[(size_t)g] != 0, ImGuiCond_Always);
+    ImGui::SetNextItemOpen(core_group_expanded(s_core_group_open, state_key), ImGuiCond_Always);
     const bool open = ImGui::TreeNodeEx("##header", ImGuiTreeNodeFlags_Framed
         | ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_AllowOverlap);
     ImGui::PopStyleColor(3);
     const bool bar_hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip);
-    s_core_group_open[(size_t)g] = open ? 1 : 0;
+    set_core_group_expanded(s_core_group_open, state_key, open);
 
     ImGui::SameLine();
     const float name_room = std::max(0.0f, row_x + row_avail - (compact ? 0.0f : buttons_width + style.ItemSpacing.x) - ImGui::GetCursorPosX());
@@ -6983,13 +7051,14 @@ static bool core_group_header(int g, int& refresh_group, int& manage_group) {
     // way. A saved config row answers with its own position and its group, so a
     // group press and a whole-list press both cover it.
     ImGui::BeginDisabled(count == 0 ||
-        fcae_core_test::covers(fcae_core_test::TestDomain::Core,
-                               fcae_core_test::TestScope::Group, g, g));
+        test_press_covers(fcae_core_test::TestDomain::Core,
+                          fcae_core_test::TestScope::Group, g, g));
     const bool test_pressed=fcae::SmallButton("Test");
 #if defined(FCAE_UI_TESTING)
     if (g==0) { const ImVec2 a=ImGui::GetItemRectMin(), b=ImGui::GetItemRectMax(); s_preview_group_button=ImVec4(a.x,a.y,b.x,b.y); }
 #endif
-    if (test_pressed && ui_core_test_group(g)) s_core_group_open[(size_t)g] = 1;
+    if (test_pressed && ui_core_test_group(g))
+        set_core_group_expanded(s_core_group_open, state_key, true);
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
         button_hovered=true;
@@ -7023,8 +7092,6 @@ static bool core_group_header(int g, int& refresh_group, int& manage_group) {
 /// group under a header that opens it, refreshes it and manages it.
 static void render_core_library() {
     const ImGuiStyle& style = ImGui::GetStyle();
-    if (s_core_group_open.size() != g_app.core_groups.size())
-        s_core_group_open.resize(g_app.core_groups.size(), 0);
     // The buttons under the list and the count beside them, on as many rows
     // as the dialog's width makes of them: one on a desktop, two on a phone.
     // Worked out before the list is drawn, because the list takes what they
@@ -7146,7 +7213,7 @@ static void render_core_library() {
     // including the rows that already have a number, so it queues behind
     // whatever is running and re-measures every one of them.
     ImGui::BeginDisabled(g_app.core_configs.empty() ||
-        fcae_core_test::covers(fcae_core_test::TestDomain::Core, fcae_core_test::TestScope::All, 0));
+        test_press_covers(fcae_core_test::TestDomain::Core, fcae_core_test::TestScope::All, 0));
     if (fcae::Button("Test All")) {
         // Every config's own position, in the order core_test_batch() lists them.
         std::vector<int64_t> rows;
@@ -7420,11 +7487,11 @@ static void render_protocol_editor() {
                         ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
                     protocol_group_surface = true;
                     const std::string& group_name = g_app.core_groups[(size_t)group].name;
+                    const std::string group_key = core_group_state_key(g_app.core_groups[(size_t)group]);
                     const int group_configs = ui_core_group_config_count(group);
-                    if (s_protocol_group_open.size() != g_app.core_groups.size())
-                        s_protocol_group_open.resize(g_app.core_groups.size(), 0);
 #if defined(FCAE_UI_TESTING)
-                    if (s_preview_protocol_routes) s_protocol_group_open[(size_t)group] = 1;
+                    if (s_preview_protocol_routes)
+                        set_core_group_expanded(s_protocol_group_open, group_key, true);
 #endif
                     // The group as the saved-configs list draws it: one framed
                     // bar carrying the name and its Test button, the name
@@ -7441,11 +7508,11 @@ static void render_protocol_editor() {
                     ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.13f, 0.18f, 0.27f, 1.0f));
                     ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(0.17f, 0.24f, 0.36f, 1.0f));
                     ImGui::PushStyleColor(ImGuiCol_HeaderActive, ImVec4(0.21f, 0.31f, 0.45f, 1.0f));
-                    ImGui::SetNextItemOpen(s_protocol_group_open[(size_t)group] != 0, ImGuiCond_Always);
+                    ImGui::SetNextItemOpen(core_group_expanded(s_protocol_group_open, group_key), ImGuiCond_Always);
                     group_open = ImGui::TreeNodeEx("##header", ImGuiTreeNodeFlags_Framed
                         | ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_AllowOverlap);
                     ImGui::PopStyleColor(3);
-                    s_protocol_group_open[(size_t)group] = group_open ? 1 : 0;
+                    set_core_group_expanded(s_protocol_group_open, group_key, group_open);
                     ImGui::SameLine();
                     const float name_room = std::max(0.0f, row_x + row_avail
                         - (compact ? 0.0f : buttons_width + style.ItemSpacing.x) - ImGui::GetCursorPosX());
@@ -7453,14 +7520,14 @@ static void render_protocol_editor() {
                     if (!compact) ImGui::SameLine(row_x + row_avail - buttons_width);
                     else ImGui::SameLine();
                     ImGui::BeginDisabled(group_configs == 0 ||
-                        fcae_core_test::covers(fcae_core_test::TestDomain::Core,
-                                               fcae_core_test::TestScope::Group, group, group));
+                        test_press_covers(fcae_core_test::TestDomain::Core,
+                                          fcae_core_test::TestScope::Group, group, group));
                     const bool pressed = fcae::SmallButton("Test");
                     ImGui::EndDisabled();
                     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                         UiText::Tooltip("%s", group_test_tooltip(group_configs, group_name.c_str()));
                     if (pressed && ui_core_test_group(group)) {
-                        s_protocol_group_open[(size_t)group] = 1;
+                        set_core_group_expanded(s_protocol_group_open, group_key, true);
                         group_open = true;
                     }
                     ImGui::PopID();

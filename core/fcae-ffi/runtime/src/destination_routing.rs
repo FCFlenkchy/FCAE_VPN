@@ -592,6 +592,11 @@ mod tests {
     fn a_native_policy_keeps_every_guard_of_the_device() {
         let mut cfg = SessionConfig::default();
         cfg.tun.engine = TunEngine::SingBox;
+        // The test exercises the rule compiler, not the machine's current best
+        // egress interface. Name a tunnel that is not a real adapter so a VPN
+        // left running on the developer's machine cannot make the egress guard
+        // refuse this unit test.
+        cfg.tun.name = "FCAE_VPN_unit_test_unused".into();
         for mode in [1, 2] {
             cfg.destinations = Some(policy(mode));
             assert!(uses_native(&cfg));
