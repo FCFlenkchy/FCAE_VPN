@@ -154,7 +154,7 @@ public:
         ImGui::SetNextWindowSizeConstraints(ImVec2(1, 1), room);
         // No close box in the title bar: like every other dialog, this one is
         // left by its Close button.
-        if (!fcae_fullscreen_modal(title, nullptr, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize, true)) return;
+        if (!fcae_fullscreen_modal(title, nullptr, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize)) return;
         if (inventory_stale_) {
             inventory_stale_ = false;
             loading_apps_ = true;

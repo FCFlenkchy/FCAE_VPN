@@ -2,19 +2,17 @@
 #include "imgui.h"
 #include <algorithm>
 
-// Explicit screens fill the work area; on narrow screens dialogs do too.
-// On desktop it remains a centered modal, using the caller's requested size.
+// Every dialog fills the work area: one surface on a desktop and a phone
+// alike, so a dialog is read and controlled the same way everywhere.
 inline bool fcae_fullscreen_modal(const char* name, bool* open = nullptr,
-                                  ImGuiWindowFlags flags = 0, bool screen = false) {
+                                  ImGuiWindowFlags flags = 0) {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    if (screen || viewport->WorkSize.x < 600.0f) {
-        const ImVec2 size(std::max(1.0f, viewport->WorkSize.x),
-                          std::max(1.0f, viewport->WorkSize.y));
-        ImGui::SetNextWindowPos(viewport->WorkPos, ImGuiCond_Always);
-        ImGui::SetNextWindowSize(size, ImGuiCond_Always);
-        ImGui::SetNextWindowSizeConstraints(size, size);
-        flags &= ~ImGuiWindowFlags_AlwaysAutoResize;
-    }
+    const ImVec2 size(std::max(1.0f, viewport->WorkSize.x),
+                      std::max(1.0f, viewport->WorkSize.y));
+    ImGui::SetNextWindowPos(viewport->WorkPos, ImGuiCond_Always);
+    ImGui::SetNextWindowSize(size, ImGuiCond_Always);
+    ImGui::SetNextWindowSizeConstraints(size, size);
+    flags &= ~ImGuiWindowFlags_AlwaysAutoResize;
     // UI surface opacity controls the page, not a dialog covering that page.
     // Preserve a dialog's chosen colour (e.g. connection error) but make its
     // body and title opaque so controls cannot blend with the wallpaper.

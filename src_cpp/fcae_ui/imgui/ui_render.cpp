@@ -6290,6 +6290,29 @@ static bool start_core_batch(const fcae_core_test::Press& press,
     return true;
 }
 
+/// Whether a running or queued press is measuring what this button would test.
+///
+/// The library and the protocol dialog each carry a Test button for the same
+/// saved config -- the same row in two numberings -- and both replace the one
+/// number shown for it. A press made in either list greys the button in both,
+/// so a row never offers a second test of a config while one is already running.
+static bool test_press_covers(fcae_core_test::TestDomain domain, fcae_core_test::TestScope scope,
+                              int64_t id, int group) {
+    if (fcae_core_test::covers(domain, scope, id, group)) return true;
+    if (scope != fcae_core_test::TestScope::One) return false;
+    if (domain == fcae_core_test::TestDomain::Core)
+        return fcae_core_test::covers(fcae_core_test::TestDomain::Protocol,
+                                      fcae_core_test::TestScope::One, kCoreTransportBase + id);
+    if (id >= kCoreTransportBase) {
+        const int64_t row = id - kCoreTransportBase;
+        if (row < 0 || (size_t)row >= g_app.core_configs.size()) return false;
+        return fcae_core_test::covers(fcae_core_test::TestDomain::Core,
+                                      fcae_core_test::TestScope::One, row,
+                                      g_app.core_configs[(size_t)row].group);
+    }
+    return false;
+}
+
 /// A Test button that greys only when the running press covers it.
 ///
 /// `scope`/`id`/`group` are the button's own position, so the gate is exactly as
@@ -6299,7 +6322,7 @@ static bool start_core_batch(const fcae_core_test::Press& press,
 static bool test_small_button(fcae_core_test::TestDomain domain, fcae_core_test::TestScope scope,
                               int64_t id = 0, int group = -1, const char* label = "Test",
                               bool blocked = false) {
-    ImGui::BeginDisabled(blocked || fcae_core_test::covers(domain, scope, id, group));
+    ImGui::BeginDisabled(blocked || test_press_covers(domain, scope, id, group));
     const bool pressed = fcae::SmallButton(label);
     ImGui::EndDisabled();
     return pressed;
@@ -6309,7 +6332,7 @@ static bool test_small_button(fcae_core_test::TestDomain domain, fcae_core_test:
 static bool test_button(fcae_core_test::TestDomain domain, fcae_core_test::TestScope scope,
                         int64_t id = 0, int group = -1, const char* label = "Test",
                         bool blocked = false) {
-    ImGui::BeginDisabled(blocked || fcae_core_test::covers(domain, scope, id, group));
+    ImGui::BeginDisabled(blocked || test_press_covers(domain, scope, id, group));
     const bool pressed = fcae::Button(label);
     ImGui::EndDisabled();
     return pressed;
@@ -7180,7 +7203,7 @@ static void render_core_configs() {
     // setting; the saved-config list contains important controls and text.
     ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(17.0f/255, 22.0f/255, 33.0f/255, 1.0f));
     ImGui::PushStyleColor(ImGuiCol_TitleBgActive, ImVec4(0.04f, 0.07f, 0.11f, 1.0f));
-    if (!fcae_fullscreen_modal(kTitle, nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_HorizontalScrollbar, true)) {
+    if (!fcae_fullscreen_modal(kTitle, nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_HorizontalScrollbar)) {
         ImGui::PopStyleColor(2);
         return;
     }

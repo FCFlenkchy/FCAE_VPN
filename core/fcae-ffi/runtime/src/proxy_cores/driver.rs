@@ -18,6 +18,14 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 const READY_TIMEOUT: Duration = Duration::from_secs(20);
 const POLL: Duration = Duration::from_millis(250);
+/// The Go start call's own bound. It parses the config and binds listeners, so
+/// it is given the same patience as readiness -- and a shim that wedges must
+/// not hold the caller forever.
+const START_TIMEOUT: Duration = Duration::from_secs(20);
+/// The Go stop joins the core's goroutines. A core that will not die is left to
+/// finish on its own after this, the same thing a timed-out
+/// [`BackendHandle::stop`] await does.
+const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
 
 /// The C entry points a core's shim exports from the shared Go archive.
@@ -378,9 +386,17 @@ async fn start_impl<D: Dialect>(cx: &BackendContext, session: bool) -> CoreResul
         handle: Arc::clone(&handle_slot),
         armed: true,
     };
-    let started = started.await.map_err(|_| {
-        CoreError::Internal(format!("the {} start ended without answering", D::DISPLAY))
-    })?;
+    // The start thread is owned by `owner` and what it started is stopped
+    // off-thread when the owner is dropped, so walking away from a wedged
+    // start costs no core -- and never costs the caller its thread.
+    let started = match tokio::time::timeout(START_TIMEOUT, started).await {
+        Ok(answered) => answered.map_err(|_| {
+            CoreError::Internal(format!("the {} start ended without answering", D::DISPLAY))
+        })?,
+        Err(_) => {
+            return Err(CoreError::Timeout(START_TIMEOUT));
+        }
+    };
     let handle = match started {
         // A shim that claims success without a handle would leave an instance
         // nothing here can stop; the session teardown's `stop_all` is what picks
@@ -1698,19 +1714,28 @@ impl BackendHandle for Running {
 impl Running {
     /// Stop the core and record that this handle asked for it, so its [`Drop`]
     /// does not stop it twice.
+    ///
+    /// Bounded on both paths: the Go stop joins the core's goroutines and can
+    /// wedge on one that never finishes. A stop that has not returned within
+    /// [`STOP_TIMEOUT`] is left running on its own -- the same semantics as
+    /// [`BackendHandle::stop`]'s timed-out await -- so a core that will not die
+    /// holds neither the test batch nor the session teardown.
     async fn halt(&self) {
         if !self.stopping.swap(true, Ordering::SeqCst) {
             let ffi = self.ffi;
             let handle = self.handle;
             let backend = self.backend;
-            let _ = tokio::task::spawn_blocking(move || {
+            let stop = tokio::task::spawn_blocking(move || {
                 unsafe { (ffi.stop)(handle) };
                 retire_live(backend, handle);
-            })
-            .await;
+            });
+            if tokio::time::timeout(STOP_TIMEOUT, stop).await.is_err() {
+                log::warn!("[core] stop of {handle} did not return within {}s; left to finish on its own", STOP_TIMEOUT.as_secs());
+            }
         } else {
             // Another stop owns the native work, including registry cleanup.
-            while self.alive() {
+            let deadline = tokio::time::Instant::now() + STOP_TIMEOUT;
+            while self.alive() && tokio::time::Instant::now() < deadline {
                 tokio::time::sleep(POLL).await;
             }
         }

@@ -2623,6 +2623,10 @@ unsafe fn core_test_profile(text: *const c_char, backend: i32, out_ms: *mut u32)
             FcaeBackend::Mihomo => rt.block_on(fcae_runtime::proxy_cores::test_saved_profile::<fcae_bridge_mihomo::MihomoDialect>(backend, profile, upstream)),
             _ => Err(CoreError::BackendUnavailable("selected test core")),
         };
+        // The runtime is the test's own and nothing may outlive this call: a
+        // stop left running by a bounded halt is abandoned here, where dropping
+        // the runtime would block the test thread until it finished.
+        rt.shutdown_background();
         if let Some(ms) = result? { *out_ms = ms; }
         Ok(())
     })
