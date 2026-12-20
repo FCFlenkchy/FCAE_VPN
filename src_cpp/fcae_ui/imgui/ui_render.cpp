@@ -917,17 +917,24 @@ void ui_request_redraw() {
 #if defined(ANDROID)
     if (!g_app.redraw_requested.exchange(true)) android_ui_wake();
 #else
-    g_app.redraw_requested.store(true);
-#endif
+    // One wake per pending request: ui_frame() consumes the flag when a frame
+    // starts, so a burst of engine log lines cannot flood the queue with
+    // wake-ups. A window hidden to the tray builds no frame and keeps the flag
+    // set, so after the first wake it stays parked on its idle timeout until
+    // something real arrives -- a tray message, or the visibility change that
+    // restores it.
+    if (!g_app.redraw_requested.exchange(true)) {
 #ifdef _WIN32
-    if (auto window = reinterpret_cast<HWND>(s_ui_window.load())) PostMessageW(window, WM_NULL, 0, 0);
+        if (auto window = reinterpret_cast<HWND>(s_ui_window.load())) PostMessageW(window, WM_NULL, 0, 0);
 #elif defined(__linux__) && !defined(ANDROID)
-    // glfwPostEmptyEvent() is safe from any thread and wakes whichever window
-    // the host wait is parked on; the stored handle only decides whether a host
-    // has registered at all, so the value itself is deliberately unused.
-    // macOS renders through Metal: AppKit may only be poked from the main
-    // thread, so that host bounds its wait instead.
-    if (s_ui_window.load() != 0) glfwPostEmptyEvent();
+        // glfwPostEmptyEvent() is safe from any thread and wakes whichever window
+        // the host wait is parked on; the stored handle only decides whether a host
+        // has registered at all, so the value itself is deliberately unused.
+        // macOS renders through Metal: AppKit may only be poked from the main
+        // thread, so that host bounds its wait instead.
+        if (s_ui_window.load() != 0) glfwPostEmptyEvent();
+#endif
+    }
 #endif
 }
 
