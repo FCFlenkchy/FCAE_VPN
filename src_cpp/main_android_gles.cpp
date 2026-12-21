@@ -18,9 +18,8 @@
 #include <GLES3/gl3.h>
 #include <jni.h>
 #include <android/log.h>
-#include <codecvt>
-#include <locale>
 #include <memory>
+#include <stdexcept>
 
 
 namespace {
@@ -105,10 +104,83 @@ private:
     bool attached = false;
 };
 
+// Strict UTF-8 <-> UTF-16, hand-rolled: std::wstring_convert and
+// std::codecvt_utf8_utf16 are deprecated in C++17, and JNI's string accessors
+// are no substitute -- they speak Modified UTF-8, which encodes U+0000 and
+// supplementary characters differently and would corrupt both directions.
+// Malformed input raises std::range_error, exactly like the codecvt
+// conversions these replace.
+static std::u16string utf8_to_utf16(const std::string& text) {
+    std::u16string out;
+    out.reserve(text.size());
+    for (size_t i = 0; i < text.size();) {
+        const unsigned char lead = (unsigned char)text[i];
+        uint32_t cp = 0;
+        size_t trail = 0;
+        if (lead < 0x80) cp = lead;
+        else if ((lead & 0xE0) == 0xC0) { cp = lead & 0x1F; trail = 1; }
+        else if ((lead & 0xF0) == 0xE0) { cp = lead & 0x0F; trail = 2; }
+        else if ((lead & 0xF8) == 0xF0) { cp = lead & 0x07; trail = 3; }
+        else throw std::range_error("invalid UTF-8");
+        if (i + trail >= text.size()) throw std::range_error("invalid UTF-8");
+        for (size_t k = 1; k <= trail; ++k) {
+            const unsigned char cont = (unsigned char)text[i + k];
+            if ((cont & 0xC0) != 0x80) throw std::range_error("invalid UTF-8");
+            cp = (cp << 6) | (cont & 0x3F);
+        }
+        // Overlong forms, surrogate code points and anything past U+10FFFF
+        // are not UTF-8.
+        if ((trail == 1 && cp < 0x80) || (trail == 2 && cp < 0x800) ||
+            (trail == 3 && cp < 0x10000) || (cp >= 0xD800 && cp <= 0xDFFF) ||
+            cp > 0x10FFFF)
+            throw std::range_error("invalid UTF-8");
+        if (cp < 0x10000) {
+            out.push_back((char16_t)cp);
+        } else {
+            cp -= 0x10000;
+            out.push_back((char16_t)(0xD800 + (cp >> 10)));
+            out.push_back((char16_t)(0xDC00 + (cp & 0x3FF)));
+        }
+        i += trail + 1;
+    }
+    return out;
+}
+
+static std::string utf16_to_utf8(const std::u16string& text) {
+    std::string out;
+    out.reserve(text.size() * 3);
+    for (size_t i = 0; i < text.size(); ++i) {
+        uint32_t cp = (uint16_t)text[i];
+        if (cp >= 0xD800 && cp <= 0xDBFF) {
+            if (i + 1 >= text.size()) throw std::range_error("invalid UTF-16");
+            const uint32_t low = (uint16_t)text[i + 1];
+            if (low < 0xDC00 || low > 0xDFFF) throw std::range_error("invalid UTF-16");
+            cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+            ++i;
+        } else if (cp >= 0xDC00 && cp <= 0xDFFF) {
+            throw std::range_error("invalid UTF-16");
+        }
+        if (cp < 0x80) out.push_back((char)cp);
+        else if (cp < 0x800) {
+            out.push_back((char)(0xC0 | (cp >> 6)));
+            out.push_back((char)(0x80 | (cp & 0x3F)));
+        } else if (cp < 0x10000) {
+            out.push_back((char)(0xE0 | (cp >> 12)));
+            out.push_back((char)(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back((char)(0x80 | (cp & 0x3F)));
+        } else {
+            out.push_back((char)(0xF0 | (cp >> 18)));
+            out.push_back((char)(0x80 | ((cp >> 12) & 0x3F)));
+            out.push_back((char)(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back((char)(0x80 | (cp & 0x3F)));
+        }
+    }
+    return out;
+}
+
 jstring java_string(JNIEnv* env, const std::string& text) {
-    std::wstring_convert<std::codecvt_utf8_utf16<char16_t>, char16_t> converter;
     try {
-        const auto utf16 = converter.from_bytes(text);
+        const std::u16string utf16 = utf8_to_utf16(text);
         return env->NewString(reinterpret_cast<const jchar*>(utf16.data()), static_cast<jsize>(utf16.size()));
     } catch (const std::range_error&) {
         return env->NewStringUTF("Invalid UTF-8 text");
@@ -120,8 +192,7 @@ std::string native_string(JNIEnv* env, jstring value) {
     if (!data) return {};
     std::u16string utf16(reinterpret_cast<const char16_t*>(data), env->GetStringLength(value));
     env->ReleaseStringChars(value, data);
-    std::wstring_convert<std::codecvt_utf8_utf16<char16_t>, char16_t> converter;
-    try { return converter.to_bytes(utf16); }
+    try { return utf16_to_utf8(utf16); }
     catch (const std::range_error&) { return {}; }
 }
 

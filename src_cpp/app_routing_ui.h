@@ -90,7 +90,8 @@ public:
     void renderer_open() { ensure_loaded(); if(inventory_ && !loading_apps_){loading_apps_=true;command_("appsLoad", "");} }
     UiAppRoutingSnapshot renderer_snapshot() const {
         UiAppRoutingSnapshot out;out.loaded=loaded_;out.editable=editable_;out.loading=loading_apps_;out.draft_only=draft_only_;out.mode=mode_;out.message=inventory_status_.empty()?capability_reason_:inventory_status_;
-        for(const auto& app:apps_)out.apps.push_back({app.id,app.label,app.search,selected_.count(app.id)!=0});return out;
+        for(const auto& app:apps_)out.apps.push_back({app.id,app.label,app.search,selected_.count(app.id)!=0});
+        return out;
     }
     bool renderer_mode(int mode) { if(!loaded_||!editable_||mode<0||mode>2||!(allowed_modes_&(1u<<mode)))return false;mode_=mode;save();return true; }
     bool renderer_toggle(const std::string& id) {

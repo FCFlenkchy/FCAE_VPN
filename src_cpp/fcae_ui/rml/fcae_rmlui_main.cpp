@@ -31,7 +31,6 @@
 
 extern "C" void fcae_ui_diagnostic(uint32_t event, uint32_t value);
 #include "ui_render.h"
-#include "fcae_ui/shared/profile_test_ui_state.h"
 #include "fcae_rmlui_host.h"
 #include "fcae_ui_layer.h"
 #include "fcae_rmlui_settings.h"
@@ -138,15 +137,9 @@ void BuildModeMenu(Rml::ElementDocument* document);
 void BuildTransportDialog(Rml::ElementDocument* document);
 void UpdateTransportLine(Rml::ElementDocument* document);
 
-/// The `disabled` attribute a Test button carries while a press covers it.
-/// Declared up here because the rows that build those buttons sit above it.
-const char* test_gated_attr(bool covered);
-
-/// Starts a core-config batch and remembers which row each entry is, so a row's
-/// button comes back as its own number lands -- the same helper the Dear ImGui
-/// page uses, so the two layers cannot drift apart on when a row ungates.
-bool start_core_batch(const fcae_core_test::Press& press,
-                      std::vector<fcae_core_test::Config> jobs,
+/// Starts a core-config batch over the rows it measures -- the same helper the
+/// Dear ImGui page uses, so the two layers cannot drift apart.
+bool start_core_batch(std::vector<fcae_core_test::Config> jobs,
                       const std::vector<int64_t>& rows);
 
 /// Pins the panel to its last line. The panel is rebuilt whole whenever a line
@@ -1081,7 +1074,8 @@ class DestinationSettings : public Rml::EventListener {
             std::string label="Invalid saved rule";
             if(c!=std::string::npos) {
                 auto target=values[i].substr(c+1), ports=values[i].substr(b+1,c-b-1), proto=values[i].substr(a+1,b-a-1);
-                if(target.empty())target="All destinations"; if(ports.empty())ports="all ports";
+                if(target.empty())target="All destinations";
+                if(ports.empty())ports="all ports";
                 if(proto=="both")proto="TCP + UDP"; else if(proto=="tcp")proto="TCP"; else if(proto=="udp")proto="UDP";
                 label=target+" · "+ports+" · "+proto;
             }
@@ -1443,9 +1437,7 @@ public:
                     markup += "<span class=\"core-config-result\">" + Rml::String(std::to_string(result.ms)) + "ms</span>";
             }
             const Rml::String index=std::to_string(i);
-            markup += "</div><button data-core-test=\"" + index + "\"" +
-                test_gated_attr(fcae_core_test::covers(fcae_core_test::TestDomain::Core,
-                    fcae_core_test::TestScope::One, i, entry.group)) + ">Test</button> ";
+            markup += "</div><button data-core-test=\"" + index + "\">Test</button> ";
             markup += "<button data-core-edit=\"" + index + "\">Edit</button> ";
             markup += "<button data-core-remove=\"" + index + "\">Remove</button>";
             if (tested && !result.error.empty()) {
@@ -1468,13 +1460,11 @@ public:
             const Rml::String index=std::to_string(group);
             const bool open=expanded_core_groups.count(item.name)!=0;
             markup += "<div class=\"core-group\">";
-            // A group with nothing in it has nothing to test; what a running
-            // press does to the button is decided by covers() below.
+            // A group with nothing in it has nothing to test.
             const bool can_test=count>0;
             markup += "<div class=\"core-group-header\"><button class=\"core-group-toggle\" data-group-toggle=\""+index+"\" aria-expanded=\""+(open?"true":"false")+"\"><span class=\"core-group-chevron\">"+(open?"v":">")+"</span><span class=\"core-group-name\">"+name+"</span><span class=\"core-group-count\">"+std::to_string(count)+(count==1?" config":" configs")+"</span></button>";
             markup += "<div class=\"core-group-actions\"><button data-group-test=\""+index+"\""+
-                (can_test ? test_gated_attr(fcae_core_test::covers(fcae_core_test::TestDomain::Core,
-                    fcae_core_test::TestScope::Group, (int64_t)group, (int)group)) : " disabled=\"disabled\"")+">Test</button> ";
+                (can_test ? "" : " disabled=\"disabled\"")+">Test</button> ";
             markup += "<button data-group-refresh=\""+index+"\">Refresh</button> <button data-group-edit=\""+index+"\">Edit</button></div></div>";
             if (open) {
                 for(size_t i=0; i<g_app.core_configs.size(); ++i) if(g_app.core_configs[i].group==(int)group) append_row(i);
@@ -1508,7 +1498,9 @@ public:
     UpdateDialog& UpdateDialogHost() { return update_dialog; }
 
     void SyncAppRouting() {
-        if(!document)return; auto* overlay=document->GetElementById("app-route-overlay");if(!overlay||overlay->IsClassSet("hidden"))return;
+        if(!document)return;
+        auto* overlay=document->GetElementById("app-route-overlay");
+        if(!overlay||overlay->IsClassSet("hidden"))return;
         auto state=ui_app_routing_snapshot();
         auto esc=[](const std::string& v){std::string o;for(char c:v){if(c=='&')o+="&amp;";else if(c=='<')o+="&lt;";else if(c=='>')o+="&gt;";else o+=c;}return o;};
         if(auto* draft=document->GetElementById("app-route-draft")) draft->SetClass("hidden", !state.draft_only);
@@ -1520,7 +1512,8 @@ public:
         auto* input=dynamic_cast<Rml::ElementFormControl*>(document->GetElementById("app-route-search"));std::string query=input?input->GetValue().c_str():"";for(char& c:query)if(c>='A'&&c<='Z')c+='a'-'A';
         std::string html;size_t shown=0;std::vector<std::string> ids(state.apps.size());
         for(size_t i=0;i<state.apps.size();++i){const auto& app=state.apps[i];std::string key=app.search+"\n"+app.id;for(char& c:key)if(c>='A'&&c<='Z')c+='a'-'A';if(!query.empty()&&key.find(query)==std::string::npos)continue;if(shown++>=200)break;ids[i]=app.id;html+="<div class=\"ur-account\"><span>"+esc(app.label.empty()?app.id:app.label)+"</span><button data-app-toggle=\""+std::to_string(i)+"\""+(state.editable?"":" disabled=\"disabled\"")+">"+(app.selected?"Selected":"Select")+"</button></div>";}
-        if(shown>200)html+="<span class=\"dialog-hint\">More results: refine your search.</span>";if(html.empty()&&!state.loading)html="<span class=\"dialog-hint\">No matching apps.</span>";
+        if(shown>200)html+="<span class=\"dialog-hint\">More results: refine your search.</span>";
+        if(html.empty()&&!state.loading)html="<span class=\"dialog-hint\">No matching apps.</span>";
         if(auto* list=document->GetElementById("app-route-list"))if(list->GetInnerRML()!=html){list->SetInnerRML(html);app_route_rendered_ids=std::move(ids);}
     }
 
@@ -1544,7 +1537,9 @@ public:
     }
 
     void SyncFirefox() {
-        if(!document)return; auto* overlay=document->GetElementById("fx-overlay");if(!overlay||overlay->IsClassSet("hidden"))return;
+        if(!document)return;
+        auto* overlay=document->GetElementById("fx-overlay");
+        if(!overlay||overlay->IsClassSet("hidden"))return;
         auto state=ui_firefox_snapshot();
         auto esc=[](const std::string& v){std::string o;for(char c:v){if(c=='&')o+="&amp;";else if(c=='<')o+="&lt;";else if(c=='>')o+="&gt;";else if(c=='\"')o+="&quot;";else o+=c;}return o;};
         if(fx_auth_waiting && !state.busy) {
@@ -2101,7 +2096,8 @@ private:
             else { attempted=false; for(auto* e=clicked;e && e->GetId()!="ur-accounts";e=e->GetParentNode()) {
                 bool select=e->HasAttribute("data-ur-select"),remove=e->HasAttribute("data-ur-remove"),usage=e->HasAttribute("data-ur-usage"); if(!select&&!remove&&!usage)continue;
                 int index=e->GetAttribute<int>(select?"data-ur-select":remove?"data-ur-remove":"data-ur-usage",-1);attempted=true;
-                if(index>=0 && (size_t)index<ur_rendered_ids.size())ok=ui_ur_command(select?"select":remove?"remove":"usage",ur_rendered_ids[(size_t)index]);break;
+                if(index>=0 && (size_t)index<ur_rendered_ids.size())ok=ui_ur_command(select?"select":remove?"remove":"usage",ur_rendered_ids[(size_t)index]);
+                break;
             }}
             if(attempted){if(ok && (id=="ur-login" || id=="ur-code-login" || id=="ur-verify"))ur_auth_waiting=true;if(!ok)ui_ur_feedback("Cannot start request. Check the fields or wait for the current request.");event.StopPropagation();return;}
         }
@@ -2143,22 +2139,16 @@ private:
             if (id == "core-config-close" || (id == "core-config-overlay")) { overlay->SetClass("hidden", true); event.StopPropagation(); return; }
             if (id == "core-test-all") {
                 // The same press the Dear ImGui page makes: the whole list
-                // again, rows with a number included. Each row's button comes
-                // back as its own number lands.
+                // again, rows with a number included. The rows are marked and,
+                // if the engine refuses the batch, restored by start_core_batch.
                 std::vector<fcae_core_test::Config> tests;
                 std::vector<int64_t> rows;
                 for (size_t i = 0; i < g_app.core_configs.size(); ++i) {
                     auto& entry = g_app.core_configs[i];
                     tests.push_back({AppState::core_backend_id(entry.backend), entry.text});
                     rows.push_back((int64_t)i);
-                    // The row's old number goes now, so the press is visible from
-                    // its first frame instead of looking like it did nothing.
-                    entry.last_test_ms = -2;
-                    fcae_core_test::put({AppState::core_backend_id(entry.backend), entry.text}, {-2, {}});
                 }
-                start_core_batch(
-                    {fcae_core_test::TestDomain::Core, fcae_core_test::TestScope::All, 0, -1},
-                    std::move(tests), rows);
+                start_core_batch(std::move(tests), rows);
                 event.StopPropagation(); return;
             }
             for (auto* walk=clicked; walk && walk->GetId()!="core-config-list"; walk=walk->GetParentNode()) {
@@ -2202,11 +2192,7 @@ private:
                     int index=walk->GetAttribute<int>("data-core-test", -1);
                     if (index>=0 && (size_t)index<g_app.core_configs.size()) {
                         const auto& entry=g_app.core_configs[(size_t)index];
-                        // The press names the row it covers, so only that row's
-                        // button greys -- unless a group or whole-list press is
-                        // what is running, which the row's own group answers for.
                         start_core_batch(
-                            {fcae_core_test::TestDomain::Core, fcae_core_test::TestScope::One, index, entry.group},
                             {{AppState::core_backend_id(entry.backend),entry.text}}, {index});
                     }
                     event.StopPropagation(); return;
@@ -2852,7 +2838,7 @@ private:
 class TextCommitter : public Rml::EventListener
 {
 public:
-    void Collect(Rml::ElementDocument* document)
+    void Collect(Rml::ElementDocument*)
     {
         for (const Binding& binding : g_bindings)
         {
@@ -2980,50 +2966,15 @@ void BindDocument(Rml::ElementDocument* document)
 // The connect circle and the tunnel button under it. Both are drawn in one
 // colour, so the only thing that changes between states is the word and the
 // half-turn of the ring.
-/// The `disabled` attribute a Test button carries while a press is outstanding,
-/// or nothing at all.
-///
-/// The same rule the Dear ImGui layer follows, and for the same reason: the
-/// button is the state. A press that has been asked for greys its own button
-/// until the last report lands, and no "Testing..." text appears anywhere --
-/// a disabled button over its own name already says it, and two ways of saying
-/// it is one too many.
-///
-/// The rows are markup rebuilt on data changes, so this is also what the
-/// per-frame pass below repaints: a button written into the page while a batch
-/// was running would otherwise stay live after it ended, and one built before a
-/// press would stay live during it.
-const char* test_gated_attr(bool covered)
-{
-    return covered ? " disabled=\"disabled\"" : "";
-}
-
-bool start_core_batch(const fcae_core_test::Press& press,
-                      std::vector<fcae_core_test::Config> jobs,
+bool start_core_batch(std::vector<fcae_core_test::Config> jobs,
                       const std::vector<int64_t>& rows)
 {
     const uint32_t workers = (uint32_t)std::clamp(g_app.test_workers, 0, 32);
-    /// The rows a batch covers, as positions in g_app.core_configs. A core
-    /// result is stored by (backend, profile text) and the callback only says
-    /// which batch entry finished; this turns that entry back into the row
-    /// whose button can come back. The lane owns the context until the batch's
-    /// end report, which is the one report that frees it.
-    struct CoreTestRows {
-        std::vector<int64_t> rows;
-        static void on_result(uint32_t index, uint32_t ms, const char* error, void* user_data) noexcept {
-            auto* context = static_cast<CoreTestRows*>(user_data);
-            if (index != UINT32_MAX && index < context->rows.size())
-                fcae_core_test::arrived(fcae_core_test::TestDomain::Core, context->rows[index]);
-            fcae_core_test::on_result(index, ms, error, nullptr);
-            if (index == UINT32_MAX) delete context;
-        }
-    };
-    auto* context = new CoreTestRows{rows};
-    // Mark the rows as running *before* the press goes in: an engine may
-    // answer synchronously (the test stub does, inside request()), and a mark
+    // Mark the rows as running *before* the batch goes in: an engine may
+    // answer synchronously (the test stub does, inside start()), and a mark
     // written on the way out would overwrite the number that just landed.
-    // A press the lane refuses rolls every mark back, so a row the press never
-    // took keeps the value it had.
+    // A batch the engine refuses rolls every mark back, so a row the press
+    // never took keeps the value it had.
     struct Mark { size_t row; size_t job; long long last_ms; bool has; fcae_core_test::Result prior; };
     std::vector<Mark> marks;
     marks.reserve(jobs.size());
@@ -3039,67 +2990,14 @@ bool start_core_batch(const fcae_core_test::Press& press,
         g_app.core_configs[(size_t)row].last_test_ms = -2;
         fcae_core_test::put(jobs[i], {-2, {}});
     }
-    if (!fcae_core_test::request(press, jobs, workers, rows, &CoreTestRows::on_result, context)) {
+    if (!fcae_core_test::start(jobs, workers)) {
         for (const Mark& m : marks) {
             g_app.core_configs[m.row].last_test_ms = m.last_ms;
             if (m.has) fcae_core_test::put(jobs[m.job], m.prior);
         }
-        delete context;
         return false;
     }
     return true;
-}
-
-/// Keeps every Test button in a document in step with the press state between
-/// the markup rebuilds. Called once a frame; it writes only on a change, so a
-/// page whose state is not moving is not touched at all.
-static void UpdateTestButtons(Rml::ElementDocument* document)
-{
-    // The two Test All buttons are the whole list of their own domain.
-    for (const auto& [id, domain] : {std::pair<const char*, fcae_core_test::TestDomain>{"core-test-all", fcae_core_test::TestDomain::Core},
-                                     {"protocol-test-all", fcae_core_test::TestDomain::Protocol}})
-    {
-        Rml::Element* element = document->GetElementById(id);
-        if (!element) continue;
-        Rml::ElementFormControl* control = dynamic_cast<Rml::ElementFormControl*>(element);
-        const bool covered = fcae_core_test::covers(domain, fcae_core_test::TestScope::All, 0);
-        if (control && control->IsDisabled() != covered) control->SetDisabled(covered);
-    }
-    // QuerySelectorAll fills a list rather than returning one. Each button says
-    // which row it is, and a saved config's row also says which group it is in,
-    // so the same covers() answer the markup uses is available here.
-    Rml::ElementList buttons;
-    document->QuerySelectorAll(buttons, "button[data-core-test], button[data-group-test], button[data-protocol-test], button[data-protocol-group-test]");
-    for (Rml::Element* element : buttons)
-    {
-        Rml::ElementFormControl* control = dynamic_cast<Rml::ElementFormControl*>(element);
-        if (!control) continue;
-        bool covered = false;
-        if (element->HasAttribute("data-core-test")) {
-            const int row = element->GetAttribute<int>("data-core-test", -1);
-            const int group = (row >= 0 && (size_t)row < g_app.core_configs.size())
-                ? g_app.core_configs[(size_t)row].group : -1;
-            covered = fcae_core_test::covers(fcae_core_test::TestDomain::Core,
-                                             fcae_core_test::TestScope::One, row, group);
-        } else if (element->HasAttribute("data-group-test")) {
-            const int group = element->GetAttribute<int>("data-group-test", -1);
-            int group_configs = 0;
-            for (const auto& config : g_app.core_configs) if (config.group == group) ++group_configs;
-            covered = group_configs == 0 || fcae_core_test::covers(fcae_core_test::TestDomain::Core,
-                                             fcae_core_test::TestScope::Group, group, group);
-        } else if (element->HasAttribute("data-protocol-group-test")) {
-            const int group = element->GetAttribute<int>("data-protocol-group-test", -1);
-            int group_configs = 0;
-            for (const auto& config : g_app.core_configs) if (config.group == group) ++group_configs;
-            covered = group_configs == 0 || fcae_core_test::covers(fcae_core_test::TestDomain::Core,
-                                             fcae_core_test::TestScope::Group, group, group);
-        } else if (element->HasAttribute("data-protocol-test")) {
-            covered = fcae_core_test::covers(fcae_core_test::TestDomain::Protocol,
-                                             fcae_core_test::TestScope::One,
-                                             element->GetAttribute<int>("data-protocol-test", -1));
-        }
-        if (control->IsDisabled() != covered) control->SetDisabled(covered);
-    }
 }
 
 void SetExitIpText(Rml::Element* element, const std::string& text)
@@ -3408,9 +3306,7 @@ void BuildProtocolMenu(Rml::ElementDocument* document) {
             markup += "<span class=\"protocol-ping " + Rml::String(ms < 0 ? "failed" : "ok") + "\">"
                 + Rml::String(ms < 0 ? "-1 ms" : std::to_string(ms) + " ms") + "</span>";
         markup += "</div>";
-        markup += "<div class=\"protocol-test-row\"><button data-protocol-test=\"" + Rml::String(std::to_string(i)) + "\"" +
-            test_gated_attr(fcae_core_test::covers(fcae_core_test::TestDomain::Protocol,
-                fcae_core_test::TestScope::One, i)) + ">Test</button></div>";
+        markup += "<div class=\"protocol-test-row\"><button data-protocol-test=\"" + Rml::String(std::to_string(i)) + "\">Test</button></div>";
         markup += "</div>";
     };
     markup += Rml::String("<div class=\"protocol-config-card") + (current == -1 ? " selected" : "") + "\"><div class=\"menu-item" + (current == -1 ? " on" : "") + "\" role=\"radio\" aria-checked=\"" + (current == -1 ? "true" : "false") + "\" data-transport=\"-1\"><span class=\"protocol-name\">Auto</span></div></div>";
@@ -3430,8 +3326,7 @@ void BuildProtocolMenu(Rml::ElementDocument* document) {
         markup += EscapeRouteName(entry.name); markup += "</span>";
         markup += "<span class=\"protocol-group-count\">" + Rml::String(std::to_string(group_configs)) + (group_configs == 1 ? " config" : " configs") + "</span></button>";
         markup += "<div class=\"protocol-group-actions\"><button data-protocol-group-test=\"" + Rml::String(std::to_string(group)) + "\"" +
-            test_gated_attr(group_configs == 0 || fcae_core_test::covers(fcae_core_test::TestDomain::Core,
-                fcae_core_test::TestScope::Group, (int64_t)group, (int)group)) + ">Test</button></div></div>";
+            (group_configs == 0 ? " disabled=\"disabled\"" : "") + ">Test</button></div></div>";
         if (open) for (size_t i = 0; i < g_app.core_configs.size(); ++i)
             if (g_app.core_configs[i].group == (int)group) row(kCoreTransportBase + (int)i);
         markup += "</div>";
@@ -3982,7 +3877,6 @@ void UpdateHome(Rml::ElementDocument* document)
     // actual session, including the in-between states. A missing telemetry
     // snapshot is a disconnected presentation, never stale text from a prior
     // session.
-    UpdateTestButtons(document);
     const bool busy = have && (telemetry.state == FCAE_STATE_PROVISIONING ||
                                telemetry.state == FCAE_STATE_SCANNING ||
                                telemetry.state == FCAE_STATE_CONNECTING ||
@@ -4026,7 +3920,7 @@ void UpdateHome(Rml::ElementDocument* document)
     {
         TransportLabels labels; transport_labels(labels, false);
         const int current = current_transport();
-        const char* name = (current >= 0 && (size_t)current < (int)labels.names.size())
+        const char* name = (current >= 0 && (size_t)current < labels.names.size())
             ? labels.names[(size_t)current].c_str() : "Auto";
         std::snprintf(text, sizeof(text), "Session \xc2\xb7 %s \xc2\xb7 %s", name,
                       g_state.connected ? "Connected" : "Disconnected");
@@ -4607,7 +4501,7 @@ void Shutdown()
 
 // One frame: drain the documents, refresh the values the engine owns, then let
 // the platform frontend submit the geometry.
-void Frame(double delta_time)
+void Frame(double)
 {
     if (!g_host.context)
         return;
@@ -4619,12 +4513,6 @@ void Frame(double delta_time)
         ui_handoff_tick();
         ui_process_background_selection();
     }
-    // Start the next queued Test press when the batch in front of it is done.
-    // ui_frame() does this for the Dear ImGui layer; the RmlUi layer draws its
-    // own frames and never calls ui_frame(), so without this line a press queued
-    // in this UI waited for a frame loop that was not running.
-    fcae_core_test::pump();
-
     // The log's selection ends when the button comes up, wherever it came up:
     // a release outside the panel reaches no element here, so it cannot be
     // left to an event. A pointer that is not down is the answer either way,

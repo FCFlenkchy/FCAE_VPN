@@ -876,7 +876,7 @@ inline DialHit SplitDial(const char* id,
         // is how this band drew a grey fin past each shoulder of the pill.
         const float band = ImMin((b.y - a.y) * 0.42f, round * 0.8f);
         const float band_round = ImMin(round, band * 0.5f);
-        const ImU32 gloss = DialStyle::Lift(colour, 0.18f) & 0x00FFFFFFu | (IM_COL32_A_MASK / 5);
+        const ImU32 gloss = (DialStyle::Lift(colour, 0.18f) & 0x00FFFFFFu) | (IM_COL32_A_MASK / 5);
         draw->AddRectFilled(a, ImVec2(b.x, a.y + band), gloss, band_round,
                             upper ? ImDrawFlags_RoundCornersTop : ImDrawFlags_RoundCornersNone);
         // The rim: the fill lifted, around the whole half. It is what stops a
@@ -969,7 +969,6 @@ inline DialHit SplitDial(const char* id,
         if (natural.x > state_room)
             state_font = ImMax(dial.caption_min, ImFloor(base * state_room / natural.x));
         const float state_w = natural.x * (state_font / base);
-        const float state_h = natural.y * (state_font / base);
         const float verb_w = verb_size.x * (verb_font / base);
         const bool upper = (&half == &halves[0]);
         const ImU32 verb_ink = half.enabled ? dial.ink : IM_COL32(226, 232, 242, 210);

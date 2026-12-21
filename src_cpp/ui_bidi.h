@@ -720,7 +720,8 @@ inline void shape_script_runs(const char* begin,std::vector<Char>& chars) {
             Char c=chars[source];c.code=(char32_t)(0x100000+info[k].codepoint);c.begin=cluster;c.end=cluster_end;
             c.positioned=true;c.x_advance=positions[k].x_advance/units;
             c.x_offset=positions[k].x_offset/units;c.y_offset=positions[k].y_offset/units;
-            if(c.cls==BN)c.cls=NSM;output.push_back(c);
+            if(c.cls==BN)c.cls=NSM;
+            output.push_back(c);
         }
         hb_buffer_destroy(buffer);i=j;
     }
@@ -744,7 +745,7 @@ inline int paragraph(const char* begin, const char* end, std::vector<Char>& char
             const char* sequence_end=nullptr; const char32_t sequence=emoji_sequence(at,end,&sequence_end);
             if (sequence) { c=sequence; p=sequence_end; }
         }
-        const unsigned char cls = ((c>=0xE000 && c<0xE000+676) || (c>=0xF0000 && c<0x100000)) ? ON : (unsigned char)bidi_class(c);
+        const unsigned char cls = ((c>=0xE000 && c<0xE000+676) || (c>=0xF0000 && c<0x100000)) ? (unsigned char)ON : (unsigned char)bidi_class(c);
         chars.push_back(Char{c, (int)(at - begin), (int)(p - begin), cls, 0});
     }
 #if defined(FCAE_USE_SHEENBIDI)

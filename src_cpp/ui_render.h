@@ -27,6 +27,46 @@ extern "C" {
 /// is (main protocol and chain hop alike).
 static constexpr int kCoreTransportBase = FCAE_CORE_TRANSPORT_BASE;
 
+// ---------------------------------------------------------------------------
+// Test results and test batches, as the two front ends share them.
+//
+// The engine owns the result cache and the exclusive test lease
+// (fcae_core_test_*): a batch takes the lease when it is submitted and the
+// engine releases it at the batch's end report, and every row's number is
+// stored there the moment the row answers. What lives here is the thin adapter
+// over that: the result shapes, the cache calls, and the one way to start a
+// batch. A press fires straight into start(); while a batch runs, a second
+// press is refused by the engine and nothing is queued behind it.
+void ui_request_redraw();
+namespace fcae_core_test {
+struct Config { int backend; std::string text; };
+struct Result { int64_t ms = -1; std::string error; };
+inline bool busy() { return fcae_core_test_busy(); }
+inline bool try_begin() { return fcae_core_test_try_begin(); }
+inline void finish() { fcae_core_test_finish(); }
+inline bool put(const Config& c, const Result& r) {
+    return fcae_core_test_result_put(c.backend,c.text.c_str(),r.ms,r.error.c_str());
+}
+inline bool get(const Config& c, Result& out) {
+    char message[2048]={}; int64_t ms=-1;
+    if (!fcae_core_test_result_get(c.backend,c.text.c_str(),&ms,message,sizeof(message))) return false;
+    out.ms=ms; out.error=message; return true;
+}
+/// Every report just asks for a frame: the engine has already stored the
+/// number, and at the end report it has released the batch's lease.
+inline void on_result(uint32_t, uint32_t, const char*, void*) noexcept { ui_request_redraw(); }
+/// `workers` is how many of the batch's profiles are tested at once (0 = one
+/// per profile, capped by the library). The batch runs on Rust's own pool.
+inline bool start(const std::vector<Config>& jobs, uint32_t workers) {
+    if (jobs.empty() || jobs.size()>10000) return false;
+    try {
+        std::vector<FcaeCoreTestRequest> requests; requests.reserve(jobs.size());
+        for (const auto& job: jobs) requests.push_back({job.text.c_str(),job.backend});
+        return fcae_core_test_profiles_async(requests.data(),(uint32_t)requests.size(),workers,on_result,nullptr)==FCAE_OK;
+    } catch (...) { return false; }
+}
+} // namespace fcae_core_test
+
 // The protocol list Home shows, and the choice behind it. Declared here -- and
 // defined in ui_render.cpp -- because the RmlUi page draws the same list: the
 // two layers must name a session the same way, so they read one list, not two.

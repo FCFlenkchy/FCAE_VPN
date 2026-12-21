@@ -217,7 +217,6 @@ inline void TooltipV(const char* format, va_list args) {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     const float viewport_width = viewport->WorkSize.x;
     const float viewport_height = viewport->WorkSize.y;
-    const auto& style = ImGui::GetStyle();
     const float outer_width = std::max(1.0f, viewport_width - 16.0f);
     const float outer_height = std::max(1.0f, viewport_height - 16.0f);
     const ImVec2 padding(10.0f, 8.0f);
