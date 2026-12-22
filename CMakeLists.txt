@@ -545,6 +545,37 @@ if(FCAE_RMLUI)
   # RmlUi 6.3 decodes images through its vendored stb_image, so the layer needs
   # no system zlib (the Windows cross job has none).
   set(FCAE_RMLUI_LIBS "")
+
+  # The pages and the theme travel inside the executable, like the fonts and
+  # icons: the host file interface serves them from memory, so a release is the
+  # executable alone and no fcae_ui folder is staged beside it or packaged.
+  # The generated header holds one hex-chunk list per file, in the same shape
+  # as the font headers (ui_cjk_font_data.h), decoded by fcae_rmlui_documents.h.
+  set(FCAE_RMLUI_DOCUMENTS
+      "${CMAKE_SOURCE_DIR}/src_cpp/fcae_ui/rml/home.rml"
+      "${CMAKE_SOURCE_DIR}/src_cpp/fcae_ui/rml/logs.rml"
+      "${CMAKE_SOURCE_DIR}/src_cpp/fcae_ui/rml/settings.rml"
+      "${CMAKE_SOURCE_DIR}/src_cpp/fcae_ui/rml/fcae_theme.rcss")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${FCAE_RMLUI_DOCUMENTS})
+  set(_rml_doc_header "${CMAKE_BINARY_DIR}/fcae_rmlui_documents_embedded.h")
+  file(WRITE "${_rml_doc_header}"
+    "#pragma once\n// Generated from src_cpp/fcae_ui/rml. Do not edit.\n")
+  foreach(_rml_doc IN LISTS FCAE_RMLUI_DOCUMENTS)
+    get_filename_component(_rml_name "${_rml_doc}" NAME)
+    string(MAKE_C_IDENTIFIER "${_rml_name}" _rml_ident)
+    file(READ "${_rml_doc}" _rml_hex HEX)
+    string(LENGTH "${_rml_hex}" _rml_len)
+    file(APPEND "${_rml_doc_header}"
+      "inline const char* const* fcae_rml_doc_${_rml_ident}_hex() {\n  static const char* const chunks[] = {\n")
+    set(_rml_pos 0)
+    while(_rml_pos LESS _rml_len)
+      string(SUBSTRING "${_rml_hex}" ${_rml_pos} 8000 _rml_chunk)
+      file(APPEND "${_rml_doc_header}" "\"${_rml_chunk}\",\n")
+      math(EXPR _rml_pos "${_rml_pos}+8000")
+    endwhile()
+    file(APPEND "${_rml_doc_header}" "nullptr};\n  return chunks;\n}\n")
+  endforeach()
+  unset(_rml_hex)
 endif()
 
 # Public C header for the FFI layer, so sources just #include "fcae.h".
@@ -1079,8 +1110,8 @@ elseif(WIN32 OR AETHER_TARGET STREQUAL "WIN_X64")
       target_include_directories(fcaevpn PRIVATE ${FCAE_RMLUI_ROOT}/Include ${FCAE_RMLUI_ROOT}/Source ${FCAE_RMLUI_ROOT}/Backends)
       target_compile_definitions(fcaevpn PRIVATE FCAE_RMLUI_ENABLED=1 FCAE_RMLUI_DX11=1 RMLUI_FONT_ENGINE_FREETYPE RMLUI_STATIC_LIB)
       target_link_libraries(fcaevpn PRIVATE ${FCAE_RMLUI_LIBS} imm32)
-      add_custom_command(TARGET fcaevpn POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/src_cpp/fcae_ui/rml" "$<TARGET_FILE_DIR:fcaevpn>/fcae_ui")
+      # The documents and theme are compiled into the executable (see
+      # FCAE_RMLUI_DOCUMENTS above); nothing is copied beside it.
     endif()
 
     target_include_directories(fcaevpn PRIVATE
@@ -1215,8 +1246,8 @@ elseif(APPLE OR AETHER_TARGET STREQUAL "MACOS_ARM64" OR AETHER_TARGET STREQUAL "
       target_include_directories(fcaevpn PRIVATE ${FCAE_RMLUI_ROOT}/Include ${FCAE_RMLUI_ROOT}/Source)
       target_compile_definitions(fcaevpn PRIVATE FCAE_RMLUI_ENABLED=1 FCAE_RMLUI_METAL=1 RMLUI_FONT_ENGINE_FREETYPE RMLUI_STATIC_LIB)
       target_link_libraries(fcaevpn PRIVATE ${FCAE_RMLUI_LIBS})
-      add_custom_command(TARGET fcaevpn POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/src_cpp/fcae_ui/rml" "$<TARGET_FILE_DIR:fcaevpn>/fcae_ui")
+      # The documents and theme are compiled into the executable (see
+      # FCAE_RMLUI_DOCUMENTS above); nothing is copied into the bundle.
     endif()
 
     target_include_directories(fcaevpn PRIVATE
@@ -1385,21 +1416,15 @@ elseif(UNIX)
     target_link_libraries(fcaevpn PRIVATE fcae_bidi)
 
     if(FCAE_RMLUI)
-      # Both layers in one binary: the documents are staged beside it, and the
-      # RmlUi layer is compiled against the GL the host already links.
+      # Both layers in one binary: the documents are compiled in (see
+      # FCAE_RMLUI_DOCUMENTS above), and the RmlUi layer is compiled against
+      # the GL the host already links.
       target_sources(fcaevpn PRIVATE ${FCAE_RMLUI_ROOT}/Backends/RmlUi_Platform_GLFW.cpp)
       target_include_directories(fcaevpn PRIVATE ${FCAE_RMLUI_ROOT}/Include ${FCAE_RMLUI_ROOT}/Source ${FCAE_RMLUI_ROOT}/Backends)
       target_compile_definitions(fcaevpn PRIVATE
           RMLUI_FONT_ENGINE_FREETYPE
           FCAE_RMLUI_GL=1)
       target_link_libraries(fcaevpn PRIVATE ${FCAE_RMLUI_LIBS})
-      add_custom_command(TARGET fcaevpn POST_BUILD
-          COMMAND ${CMAKE_COMMAND} -E make_directory
-              "$<TARGET_FILE_DIR:fcaevpn>/fcae_ui"
-          COMMAND ${CMAKE_COMMAND} -E copy_directory
-              "${CMAKE_SOURCE_DIR}/src_cpp/fcae_ui/rml"
-              "$<TARGET_FILE_DIR:fcaevpn>/fcae_ui"
-          COMMENT "Staging the RmlUi documents beside the executable")
     endif()
 
     target_include_directories(fcaevpn PRIVATE

@@ -1,12 +1,3 @@
-import org.gradle.api.DefaultTask
-import org.gradle.api.GradleException
-import org.gradle.api.file.DirectoryProperty
-import org.gradle.api.tasks.InputDirectory
-import org.gradle.api.tasks.OutputDirectory
-import org.gradle.api.tasks.PathSensitive
-import org.gradle.api.tasks.PathSensitivity
-import org.gradle.api.tasks.TaskAction
-
 plugins {
     id("com.android.application")
 }
@@ -233,57 +224,6 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.6.1")
 }
 
-// Ship only RmlUi's runtime documents and fonts, not the C++ sources. The
-// native host reads files from app-private storage after the view stages them.
-//
-// The Variant API takes the directory from a task whose output is a
-// DirectoryProperty (AGP picks its location and carries the task dependency to
-// the asset merge), which Sync does not expose, so the three file kinds are
-// copied here.
-abstract class StageRmlUiAssets : DefaultTask() {
-    @get:InputDirectory
-    @get:PathSensitive(PathSensitivity.RELATIVE)
-    abstract val documents: DirectoryProperty
-
-    @get:OutputDirectory
-    abstract val outputDirectory: DirectoryProperty
-
-    @TaskAction
-    fun stage() {
-        val target = outputDirectory.get().asFile.resolve("fcae_ui")
-        target.deleteRecursively()
-        target.mkdirs()
-        val copied = documents.get().asFile.listFiles()
-            ?.filter { it.isFile && it.extension in setOf("rml", "rcss", "ttf") }
-            ?.onEach { it.copyTo(target.resolve(it.name), overwrite = true) }
-            ?.map { it.name }
-            ?.toSet()
-            ?: emptySet()
-        // A layer whose documents never reached the APK cannot draw, and the only
-        // symptom on the device is "RmlUi does not render" -- nothing fails, the
-        // app just falls back. Making it a build error moves that from a mystery
-        // to a compiler message. It cannot fire for a build that has the sources;
-        // it fires for one whose staging silently produced nothing.
-        val required = setOf("home.rml", "settings.rml", "logs.rml", "fcae_theme.rcss")
-        val missing = required - copied
-        if (missing.isNotEmpty()) {
-            throw GradleException(
-                "RmlUi assets did not stage: missing ${missing.joinToString()} from " +
-                    "${documents.get().asFile}. The second interface cannot draw without them."
-            )
-        }
-    }
-}
-
-val stageRmlUiAssets = tasks.register<StageRmlUiAssets>("stageRmlUiAssets") {
-    documents.set(file("../../src_cpp/fcae_ui/rml"))
-}
-
-androidComponents {
-    onVariants { variant ->
-        variant.sources.assets?.addGeneratedSourceDirectory(
-            stageRmlUiAssets,
-            StageRmlUiAssets::outputDirectory
-        )
-    }
-}
+// The RmlUi documents and theme are compiled into the native library by CMake
+// (FCAE_RMLUI_DOCUMENTS in CMakeLists.txt), so the APK carries no fcae_ui
+// assets and nothing is staged here.

@@ -5,33 +5,50 @@
 <body>
 <div id="art"></div>
 <div id="scrim"></div>
+<div id="aurora-wash" aria-hidden="true"></div>
+<div id="aurora-wash-alt" aria-hidden="true"></div>
 
 <div id="main">
 
-	<!-- Top bar: wordmark row -- FCAE VPN, version badge, update state, About. -->
-	<div id="title-bar">
+	<!-- Top bar: brand mark + wordmark, update pill, help/about button. -->
+	<div id="title-bar" class="topbar">
 		<div id="brand">
 			<div id="brand-mark"></div>
 			<div class="brand-text">
 				<span id="app-name">FCAE VPN</span>
-				<span id="app-version">v1.6.0</span>
+				<span id="app-version">Aurora Orbit · v1.6.0</span>
 			</div>
 		</div>
 		<div class="spacer"></div>
-		<div class="pill update-pill idle" id="update-pill" title="Check for updates" tab-index="auto">
-			<span class="dot"></span>
-			<span class="label" id="update-label">CHECK</span>
+		<div class="topbar-right">
+			<div class="pill update-pill idle" id="update-pill" title="Check for updates" tab-index="auto">
+				<span class="dot"></span>
+				<span class="label" id="update-label">CHECK</span>
+			</div>
+			<div class="icon-button icon-help" title="About FCAE VPN" data-hint="Version, build and licence of this copy of FCAE VPN." tab-index="auto"></div>
 		</div>
-		<div class="icon-button icon-help" title="About FCAE VPN" data-hint="Version, build and licence of this copy of FCAE VPN."></div>
 	</div>
 
 	<div id="layout">
 
-		<!-- Transport row: Protocol, Info, and the connection mode. -->
-		<div id="page-header">
+		<!-- Page heading + transport row -->
+		<div id="page-header" class="page-head">
+			<div class="page-head-copy">
+				<span class="overline">SECURE TUNNEL</span>
+				<span class="page-title">Connection</span>
+				<span class="page-sub">One tap between you and the open internet.</span>
+			</div>
+			<div class="spacer"></div>
 			<div class="transport-row">
-				<div class="field-wrap"><button class="btn btn-secondary transport-action" id="protocol-button" tab-index="auto"><span>Protocol</span></button></div>
-				<button class="btn btn-secondary transport-action" id="connection-info" tab-index="auto"><span>Info</span></button>
+				<div class="field-wrap">
+					<button class="btn btn-secondary transport-action" id="protocol-button" tab-index="auto" title="Choose protocol">
+						<span class="transport-label">Protocol</span>
+						<span class="transport-inline" id="transport-line">Direct</span>
+					</button>
+				</div>
+				<button class="btn btn-secondary transport-action" id="connection-info" tab-index="auto" title="Connection details">
+					<span class="transport-label">Info</span>
+				</button>
 				<div class="seg-control">
 					<button class="seg-item active" id="mode-combo" title="Connection mode" tab-index="auto">
 						<span class="seg-value" id="mode-value">TUN</span>
@@ -42,50 +59,144 @@
 			</div>
 		</div>
 
+		<!-- Scrollable Home content: 2-column desktop grid, single-column mobile stack -->
 		<div id="home-scroll">
-			<div id="home-body">
+			<div id="home-body" class="home-grid">
 
-				<div class="col col-left">
+				<!-- Left: Hero portal card -->
+				<div class="hero-stage hero-panel card" id="control">
+					<div class="hero-top-row">
+						<div class="state-pill off" id="session-state" aria-live="polite"><span class="state-dot"></span><span class="state-text">Disconnected</span></div>
+						<div class="spacer"></div>
+						<span class="route-chip"><span class="route-chip-dot" aria-hidden="true"></span><span class="route-chip-text">AUTO-ROUTE · BEST PING</span></span>
+					</div>
 
-					<!-- Network card: the design's stat surface. Every id the
-					     host writes is kept; the rows the design drops stay in
-					     the DOM, hidden. The host paints the background with
-					     the UI opacity setting. -->
+					<div class="portal">
+						<div id="hero-glow" class="hero-glow portal-aura" aria-hidden="true"></div>
+						<div class="orbit-ring outer" aria-hidden="true"></div>
+						<div class="orbit-ring dashed" aria-hidden="true"></div>
+						<div class="orbit-ring mid" aria-hidden="true"></div>
+						<div class="orbit-arc a" aria-hidden="true"></div>
+						<div class="orbit-arc b" aria-hidden="true"></div>
+						<div class="orbit-arc inner" aria-hidden="true"></div>
+						<div class="portal-ring-rim" aria-hidden="true"></div>
+						<div id="connect-hex" class="portal-disc go" tab-index="auto" title="Connect">
+							<div id="hex-shape"></div>
+							<span class="power-glyph hex-power" aria-hidden="true"></span>
+							<span id="connect-label">CONNECT</span>
+						</div>
+					</div>
+
+					<div id="tun-stop" class="tun-stop-pill hidden" tab-index="auto" title="Stop the tunnel">
+						<div id="tun-stop-shape"></div>
+						<span class="tun-stop-icon-tile" aria-hidden="true"><span class="tun-stop-icon"></span></span>
+						<span id="tun-stop-label">Stop tunnel</span>
+						<span class="tun-stop-key">TUN</span>
+					</div>
+
+					<div class="hero-text">
+						<div class="hero-state hidden" id="hero-state">DISCONNECTED</div>
+						<div class="hero-title" id="hero-title">Not connected</div>
+						<div class="hero-sub" id="hero-sub">Your traffic isn't protected yet. Connect in one tap.</div>
+					</div>
+
+					<div class="micro-row">
+						<span class="micro-chip"><span class="micro-dot dot-mint" aria-hidden="true"></span><span class="micro-label">Kill switch On</span></span>
+						<span class="micro-chip"><span class="micro-dot dot-cyan" aria-hidden="true"></span><span class="micro-label">Leak guard On</span></span>
+						<span class="micro-chip"><span class="micro-dot dot-muted" aria-hidden="true"></span><span class="micro-label">Auto-connect Off</span></span>
+					</div>
+				</div>
+
+				<!-- Right: Side column (Active Route, Live Network, Sponsor) -->
+				<div class="col side-col">
+
+					<!-- Active Route card -->
+					<div class="card route-card" id="route-card" role="button" tab-index="auto" title="Open the protocol editor">
+						<div class="card-head">
+							<span class="caption head-title">ACTIVE ROUTE</span>
+							<div class="spacer"></div>
+							<span class="pill-mini auto-chip">AUTO</span>
+						</div>
+						<div class="route-main">
+							<div class="flag-tile">
+								<span class="ip-cc" id="exit-cc"></span>
+							</div>
+							<div class="route-meta">
+								<span class="route-name">Active Route</span>
+								<span class="route-sub">Auto-select · Best ping · TUN · <span id="route-chain">Direct</span></span>
+							</div>
+							<div class="spacer"></div>
+							<div class="route-spark" aria-hidden="true">
+								<span class="spark-bar s1"></span>
+								<span class="spark-bar s2"></span>
+								<span class="spark-bar s3"></span>
+								<span class="spark-bar s4"></span>
+								<span class="spark-bar s5"></span>
+								<span class="spark-bar s6"></span>
+								<span class="spark-bar s7"></span>
+							</div>
+						</div>
+						<div class="card-divider"></div>
+						<div class="route-foot">
+							<span class="tag-chip tag-accent">VLESS</span>
+							<span class="tag-chip">Reality</span>
+							<span class="tag-chip">Port 443</span>
+						</div>
+					</div>
+
+					<!-- Live Network card (preserves #wedge and every telemetry ID) -->
 					<div class="card net-card" id="wedge">
 						<div class="net-card-surface" aria-hidden="true"></div>
 						<div class="card-head">
-							<span class="head-title">Network</span>
+							<span class="caption head-title">LIVE NETWORK</span>
 							<div class="spacer"></div>
-							<span class="caption" id="state-label">DISCONNECTED</span>
+							<span class="caption state-chip off" id="state-label">DISCONNECTED</span>
 						</div>
 						<div class="ip-row">
 							<span class="ip-flag empty" id="exit-flag"><span class="flag-glyph" id="exit-flag-glyph"></span></span>
 							<span class="ip-lines">
-								<span class="ip-line"><span class="ip-key">IPv4:</span><span class="ip-address" id="exit-ip">-</span></span>
-								<span class="ip-line ip-line6"><span class="ip-key">IPv6:</span><span class="ip-address" id="exit-ip6">-</span></span>
+								<span class="ip-line"><span class="ip-key">IPv4</span><span class="ip-address" id="exit-ip">-</span></span>
+								<span class="ip-line ip-line6"><span class="ip-key">IPv6</span><span class="ip-address" id="exit-ip6">-</span></span>
 							</span>
-							<span class="ip-cc" id="exit-cc"></span>
-							<div class="icon-button icon-refresh" id="exit-ip-refresh" title="Refresh the shared exit-IP lookup"></div>
+							<div class="spacer"></div>
+							<div class="icon-button icon-refresh" id="exit-ip-refresh" title="Refresh the shared exit-IP lookup" tab-index="auto"></div>
 						</div>
-						<div class="net-divider"></div>
-						<div class="stat-row row-upload"><span class="stat-label">↑ UPLOAD</span><span class="stat-value v-violet"><span class="v value" id="upload-rate">187.70</span><span class="u unit" id="upload-unit">KB/s</span></span></div>
-						<div class="stat-row row-download"><span class="stat-label">↓ DOWNLOAD</span><span class="stat-value v-accent"><span class="v value" id="download-rate">782.20</span><span class="u unit" id="download-unit">KB/s</span></span></div>
-						<div class="stat-row row-uptime"><span class="stat-label">UPTIME</span><span class="stat-value"><span id="connection-uptime">--</span></span></div>
-						<div class="stat-row row-ping"><span class="stat-label">PING</span><span class="stat-value"><span class="value" id="rtt">42</span><span class="u unit" id="rtt-unit">ms</span></span></div>
-						<div class="stat-row totals hidden"><span class="stat-label">&nbsp;</span><span class="stat-foot"><span id="download-total">Total 1.82 GB</span> <span id="upload-total">Total 213.75 MB</span></span></div>
+						<div class="net-divider card-divider"></div>
+						<div class="stat-grid">
+							<div class="stat-tile stat-row row-download">
+								<span class="stat-label">DOWNLOAD</span>
+								<span class="stat-value v-accent"><span class="v value" id="download-rate">-</span><span class="u unit" id="download-unit"></span></span>
+							</div>
+							<div class="stat-tile stat-row row-upload">
+								<span class="stat-label">UPLOAD</span>
+								<span class="stat-value v-violet"><span class="v value" id="upload-rate">-</span><span class="u unit" id="upload-unit"></span></span>
+							</div>
+							<div class="stat-tile stat-row row-ping">
+								<span class="stat-label">PING</span>
+								<span class="stat-value"><span class="value" id="rtt">-</span><span class="u unit" id="rtt-unit"></span></span>
+							</div>
+							<div class="stat-tile stat-row row-uptime">
+								<span class="stat-label">UPTIME</span>
+								<span class="stat-value"><span id="connection-uptime">-</span></span>
+							</div>
+						</div>
+						<div class="chart-strip" aria-hidden="true">
+							<span class="chart-hint">Live throughput appears here once connected</span>
+						</div>
+						<div class="stat-row totals hidden"><span class="stat-label">&#160;</span><span class="stat-foot"><span id="download-total">Total 0 B</span> <span id="upload-total">Total 0 B</span></span></div>
 						<div class="quality hidden"><i class="on"></i><i class="on"></i><i class="on"></i></div>
 					</div>
 
-					<!-- The sponsor slot, in the design's compact card. -->
-					<div id="sponsor-card">
+					<!-- Sponsor card -->
+					<div class="card sponsor-card" id="sponsor-card">
 						<div id="sponsor-head">
-							<span class="caption" id="sponsor-heading">Sponsors</span>
+							<span class="caption" id="sponsor-heading">SPONSOR</span>
 							<div class="sponsor-center">
 								<a href="#" class="sponsor-link" id="sponsor-cta" title="Become a sponsor">Sponsor us</a>
 								<span class="sponsor-count" id="sponsor-count"></span>
 							</div>
-							<div class="icon-button icon-refresh" id="sponsor-refresh" title="Refresh sponsor manifest"></div>
-							<div class="icon-button icon-sound off" id="sponsor-audio" title="Sponsor sound"></div>
+							<div class="icon-button icon-refresh" id="sponsor-refresh" title="Refresh sponsor manifest" tab-index="auto"></div>
+							<div class="icon-button icon-sound off" id="sponsor-audio" title="Sponsor sound" tab-index="auto"></div>
 						</div>
 						<div id="sponsor-body">
 							<div id="sponsor-clip">
@@ -94,7 +205,7 @@
 							</div>
 							<div id="sponsor-art">
 								<span class="sponsor-title" id="sponsor-title">Become a sponsor</span>
-								<span class="sponsor-message" id="sponsor-message">Click to learn more</span>
+								<span class="sponsor-message" id="sponsor-message">Reach privacy-minded users on every connect.</span>
 							</div>
 						</div>
 					</div>
@@ -102,96 +213,101 @@
 				</div>
 
 			</div>
-
-			<!-- Hero, centred on the page: the octagon is the session
-			     control (CONNECT / DISCONNECT / RESET); the small hex under
-			     it is the merged TUN START/STOP and only exists while a
-			     tunnel session is up. -->
-			<div class="hero-stage" id="control">
-				<div class="state-pill" id="session-state" aria-live="polite"><span class="state-dot"></span><span class="state-text">Disconnected</span></div>
-				<div class="hero-glow"></div>
-				<div id="connect-hex" class="go" tab-index="auto" title="Connect">
-					<div id="hex-shape"></div>
-					<span class="hex-power"></span>
-					<span id="connect-label">CONNECT</span>
-				</div>
-				<div id="tun-stop" class="hidden" tab-index="auto" title="Stop the tunnel">
-					<div id="tun-stop-shape"></div>
-					<span id="tun-stop-label">STOP</span>
-				</div>
-				<div class="hero-text">
-					<div class="hero-state hidden" id="hero-state">DISCONNECTED</div>
-				</div>
-			</div>
 		</div>
+
 	</div>
 
-	<!-- Bottom switcher: SETTINGS | HOME | LOGS, active violet tile. -->
-	<div id="nav-frame"></div>
-	<div id="nav">
-		<div class="nav-button" id="nav-settings" title="Settings"><span class="nav-icon nav-icon-settings"></span><span class="nav-label">Settings</span></div>
-		<div class="nav-button selected" id="nav-home" title="Home"><span class="nav-icon nav-icon-home"></span><span class="nav-label">Home</span></div>
-		<div class="nav-button last" id="nav-logs" title="Logs"><span class="nav-icon nav-icon-logs"></span><span class="nav-label">Logs</span></div>
+	<!-- Footer microcopy (desktop) -->
+	<div class="footer-row" aria-hidden="true">
+		<span class="footer-left">FCAE VPN 1.6.0 · Aurora Orbit</span>
+		<div class="spacer"></div>
+		<span class="footer-right">RMLUI · AURORA ORBIT</span>
 	</div>
 
-	<!-- Protocol dialog: the route and the chain of extra exits. -->
-	<div id="transport-overlay" class="hidden">
-		<div id="transport-dialog">
+	<!-- Floating pill navigation dock -->
+	<div id="nav-frame" class="dock-wrap"></div>
+	<div id="nav" class="dock">
+		<div class="nav-button" id="nav-settings" title="Settings" tab-index="auto"><span class="nav-icon nav-icon-settings"></span><span class="nav-label">Settings</span></div>
+		<div class="nav-button selected" id="nav-home" title="Home" tab-index="auto"><span class="nav-icon nav-icon-home"></span><span class="nav-label">Home</span></div>
+		<div class="nav-button last" id="nav-logs" title="Logs" tab-index="auto"><span class="nav-icon nav-icon-logs"></span><span class="nav-label">Logs</span></div>
+	</div>
+
+	<!-- Protocol dialog: route selection and extra exits chain. -->
+	<div id="transport-overlay" class="overlay hidden">
+		<div id="transport-dialog" class="dialog glass" role="dialog" aria-modal="true" aria-labelledby="transport-title">
 			<div class="dlg-fill"></div>
-			<div id="transport-head">
-				<span class="title">Protocol</span>
+			<div id="transport-head" class="dialog-head">
+				<span class="title dialog-title" id="transport-title">Protocol</span>
 				<div class="spacer"></div>
-				<div class="icon-button icon-close" id="transport-close" title="Close"></div>
+				<div class="icon-button icon-close" id="transport-close" title="Close" tab-index="auto"></div>
 			</div>
-			<div id="transport-body">
+			<div id="transport-body" class="dialog-body">
 				<span class="dialog-caption">Route</span>
 				<div id="protocol-list" class="dialog-list"></div>
 				<span class="dialog-caption">Additional exits</span>
 				<div id="chain-list" class="dialog-list"></div>
 			</div>
-			<div id="transport-foot">
-				<button class="tool-button" id="chain-add"><span>Add exit</span></button>
+			<div id="transport-foot" class="dialog-foot">
+				<button class="tool-button btn btn-secondary" id="chain-add" tab-index="auto"><span>Add exit</span></button>
 				<div class="spacer"></div>
-				<button class="tool-button" id="protocol-test-all" data-protocol-test-all="1"><span>Test All</span></button>
-				<button class="tool-button last" id="transport-done"><span>Done</span></button>
+				<button class="tool-button btn btn-secondary" id="protocol-test-all" data-protocol-test-all="1" tab-index="auto"><span>Test All</span></button>
+				<button class="tool-button btn btn-primary last" id="transport-done" tab-index="auto"><span>Done</span></button>
 			</div>
 		</div>
 	</div>
 
-	<div id="info-overlay" class="hidden">
-		<div id="info-dialog">
+	<!-- Connection info dialog -->
+	<div id="info-overlay" class="overlay hidden">
+		<div id="info-dialog" class="dialog glass" role="dialog" aria-modal="true" aria-labelledby="info-title">
 			<div class="dlg-fill"></div>
-			<div id="info-head">
-				<span class="title">Connection info</span>
+			<div id="info-head" class="dialog-head">
+				<span class="title dialog-title" id="info-title">Connection info</span>
 				<div class="spacer"></div>
-				<div class="icon-button icon-close" id="info-close" title="Close"></div>
+				<div class="icon-button icon-close" id="info-close" title="Close" tab-index="auto"></div>
 			</div>
-			<div id="info-body"></div>
+			<div id="info-body" class="dialog-body"></div>
 		</div>
 	</div>
 
-<div id="connection-error-overlay" class="hidden">
-    <div id="connection-error-dialog" role="dialog" aria-modal="true" aria-labelledby="connection-error-title"><div class="dlg-fill"></div>
-        <div id="connection-error-title">Connection error</div>
-        <div id="connection-error-intro">The connection encountered a problem.</div>
-        <div id="connection-error-detail"></div>
-        <div id="connection-error-hint">See Logs for more information.</div>
-        <button id="connection-error-close" tab-index="auto">Close</button>
-    </div>
-</div>
+	<!-- Connection error dialog -->
+	<div id="connection-error-overlay" class="overlay hidden">
+		<div id="connection-error-dialog" class="dialog glass" role="dialog" aria-modal="true" aria-labelledby="connection-error-title">
+			<div class="dlg-fill"></div>
+			<div class="dialog-head">
+				<div id="connection-error-title" class="dialog-title">Connection error</div>
+			</div>
+			<div class="dialog-body">
+				<div id="connection-error-intro">The connection encountered a problem.</div>
+				<div id="connection-error-detail"></div>
+				<div id="connection-error-hint">See Logs for more information.</div>
+			</div>
+			<div class="dialog-foot">
+				<div class="spacer"></div>
+				<button id="connection-error-close" class="tool-button btn btn-primary" tab-index="auto">Close</button>
+			</div>
+		</div>
+	</div>
 
-<div id="update-overlay" class="hidden">
-    <div id="update-dialog" role="dialog" aria-modal="true" aria-labelledby="update-dialog-title"><div class="dlg-fill"></div>
-        <div id="update-dialog-title">Update</div>
-        <div id="update-dialog-detail"></div>
-        <div id="update-dialog-raw" class="hidden"></div>
-        <div id="update-dialog-buttons">
-            <button id="update-dialog-open" class="hidden" tab-index="auto">Open</button>
-            <button id="update-dialog-retry" class="hidden" tab-index="auto">Retry</button>
-            <button id="update-dialog-close" tab-index="auto">Close</button>
-        </div>
-    </div>
-</div>
+	<!-- Update dialog -->
+	<div id="update-overlay" class="overlay hidden">
+		<div id="update-dialog" class="dialog glass" role="dialog" aria-modal="true" aria-labelledby="update-dialog-title">
+			<div class="dlg-fill"></div>
+			<div class="dialog-head">
+				<div id="update-dialog-title" class="dialog-title">Update</div>
+			</div>
+			<div class="dialog-body">
+				<div id="update-dialog-detail"></div>
+				<div id="update-dialog-raw" class="hidden"></div>
+			</div>
+			<div id="update-dialog-buttons" class="dialog-foot">
+				<button id="update-dialog-open" class="tool-button btn btn-primary hidden" tab-index="auto">Open</button>
+				<button id="update-dialog-retry" class="tool-button btn btn-secondary hidden" tab-index="auto">Retry</button>
+				<div class="spacer"></div>
+				<button id="update-dialog-close" class="tool-button btn btn-secondary" tab-index="auto">Close</button>
+			</div>
+		</div>
+	</div>
+
 	<div id="fcae-hint" class="hidden"></div>
 </div>
 </body>

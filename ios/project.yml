@@ -74,23 +74,40 @@ targets:
       # Not RmlUi's: this builds the pinned FreeType that
       # ../src_cpp/imgui/misc/freetype/imgui_freetype.cpp -- in the sources
       # above -- links against, so the app's text is still rendered with it
-      # (FCAE_HAVE_FREETYPE=1 below). Only the .rml/.rcss staging below is
-      # RmlUi's and goes with the layer.
+      # (FCAE_HAVE_FREETYPE=1 below).
       - name: Build FreeType for iOS
         script: '"${SRCROOT}/build_rmlui_freetype.sh"'
         basedOnDependencyAnalysis: false
-      # RmlUi's: the documents and font the layer loads at run time. The list is
-      # read from the source directory rather than written out, so a document
-      # added beside the others ships without a second place to update.
-      - name: Stage RmlUi documents and fonts
+      # RmlUi's: the pages and theme are compiled into the executable, like on
+      # the other platforms, so no fcae_ui folder ships in the bundle. The
+      # generated header holds one hex-chunk list per document, in the shape
+      # fcae_rmlui_documents.h decodes (CMakeLists.txt generates the same file).
+      - name: Generate RmlUi documents header
+        inputFiles:
+          - $(SRCROOT)/../src_cpp/fcae_ui/rml/home.rml
+          - $(SRCROOT)/../src_cpp/fcae_ui/rml/logs.rml
+          - $(SRCROOT)/../src_cpp/fcae_ui/rml/settings.rml
+          - $(SRCROOT)/../src_cpp/fcae_ui/rml/fcae_theme.rcss
+        outputFiles:
+          - $(DERIVED_FILE_DIR)/fcae_rmlui_documents_embedded.h
         script: |
-          set -eu
-          out="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/fcae_ui"
-          rm -rf "$out"
-          mkdir -p "$out"
-          for file in "${SRCROOT}/../src_cpp/fcae_ui/rml"/*.rml                       "${SRCROOT}/../src_cpp/fcae_ui/rml"/*.rcss                       "${SRCROOT}/../src_cpp/fcae_ui/rml"/*.ttf; do
-            [ -e "$file" ] && cp "$file" "$out/"
-          done
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          folder = Path(os.environ["SRCROOT"]).parent / "src_cpp/fcae_ui/rml"
+          output = Path(os.environ["DERIVED_FILE_DIR"]) / "fcae_rmlui_documents_embedded.h"
+          names = ["home.rml", "logs.rml", "settings.rml", "fcae_theme.rcss"]
+          header = "#pragma once\n// Generated from src_cpp/fcae_ui/rml. Do not edit.\n"
+          for name in names:
+              ident = "".join(c if c.isalnum() or c == "_" else "_" for c in name)
+              data = (folder / name).read_bytes().hex()
+              header += f"inline const char* const* fcae_rml_doc_{ident}_hex() {{\n  static const char* const chunks[] = {{\n"
+              header += "".join('"' + data[i:i+8000] + '",\n' for i in range(0, len(data), 8000))
+              header += "nullptr};\n  return chunks;\n}\n"
+          output.parent.mkdir(parents=True, exist_ok=True)
+          output.write_text(header)
+          PY
         basedOnDependencyAnalysis: false
       - name: Generate mountain background header
         inputFiles:

@@ -593,21 +593,6 @@ static void android_log_line(const std::string& line) {
     __android_log_print(ANDROID_LOG_INFO, "FCAE", "%s", line.c_str());
 }
 
-// How many of the three page documents the layer needs are actually on disk.
-//
-// A build that never packaged them is the one failure that cannot be diagnosed
-// from the UI: RmlUi has nothing to load, falls back, and the symptom is just
-// "it does not render". Counting the files is cheap and turns that into a
-// sentence with a number in it.
-static int android_rmlui_documents_present(const std::string& directory) {
-    int present = 0;
-    for (const char* name : {"home.rml", "settings.rml", "logs.rml"}) {
-        const std::string path = directory + "/" + name;
-        if (FILE* file = fopen(path.c_str(), "rb")) { ++present; fclose(file); }
-    }
-    return present;
-}
-
 static void release_view_gpu() {
 #if FCAE_RMLUI_COMPILED
     rml_cancel_touch();
@@ -723,18 +708,13 @@ Java_com_fc_fcaevpn_ImGuiBridge_nativeFrame(JNIEnv*, jclass) {
                 fcae_rmlui::SetClipboardReader([]() -> const char* { return clipboard.c_str(); });
                 input->reset();
                 io.ClearEventsQueue();
+                // The pages and theme are compiled into the executable; the
+                // directory is only the fallback for files outside that table.
                 const std::string documents = files_dir + "/fcae_ui";
-                // Which documents the layer is about to open, and whether they
-                // are there. The failure this check exists for is a build whose
-                // assets never reached the device: RmlUi then has nothing to
-                // load, falls back, and the only visible symptom is "it does not
-                // render". Counting the files turns that into a sentence.
-                const int documents_present = android_rmlui_documents_present(documents);
                 char attempt[512];
                 snprintf(attempt, sizeof(attempt),
-                         "RmlUi: switching to the second layer (%dx%d, %d/3 documents in %s)",
-                         (int)io.DisplaySize.x, (int)io.DisplaySize.y,
-                         documents_present, documents.c_str());
+                         "RmlUi: switching to the second layer (%dx%d)",
+                         (int)io.DisplaySize.x, (int)io.DisplaySize.y);
                 if (rml_switch_note != attempt) {
                     rml_switch_note = attempt;
                     g_app.add_log(FCAE_LOG_INFO, attempt);
@@ -750,13 +730,6 @@ Java_com_fc_fcaevpn_ImGuiBridge_nativeFrame(JNIEnv*, jclass) {
                         rml_switch_note = why;
                         g_app.add_log(FCAE_LOG_ERROR, why.c_str());
                         android_log_line(why);
-                    }
-                    if (documents_present < 3) {
-                        const std::string advice =
-                            "RmlUi: the page documents are missing from the app's files. "
-                            "This build did not package assets/fcae_ui - rebuild it.";
-                        g_app.add_log(FCAE_LOG_ERROR, advice.c_str());
-                        android_log_line(advice);
                     }
                     // The setting is left alone, so the next frame tries again.
                     // Reverting it to Dear ImGui here is what made choosing RmlUi

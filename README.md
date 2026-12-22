@@ -122,10 +122,13 @@ cmake -B build -DAETHER_TARGET=LINUX_X64 -DFCAE_FREETYPE=ON -DFCAE_RMLUI=ON
 cmake --build build --config Release
 ```
 
-Use `-DFCAE_RMLUI=ON` in Windows and macOS CMake builds as well; desktop builds
-must ship the generated `fcae_ui` directory beside the executable. Android
-Gradle enables the layer and stages the assets. The iOS XcodeGen project builds
-the pinned FreeType release for the app and stages the documents in the bundle.
+Use `-DFCAE_RMLUI=ON` in Windows and macOS CMake builds as well. The documents
+(`home.rml`, `logs.rml`, `settings.rml`) and `fcae_theme.rcss` are compiled
+into the executable at configure time (`FCAE_RMLUI_DOCUMENTS` in
+`CMakeLists.txt`), like the fonts and icons, so every package is the single
+binary with no `fcae_ui` folder beside it, in an app bundle or in an APK.
+Android Gradle enables the layer; the iOS XcodeGen project builds the pinned
+FreeType release and generates the same embedded-document header.
 
 That compiles the pinned `src_cpp/rmlui` submodule into the same binary.
 If the submodule is not checked out, CMake stops with the one command needed to

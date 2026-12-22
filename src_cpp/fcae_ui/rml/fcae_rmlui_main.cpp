@@ -1,7 +1,7 @@
 // FCAE VPN -- RmlUi host.
 //
 // This is the entry point for the RmlUi variant of the interface. It owns an
-// RmlUi context for the window, loads the documents beside the executable, and
+// RmlUi context for the window, loads the compiled-in documents, and
 // drives the same application state the Dear ImGui build drives.
 //
 // The renderer is intentionally small and complete: RmlUi's RenderInterface is
@@ -32,6 +32,7 @@
 extern "C" void fcae_ui_diagnostic(uint32_t event, uint32_t value);
 #include "ui_render.h"
 #include "fcae_rmlui_host.h"
+#include "fcae_rmlui_documents.h"
 #include "fcae_ui_layer.h"
 #include "fcae_rmlui_settings.h"
 #include "fcae_rmlui_update.h"
@@ -1801,7 +1802,7 @@ private:
         // element every rebuild, and a click on an element with no listener
         // goes nowhere at all.
         combos.clear();
-        for (const char* id : { "protocol-button", "mode-combo" })
+        for (const char* id : { "protocol-button", "route-card", "mode-combo" })
             if (Rml::Element* element = document->GetElementById(id))
             {
                 element->AddEventListener("click", this);
@@ -1848,6 +1849,15 @@ private:
         scroll_viewport = document->GetElementById("settings");
         if (auto* category = document->GetElementById("settings-category")) category->AddEventListener("change", this);
         if (auto* section = document->GetElementById("aether-section")) section->AddEventListener("change", this);
+        if (auto* provider = document->GetElementById("core-provider")) provider->AddEventListener("change", this);
+        // The visible sidebar tabs, Aether chips and Core provider tabs are
+        // plain elements: they only change the hidden selects when their click
+        // reaches ProcessEvent, and the selects themselves are off-screen on
+        // desktop and in the horizontal chip rows.
+        for (const char* prefix : { "subnav-", "achip-", "core-provider-" })
+            for (int i = 0; i < 8; ++i)
+                if (auto* element = document->GetElementById(std::string(prefix) + std::to_string(i)))
+                    element->AddEventListener("click", this);
         UpdateSettingsNavigation();
     }
 
@@ -1856,20 +1866,27 @@ private:
         if (!document) return;
         auto* category = dynamic_cast<Rml::ElementFormControl*>(document->GetElementById("settings-category"));
         auto* section = dynamic_cast<Rml::ElementFormControl*>(document->GetElementById("aether-section"));
+        auto* provider_select = dynamic_cast<Rml::ElementFormControl*>(document->GetElementById("core-provider"));
         if (!category || !section) return;
         const int selected = std::atoi(category->GetValue().c_str());
         const int subsection = std::atoi(section->GetValue().c_str());
-        if (auto* nav = document->GetElementById("aether-navigation")) nav->SetClass("hidden", selected != 2);
-        if (auto* nav = document->GetElementById("core-navigation")) nav->SetClass("hidden", selected < 2);
-        for (int i = 0; i < 5; ++i)
+        const int provider = provider_select ? std::atoi(provider_select->GetValue().c_str()) : 0;
+        const bool core_selected = selected == 4;
+        // The provider tabs and the Aether section chips live under the Core
+        // section: the tabs only when Core is open, the chips only for Aether.
+        if (auto* nav = document->GetElementById("core-navigation")) nav->SetClass("hidden", !core_selected);
+        if (auto* nav = document->GetElementById("aether-navigation")) nav->SetClass("hidden", !(core_selected && provider == 0));
+        for (int i = 0; i < 7; ++i)
             if (auto* element = document->GetElementById("settings-" + std::to_string(i))) element->SetClass("hidden", i != selected);
-        // Aether, Psiphon and the protocol stacks are providers under one Cores tab.
-        for (int i = 0; i < 5; ++i)
+        for (int i = 0; i < 7; ++i)
             if (auto* element = document->GetElementById("subnav-" + std::to_string(i)))
-                element->SetClass("selected", i == (selected >= 2 ? 4 : selected));
-        for (int i = 0; i < 3; ++i)
+                element->SetClass("selected", i == selected);
+        for (int i = 0; i < 5; ++i)
             if (auto* element = document->GetElementById("core-provider-" + std::to_string(i)))
-                element->SetClass("selected", selected == i + 2);
+                element->SetClass("selected", i == provider);
+        for (int i = 0; i < 5; ++i)
+            if (auto* element = document->GetElementById("core-panel-" + std::to_string(i)))
+                element->SetClass("hidden", !core_selected || i != provider);
         for (int i = 0; i < 6; ++i)
             if (auto* element = document->GetElementById("achip-" + std::to_string(i))) element->SetClass("selected", i == subsection);
         for (int i = 0; i < 6; ++i)
@@ -1966,8 +1983,8 @@ private:
             UpdateSettingsNavigation();
             return;
         }
-        // The FigCraft subnav and Aether chip row drive the same two selects
-        // the old combo boxes did: set the value, then run the switch.
+        // The FigCraft subnav, Aether chip row and Core provider tabs drive the
+        // hidden selects the old combo boxes did: set the value, then switch.
         if (event.GetType() == "click") {
             Rml::Element* target = event.GetTargetElement();
             std::string tid;
@@ -1981,10 +1998,10 @@ private:
             const bool is_core = tid.rfind("core-provider-", 0) == 0;
             if (is_sub || is_chip || is_core) {
                 const int index = std::atoi(tid.c_str() + (is_sub ? 7 : is_chip ? 6 : 14));
-                auto* select = dynamic_cast<Rml::ElementFormControl*>(
-                    document->GetElementById(is_sub || is_core ? "settings-category" : "aether-section"));
+                const char* select_id = is_sub ? "settings-category" : is_chip ? "aether-section" : "core-provider";
+                auto* select = dynamic_cast<Rml::ElementFormControl*>(document->GetElementById(select_id));
                 if (select) {
-                    select->SetValue(std::to_string(is_core ? index + 2 : index));
+                    select->SetValue(std::to_string(index));
                     UpdateSettingsNavigation();
                 }
                 event.StopPropagation();
@@ -2296,7 +2313,7 @@ private:
                 if (hit != button)
                     continue;
                 const Rml::String id = button->GetId();
-                if (id == "protocol-button")
+                if (id == "protocol-button" || id == "route-card")
                 {
                     // The route is twelve rows and a bookmark each, and the chain
                     // hangs off whichever one is chosen: both belong in the
@@ -3133,7 +3150,7 @@ void UpdateHomeControls(Rml::ElementDocument* document)
                 stop_hex->SetClass("start", !running);
                 if (Rml::Element* stop_label = document->GetElementById("tun-stop-label"))
                 {
-                    const char* word = running ? "STOP" : "START";
+                    const char* word = running ? "Stop tunnel" : "Start tunnel";
                     if (stop_label->GetInnerRML() != word) stop_label->SetInnerRML(word);
                 }
             }
@@ -3380,7 +3397,8 @@ void BuildChainList(Rml::ElementDocument* document)
 void UpdateTransportLine(Rml::ElementDocument* document)
 {
     Rml::Element* line = document->GetElementById("transport-line");
-    if (!line)
+    Rml::Element* route_chain = document->GetElementById("route-chain");
+    if (!line && !route_chain)
         return;
     TransportLabels labels;
     transport_labels(labels, false);
@@ -3405,7 +3423,8 @@ void UpdateTransportLine(Rml::ElementDocument* document)
                 ? Rml::String(labels.names[(size_t)hop]) : Rml::String("?");
         }
     }
-    line->SetInnerRML(chain);
+    if (line && line->GetInnerRML() != chain) line->SetInnerRML(chain);
+    if (route_chain && route_chain->GetInnerRML() != chain) route_chain->SetInnerRML(chain);
 }
 
 // --------------------------------------------------------------- the hint --
@@ -3700,28 +3719,33 @@ void UpdateScrim(Rml::ElementDocument* document)
         }
     }
     const bool no_image = std::strcmp(g_app.background_mode, "none") == 0;
-    if (Rml::Element* art = document->GetElementById("art")) {
-        art->SetClass("hidden", no_image);
-        const uint8_t* pixels = nullptr;
-        int width = 0, height = 0;
-        uint64_t generation = 0;
-        const bool custom = !no_image && ui_background_custom_pixels(pixels, width, height, generation);
-        const Rml::String source = custom
-            ? "fcae://background/custom-" + std::to_string(generation)
-            : "../../../mountain.png";
-        if (art->GetAttribute<Rml::String>("data-background-source", "") != source) {
-            art->SetAttribute("data-background-source", source);
-            art->SetProperty("decorator", "image( " + source + " cover )");
+    const uint8_t* pixels = nullptr;
+    int width = 0, height = 0;
+    uint64_t generation = 0;
+    const bool custom = !no_image && ui_background_custom_pixels(pixels, width, height, generation);
+    const Rml::String source = custom
+        ? "fcae://background/custom-" + std::to_string(generation)
+        : "../../../mountain.png";
+    // The artwork and the miniature preview in Settings share one source, so
+    // the preview cannot show a different picture from the page behind it.
+    for (const char* id : {"art", "bg-preview-art"}) {
+        if (Rml::Element* art = document->GetElementById(id)) {
+            art->SetClass("hidden", no_image);
+            if (art->GetAttribute<Rml::String>("data-background-source", "") != source) {
+                art->SetAttribute("data-background-source", source);
+                art->SetProperty("decorator", "image( " + source + " cover )");
+            }
         }
     }
-    Rml::Element* scrim = document->GetElementById("scrim");
-    if (!scrim) return;
-    scrim->SetClass("hidden", no_image);
     const int dim = g_app.background_dim < 0 ? 0 : (g_app.background_dim > 100 ? 100 : g_app.background_dim);
-    const int alpha = dim;
     char colour[64];
-    std::snprintf(colour, sizeof(colour), "rgba(6, 10, 24, %d%%)", alpha);
-    scrim->SetProperty("background-color", colour);
+    std::snprintf(colour, sizeof(colour), "rgba(6, 10, 24, %d%%)", dim);
+    for (const char* id : {"scrim", "bg-preview-scrim"}) {
+        if (Rml::Element* scrim = document->GetElementById(id)) {
+            scrim->SetClass("hidden", no_image);
+            scrim->SetProperty("background-color", colour);
+        }
+    }
 }
 
 // The connection details, written into the dialog the Info button opens.
@@ -3897,6 +3921,24 @@ void UpdateHome(Rml::ElementDocument* document)
             element->SetClass("busy", busy || paused);
             element->SetClass("error", error);
         }
+    }
+
+    // The hero headline under the portal mirrors the same state machine, so
+    // the page never shows a stale phrase from an earlier session.
+    {
+        const char* title = error ? "Connection failed" : busy ? "Securing tunnel\xe2\x80\xa6" :
+                            paused ? "Tunnel paused" : g_state.connected ? "Protected" :
+                            "Not connected";
+        const char* sub = error ? "Check Logs for details, then try again." :
+                          busy ? "Negotiating the route and verifying the handshake." :
+                          paused ? "Traffic is held while the tunnel is paused. Resume when ready." :
+                          g_state.connected ? (tun ? "Traffic is routed through the tunnel. You\xe2\x80\x99re good to go."
+                                                   : "Traffic is routed through the local proxy.")
+                          : "Your traffic isn\xe2\x80\x99t protected yet. Connect in one tap.";
+        if (Rml::Element* element = document->GetElementById("hero-title"))
+            if (element->GetInnerRML() != title) element->SetInnerRML(title);
+        if (Rml::Element* element = document->GetElementById("hero-sub"))
+            if (element->GetInnerRML() != sub) element->SetInnerRML(sub);
     }
     if (!have)
         return;
@@ -4338,37 +4380,81 @@ public:
 class HostFileInterface : public Rml::FileInterface
 {
 public:
+    struct Handle
+    {
+        const std::vector<unsigned char>* memory = nullptr;
+        size_t position = 0;
+        FILE* disk = nullptr;
+    };
+
     Rml::FileHandle Open(const Rml::String& path) override
     {
+        // The pages and the theme are compiled into the executable, so a
+        // release is one file with no fcae_ui folder beside it. Names outside
+        // that table still fall back to the disk.
+        if (const auto* bytes = fcae_rmlui_documents::Find(path))
+            return reinterpret_cast<Rml::FileHandle>(new Handle{bytes, 0, nullptr});
 #if defined(_WIN32)
         const int count=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,path.c_str(),-1,nullptr,0);
         if (count<=0) return 0;
         std::wstring wide(static_cast<size_t>(count),L'\0');
         if (!MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,path.c_str(),-1,wide.data(),count)) return 0;
-        return reinterpret_cast<Rml::FileHandle>(_wfopen(wide.c_str(),L"rb"));
+        FILE* file = _wfopen(wide.c_str(),L"rb");
 #else
-        return (Rml::FileHandle)std::fopen(path.c_str(), "rb");
+        FILE* file = std::fopen(path.c_str(), "rb");
 #endif
+        return file ? reinterpret_cast<Rml::FileHandle>(new Handle{nullptr, 0, file}) : 0;
     }
     void Close(Rml::FileHandle file) override
     {
-        if (file) std::fclose((FILE*)file);
+        delete reinterpret_cast<Handle*>(file);
     }
     size_t Read(void* buffer, size_t size, Rml::FileHandle file) override
     {
-        return std::fread(buffer, 1, size, (FILE*)file);
+        Handle* handle = reinterpret_cast<Handle*>(file);
+        if (!handle) return 0;
+        if (handle->memory)
+        {
+            const size_t total = handle->memory->size();
+            if (handle->position >= total) return 0;
+            const size_t left = total - handle->position;
+            const size_t n = size < left ? size : left;
+            if (n) std::memcpy(buffer, handle->memory->data() + handle->position, n);
+            handle->position += n;
+            return n;
+        }
+        return handle->disk ? std::fread(buffer, 1, size, handle->disk) : 0;
     }
     bool Seek(Rml::FileHandle file, long offset, int origin) override
     {
-        return std::fseek((FILE*)file, offset, origin) == 0;
+        Handle* handle = reinterpret_cast<Handle*>(file);
+        if (!handle) return false;
+        if (handle->memory)
+        {
+            const long total = (long)handle->memory->size();
+            const long base = origin == SEEK_SET ? 0 : origin == SEEK_CUR ? (long)handle->position : total;
+            const long target = base + offset;
+            if (target < 0) return false;
+            handle->position = (size_t)target;
+            return true;
+        }
+        return handle->disk ? std::fseek(handle->disk, offset, origin) == 0 : false;
     }
-    size_t Tell(Rml::FileHandle file) override { return (size_t)std::ftell((FILE*)file); }
+    size_t Tell(Rml::FileHandle file) override
+    {
+        Handle* handle = reinterpret_cast<Handle*>(file);
+        if (!handle) return 0;
+        return handle->memory ? handle->position : (size_t)std::ftell(handle->disk);
+    }
     size_t Length(Rml::FileHandle file) override
     {
-        const long here = std::ftell((FILE*)file);
-        std::fseek((FILE*)file, 0, SEEK_END);
-        const long len = std::ftell((FILE*)file);
-        std::fseek((FILE*)file, here, SEEK_SET);
+        Handle* handle = reinterpret_cast<Handle*>(file);
+        if (!handle) return 0;
+        if (handle->memory) return handle->memory->size();
+        const long here = std::ftell(handle->disk);
+        std::fseek(handle->disk, 0, SEEK_END);
+        const long len = std::ftell(handle->disk);
+        std::fseek(handle->disk, here, SEEK_SET);
         return (size_t)len;
     }
 };
@@ -4471,8 +4557,8 @@ bool Initialise(const char* document_directory, int width, int height)
         // ImGui on this path, and "missing or malformed" sent whoever read the
         // log looking through four documents by hand.
         static std::string page_error;
-        page_error = "the RmlUi page could not be loaded from " + g_host.directory +
-                     " (looked for " + PageDocument(g_state.page) + ")";
+        page_error = "the RmlUi page could not be loaded (looked for " +
+                     std::string(PageDocument(g_state.page)) + ")";
         g_last_error = page_error.c_str();
         g_host.pages.Close();
         Rml::RemoveContext("fcae");
