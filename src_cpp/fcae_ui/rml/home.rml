@@ -42,15 +42,17 @@
 			<div class="transport-row">
 				<div class="field-wrap">
 					<button class="btn btn-secondary transport-action" id="protocol-button" tab-index="auto" title="Choose protocol">
+						<span class="tr-icon icon-stack" aria-hidden="true"></span>
 						<span class="transport-label">Protocol</span>
 						<span class="transport-inline" id="transport-line">Direct</span>
 					</button>
 				</div>
 				<button class="btn btn-secondary transport-action" id="connection-info" tab-index="auto" title="Connection details">
+					<span class="tr-icon icon-info" aria-hidden="true"></span>
 					<span class="transport-label">Info</span>
 				</button>
 				<div class="seg-control">
-					<button class="seg-item active" id="mode-combo" title="Connection mode" tab-index="auto">
+					<button class="seg-item" id="mode-combo" title="Connection mode" tab-index="auto">
 						<span class="seg-value" id="mode-value">TUN</span>
 						<span class="chevron"></span>
 					</button>
@@ -68,23 +70,29 @@
 					<div class="hero-top-row">
 						<div class="state-pill off" id="session-state" aria-live="polite"><span class="state-dot"></span><span class="state-text">Disconnected</span></div>
 						<div class="spacer"></div>
-						<span class="route-chip"><span class="route-chip-dot" aria-hidden="true"></span><span class="route-chip-text">AUTO-ROUTE · BEST PING</span></span>
+						<span class="route-chip"><span class="route-chip-ico" aria-hidden="true"></span><span class="route-chip-text">AUTO-ROUTE · BEST PING</span></span>
 					</div>
 
 					<div class="portal">
 						<div id="hero-glow" class="hero-glow portal-aura" aria-hidden="true"></div>
+						<div class="portal-glow" aria-hidden="true"></div>
 						<div class="orbit-ring outer" aria-hidden="true"></div>
 						<div class="orbit-ring dashed" aria-hidden="true"></div>
 						<div class="orbit-ring mid" aria-hidden="true"></div>
 						<div class="orbit-arc a" aria-hidden="true"></div>
 						<div class="orbit-arc b" aria-hidden="true"></div>
 						<div class="orbit-arc inner" aria-hidden="true"></div>
+						<span class="satellite s1" aria-hidden="true"></span>
+						<span class="satellite s2" aria-hidden="true"></span>
+						<div class="progress-arc hidden" aria-hidden="true"></div>
 						<div class="portal-ring-rim" aria-hidden="true"></div>
 						<div id="connect-hex" class="portal-disc go" tab-index="auto" title="Connect">
 							<div id="hex-shape"></div>
 							<span class="power-glyph hex-power" aria-hidden="true"></span>
 							<span id="connect-label">CONNECT</span>
 						</div>
+						<div class="check-badge hidden" aria-hidden="true"><span class="badge-glyph check-glyph"></span></div>
+						<div class="spinner-badge hidden" aria-hidden="true"><span class="spinner-ring"></span></div>
 					</div>
 
 					<div id="tun-stop" class="tun-stop-pill hidden" tab-index="auto" title="Stop the tunnel">
@@ -101,9 +109,9 @@
 					</div>
 
 					<div class="micro-row">
-						<span class="micro-chip"><span class="micro-dot dot-mint" aria-hidden="true"></span><span class="micro-label">Kill switch On</span></span>
-						<span class="micro-chip"><span class="micro-dot dot-cyan" aria-hidden="true"></span><span class="micro-label">Leak guard On</span></span>
-						<span class="micro-chip"><span class="micro-dot dot-muted" aria-hidden="true"></span><span class="micro-label">Auto-connect Off</span></span>
+						<span class="micro-chip"><span class="micro-icon mic-shield" id="micro-icon-1" aria-hidden="true"></span><span class="micro-label" id="micro-label-1">Kill switch On</span></span>
+						<span class="micro-chip"><span class="micro-icon mic-lock" id="micro-icon-2" aria-hidden="true"></span><span class="micro-label" id="micro-label-2">Leak guard On</span></span>
+						<span class="micro-chip"><span class="micro-icon mic-zap" id="micro-icon-3" aria-hidden="true"></span><span class="micro-label" id="micro-label-3">Auto-connect Off</span></span>
 					</div>
 				</div>
 
@@ -122,18 +130,21 @@
 								<span class="ip-cc" id="exit-cc"></span>
 							</div>
 							<div class="route-meta">
-								<span class="route-name">Active Route</span>
+								<span class="route-name">Active route</span>
 								<span class="route-sub">Auto-select · Best ping · TUN · <span id="route-chain">Direct</span></span>
 							</div>
 							<div class="spacer"></div>
-							<div class="route-spark" aria-hidden="true">
-								<span class="spark-bar s1"></span>
-								<span class="spark-bar s2"></span>
-								<span class="spark-bar s3"></span>
-								<span class="spark-bar s4"></span>
-								<span class="spark-bar s5"></span>
-								<span class="spark-bar s6"></span>
-								<span class="spark-bar s7"></span>
+							<div class="route-chart">
+								<span class="route-ping" id="route-ping">-- ms</span>
+								<div class="route-spark" aria-hidden="true">
+									<span class="spark-bar s1"></span>
+									<span class="spark-bar s2"></span>
+									<span class="spark-bar s3"></span>
+									<span class="spark-bar s4"></span>
+									<span class="spark-bar s5"></span>
+									<span class="spark-bar s6"></span>
+									<span class="spark-bar s7"></span>
+								</div>
 							</div>
 						</div>
 						<div class="card-divider"></div>
@@ -141,6 +152,8 @@
 							<span class="tag-chip tag-accent">VLESS</span>
 							<span class="tag-chip">Reality</span>
 							<span class="tag-chip">Port 443</span>
+							<div class="spacer"></div>
+							<span class="switch-link route-switch">Switch route<span class="switch-chev icon-chevron-right"></span></span>
 						</div>
 					</div>
 
@@ -150,7 +163,7 @@
 						<div class="card-head">
 							<span class="caption head-title">LIVE NETWORK</span>
 							<div class="spacer"></div>
-							<span class="caption state-chip off" id="state-label">DISCONNECTED</span>
+							<span class="caption state-chip off" id="state-label"><span class="state-dot"></span><span class="state-text">IDLE</span></span>
 						</div>
 						<div class="ip-row">
 							<span class="ip-flag empty" id="exit-flag"><span class="flag-glyph" id="exit-flag-glyph"></span></span>
@@ -191,12 +204,12 @@
 					<div class="card sponsor-card" id="sponsor-card">
 						<div id="sponsor-head">
 							<span class="caption" id="sponsor-heading">SPONSOR</span>
+							<div class="spacer"></div>
 							<div class="sponsor-center">
 								<a href="#" class="sponsor-link" id="sponsor-cta" title="Become a sponsor">Sponsor us</a>
 								<span class="sponsor-count" id="sponsor-count"></span>
 							</div>
-							<div class="icon-button icon-refresh" id="sponsor-refresh" title="Refresh sponsor manifest" tab-index="auto"></div>
-							<div class="icon-button icon-sound off" id="sponsor-audio" title="Sponsor sound" tab-index="auto"></div>
+							<span class="sponsor-cta-chev icon-chevron-right" aria-hidden="true"></span>
 						</div>
 						<div id="sponsor-body">
 							<div id="sponsor-clip">
@@ -204,10 +217,14 @@
 								<div id="sponsor-media-foreground" class="sponsor-media hidden"></div>
 							</div>
 							<div id="sponsor-art">
-								<span class="sponsor-title" id="sponsor-title">Become a sponsor</span>
-								<span class="sponsor-message" id="sponsor-message">Reach privacy-minded users on every connect.</span>
+								<div class="sponsor-logo"><span class="sponsor-star"></span></div>
+								<div class="sponsor-copy">
+									<span class="sponsor-title" id="sponsor-title">Become a sponsor</span>
+									<span class="sponsor-message" id="sponsor-message">Reach privacy-minded users on every connect.</span>
+								</div>
 							</div>
 						</div>
+						<div class="icon-button icon-sound off" id="sponsor-audio" title="Sponsor sound" tab-index="auto"></div>
 					</div>
 
 				</div>
@@ -221,20 +238,20 @@
 	<div class="footer-row" aria-hidden="true">
 		<span class="footer-left">FCAE VPN 1.6.0 · Aurora Orbit</span>
 		<div class="spacer"></div>
-		<span class="footer-right">RMLUI · AURORA ORBIT</span>
+		<span class="footer-right">RMLUI · DESKTOP 1440 × 900</span>
 	</div>
 
 	<!-- Floating pill navigation dock -->
 	<div id="nav-frame" class="dock-wrap"></div>
 	<div id="nav" class="dock">
-		<div class="nav-button" id="nav-settings" title="Settings" tab-index="auto"><span class="nav-icon nav-icon-settings"></span><span class="nav-label">Settings</span></div>
 		<div class="nav-button selected" id="nav-home" title="Home" tab-index="auto"><span class="nav-icon nav-icon-home"></span><span class="nav-label">Home</span></div>
+		<div class="nav-button" id="nav-settings" title="Settings" tab-index="auto"><span class="nav-icon nav-icon-settings"></span><span class="nav-label">Settings</span></div>
 		<div class="nav-button last" id="nav-logs" title="Logs" tab-index="auto"><span class="nav-icon nav-icon-logs"></span><span class="nav-label">Logs</span></div>
 	</div>
 
 	<!-- Protocol dialog: route selection and extra exits chain. -->
 	<div id="transport-overlay" class="overlay hidden">
-		<div id="transport-dialog" class="dialog glass" role="dialog" aria-modal="true" aria-labelledby="transport-title">
+		<div id="transport-dialog" class="dialog glass" role="dialog" aria-modal="true" aria-labelledby="transport-title"><div class="sheet-handle" aria-hidden="true"></div>
 			<div class="dlg-fill"></div>
 			<div id="transport-head" class="dialog-head">
 				<span class="title dialog-title" id="transport-title">Protocol</span>
@@ -258,7 +275,7 @@
 
 	<!-- Connection info dialog -->
 	<div id="info-overlay" class="overlay hidden">
-		<div id="info-dialog" class="dialog glass" role="dialog" aria-modal="true" aria-labelledby="info-title">
+		<div id="info-dialog" class="dialog glass" role="dialog" aria-modal="true" aria-labelledby="info-title"><div class="sheet-handle" aria-hidden="true"></div>
 			<div class="dlg-fill"></div>
 			<div id="info-head" class="dialog-head">
 				<span class="title dialog-title" id="info-title">Connection info</span>
@@ -271,7 +288,7 @@
 
 	<!-- Connection error dialog -->
 	<div id="connection-error-overlay" class="overlay hidden">
-		<div id="connection-error-dialog" class="dialog glass" role="dialog" aria-modal="true" aria-labelledby="connection-error-title">
+		<div id="connection-error-dialog" class="dialog glass" role="dialog" aria-modal="true" aria-labelledby="connection-error-title"><div class="sheet-handle" aria-hidden="true"></div>
 			<div class="dlg-fill"></div>
 			<div class="dialog-head">
 				<div id="connection-error-title" class="dialog-title">Connection error</div>
@@ -290,7 +307,7 @@
 
 	<!-- Update dialog -->
 	<div id="update-overlay" class="overlay hidden">
-		<div id="update-dialog" class="dialog glass" role="dialog" aria-modal="true" aria-labelledby="update-dialog-title">
+		<div id="update-dialog" class="dialog glass" role="dialog" aria-modal="true" aria-labelledby="update-dialog-title"><div class="sheet-handle" aria-hidden="true"></div>
 			<div class="dlg-fill"></div>
 			<div class="dialog-head">
 				<div id="update-dialog-title" class="dialog-title">Update</div>

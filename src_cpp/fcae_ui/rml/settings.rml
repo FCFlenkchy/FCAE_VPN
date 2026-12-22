@@ -39,7 +39,7 @@
 		<div class="spacer"></div>
 		<div class="page-tools">
 			<div class="search-box"><span class="search-icon icon-search"></span><span class="search-ph">Search settings</span></div>
-			<div class="btn btn-secondary settings-reset"><span>Reset</span></div>
+			<div class="btn btn-secondary settings-reset"><span class="reset-icon"></span><span>Reset</span></div>
 		</div>
 	</div>
 
@@ -58,14 +58,14 @@
 					<option value="6">About</option>
 				</select>
 				<span class="sidebar-caption">Personalise</span>
-				<div role="button" class="subnav-item selected" id="subnav-0" tab-index="auto"><span class="subnav-icon icon-palette"></span><span class="subnav-label">Appearance</span><span class="subnav-chev icon-chevron-right"></span></div>
-				<div role="button" class="subnav-item" id="subnav-1" tab-index="auto"><span class="subnav-icon icon-globe"></span><span class="subnav-label">Connection</span><span class="subnav-chev icon-chevron-right"></span></div>
-				<div role="button" class="subnav-item" id="subnav-2" tab-index="auto"><span class="subnav-icon icon-stack"></span><span class="subnav-label">Transport</span><span class="subnav-chev icon-chevron-right"></span></div>
-				<div role="button" class="subnav-item" id="subnav-3" tab-index="auto"><span class="subnav-icon icon-route"></span><span class="subnav-label">Routing</span><span class="subnav-chev icon-chevron-right"></span></div>
+				<div role="button" class="subnav-item selected" id="subnav-0" tab-index="auto"><span class="subnav-accent"></span><span class="subnav-icon icon-palette"></span><span class="subnav-label">Appearance</span><span class="subnav-chev icon-chevron-right"></span></div>
+				<div role="button" class="subnav-item" id="subnav-1" tab-index="auto"><span class="subnav-accent"></span><span class="subnav-icon icon-globe"></span><span class="subnav-label">Connection</span><span class="subnav-chev icon-chevron-right"></span></div>
+				<div role="button" class="subnav-item" id="subnav-2" tab-index="auto"><span class="subnav-accent"></span><span class="subnav-icon icon-stack"></span><span class="subnav-label">Transport</span><span class="subnav-chev icon-chevron-right"></span></div>
+				<div role="button" class="subnav-item" id="subnav-3" tab-index="auto"><span class="subnav-accent"></span><span class="subnav-icon icon-route"></span><span class="subnav-label">Routing</span><span class="subnav-chev icon-chevron-right"></span></div>
 				<span class="sidebar-caption second">Core &amp; system</span>
-				<div role="button" class="subnav-item" id="subnav-4" tab-index="auto"><span class="subnav-icon icon-cpu"></span><span class="subnav-label">Core</span><span class="subnav-badge">v1.6</span></div>
-				<div role="button" class="subnav-item" id="subnav-5" tab-index="auto"><span class="subnav-icon icon-terminal"></span><span class="subnav-label">Diagnostics</span><span class="subnav-chev icon-chevron-right"></span></div>
-				<div role="button" class="subnav-item" id="subnav-6" tab-index="auto"><span class="subnav-icon icon-help"></span><span class="subnav-label">About</span><span class="subnav-chev icon-chevron-right"></span></div>
+				<div role="button" class="subnav-item" id="subnav-4" tab-index="auto"><span class="subnav-accent"></span><span class="subnav-icon icon-cpu"></span><span class="subnav-label">Core</span><span class="subnav-badge">v1.6</span></div>
+				<div role="button" class="subnav-item" id="subnav-5" tab-index="auto"><span class="subnav-accent"></span><span class="subnav-icon icon-terminal"></span><span class="subnav-label">Diagnostics</span><span class="subnav-chev icon-chevron-right"></span></div>
+				<div role="button" class="subnav-item" id="subnav-6" tab-index="auto"><span class="subnav-accent"></span><span class="subnav-icon icon-help"></span><span class="subnav-label">About</span><span class="subnav-chev icon-chevron-right"></span></div>
 			</div>
 			<div class="sidebar-live card glass">
 				<span class="sidebar-live-title">Aurora motion</span>
@@ -80,69 +80,151 @@
 
 				<!-- =========================================================== 0. APPEARANCE -->
 				<div id="settings-0" class="setting-group">
+					<div class="s-cols app-cols">
+						<div class="app-main">
 
-					<div class="card s-card glass">
-						<div class="s-head">
-							<span class="s-icon tile-cyan"><span class="s-glyph icon-palette"></span></span>
-							<div class="s-head-copy">
-								<span class="s-title">Background artwork</span>
-								<span class="s-sub">Choose a preset or bring your own image.</span>
-							</div>
-							<div class="spacer"></div>
-							<span class="mini-chip">INSTANT</span>
-						</div>
-						<div class="bg-layout">
-							<div class="bg-preview">
-								<div id="bg-preview-art" class="bg-preview-art"></div>
-								<div id="bg-preview-scrim" class="bg-preview-scrim"></div>
-								<span class="mini-chip bg-preview-tag">CURRENT</span>
-								<div class="bg-preview-copy">
-									<span class="bg-preview-name">Aurora Peaks</span>
-									<span class="bg-preview-desc">Mountain artwork · default preset</span>
+							<div class="card s-card glass">
+								<div class="s-head">
+									<span class="s-icon tile-cyan"><span class="s-glyph icon-palette"></span></span>
+									<div class="s-head-copy">
+										<span class="s-title">Background artwork</span>
+										<span class="s-sub">Choose a preset or bring your own image.</span>
+									</div>
+									<div class="spacer"></div>
+									<select id="background-preset" class="text-field bg-preset" aria-label="Background image"><option value="p0">Aurora Peaks</option><option value="p1">None</option></select>
+								</div>
+								<div class="bg-layout">
+									<div class="bg-preview">
+										<div id="bg-preview-art" class="bg-preview-art"></div>
+										<div id="bg-preview-scrim" class="bg-preview-scrim"></div>
+										<span class="mini-chip bg-preview-tag">CURRENT</span>
+										<span class="mini-chip bg-res">1920 × 1080</span>
+										<div class="bg-preview-copy">
+											<span class="bg-preview-name">Aurora Peaks</span>
+											<span class="bg-preview-desc">Mountain artwork · default preset</span>
+										</div>
+									</div>
+									<div class="bg-controls">
+										<div id="background-images" class="background-images"></div>
+										<div class="bg-add-row">
+											<span class="note subtle" id="background-note"></span>
+											<div class="spacer"></div>
+											<div id="background-add" class="button-ghost small" role="button" tab-index="auto"><span>Add image…</span></div>
+										</div>
+									</div>
 								</div>
 							</div>
-							<div class="bg-controls">
-								<div class="row background-row">
-									<span class="label">Background image</span>
-									<select id="background-preset" class="text-field wide" aria-label="Background image"><option value="p0">Aurora Peaks</option><option value="p1">None</option></select>
-								</div>
-								<div id="background-images" class="background-images"></div>
-								<div class="row background-row">
-									<span class="label subtle" id="background-note"></span>
-									<div id="background-add" class="button-ghost small" role="button" tab-index="auto"><span>Add image…</span></div>
-								</div>
-							</div>
-						</div>
-					</div>
 
-					<div class="s-cols">
-						<div class="card s-card glass s-col">
-							<div class="s-head">
-								<span class="s-icon tile-violet"><span class="s-glyph icon-moon"></span></span>
-								<div class="s-head-copy">
-									<span class="s-title">Tone &amp; transparency</span>
-									<span class="s-sub">How much artwork shows through the glass.</span>
+							<div class="card s-card glass" data-hint="Darkens the wallpaper and changes how opaque the glass panels are. The wallpaper stays visible around the interface.">
+								<div class="s-head">
+									<span class="s-icon tile-violet"><span class="s-glyph icon-moon"></span></span>
+									<div class="s-head-copy">
+										<span class="s-title">Tone &amp; transparency</span>
+										<span class="s-sub">How much artwork shows through the glass.</span>
+									</div>
+									<div class="spacer"></div>
+									<span class="live-pill"><span class="live-dot"></span><span>LIVE</span></span>
+								</div>
+								<div class="tone-row">
+									<div class="tone-top">
+										<span class="tone-label">Image darkness</span>
+										<div class="spacer"></div>
+										<span class="tone-val slider-mirror">40%</span>
+									</div>
+									<span class="tone-sub">0% shows the artwork as-is</span>
+									<div class="slider" id="background-slider" data-set="background_dim" data-min="0" data-max="100"><div class="slider-track"><div class="slider-fill"><div class="slider-grab"></div></div></div><span class="slider-value">40%</span></div>
+								</div>
+								<div class="tone-row">
+									<div class="tone-top">
+										<span class="tone-label">UI surface opacity</span>
+										<div class="spacer"></div>
+										<span class="tone-val slider-mirror">40%</span>
+									</div>
+									<span class="tone-sub">Glass panels over the artwork</span>
+									<div class="slider" id="ui-opacity-slider" data-set="ui_background_opacity" data-min="0" data-max="100"><div class="slider-track"><div class="slider-fill"><div class="slider-grab"></div></div></div><span class="slider-value">40%</span></div>
 								</div>
 							</div>
-							<div class="row"><span class="label">Image darkness</span><div class="slider" id="background-slider" data-set="background_dim" data-min="0" data-max="100"><div class="slider-track"><div class="slider-fill"><div class="slider-grab"></div></div></div><span class="slider-value">40%</span></div></div>
-							<div class="row"><span class="label">UI background opacity</span><div class="slider" id="ui-opacity-slider" data-set="ui_background_opacity" data-min="0" data-max="100"><div class="slider-track"><div class="slider-fill"><div class="slider-grab"></div></div></div><span class="slider-value">40%</span></div></div>
-							<span class="note" data-hint="Darkens the wallpaper and changes how opaque the glass panels are. The wallpaper stays visible around the interface.">Wallpaper darkness and panel opacity are independent — the artwork always stays visible around the interface.</span>
+
+							<div class="card s-card glass">
+								<div class="s-head">
+									<span class="s-icon tile-violet"><span class="s-glyph icon-sun"></span></span>
+									<div class="s-head-copy">
+										<span class="s-title">Animated aurora</span>
+										<span class="s-sub">Slow drifting glow behind the glass.</span>
+									</div>
+									<div class="spacer"></div>
+									<span class="mini-chip">INSTANT</span>
+									<div class="toggle on" id="purple-wash" data-hint="The animated blue aurora glow. Turn it off for a quieter surface." data-set="purple_wash"><span class="toggle-track"><span class="knob"></span></span></div>
+								</div>
+								<div class="aurora-strip">
+									<span class="aurora-strip-a"></span>
+									<span class="aurora-strip-b"></span>
+									<span class="aurora-strip-text">Loop · 16 s · drift 0.6× · respects reduced motion</span>
+								</div>
+							</div>
 						</div>
 
-						<div class="card s-card glass s-col">
-							<div class="s-head">
-								<span class="s-icon tile-mint"><span class="s-glyph icon-sun"></span></span>
-								<div class="s-head-copy">
-									<span class="s-title">Animated aurora</span>
-									<span class="s-sub">Slow drifting glow behind the glass.</span>
+						<div class="app-side">
+							<div class="card s-card glass preview-card" id="card-preview">
+								<div class="card-title-row">
+									<span class="card-title">Live preview</span>
+									<div class="spacer"></div>
+									<span class="live-pill"><span class="live-dot"></span><span>INSTANT</span></span>
 								</div>
-								<div class="spacer"></div>
-								<div class="toggle on" id="purple-wash" data-hint="The animated blue aurora glow. Turn it off for a quieter surface." data-set="purple_wash"><span class="toggle-track"><span class="knob"></span></span></div>
+								<div class="mini-window">
+									<div class="mini-bg"></div>
+									<div class="mini-tone"></div>
+									<div class="mini-glow a"></div>
+									<div class="mini-glow b"></div>
+									<div class="mini-topbar">
+										<span class="mini-logo"></span>
+										<span class="mini-name">FCAE VPN</span>
+										<div class="spacer"></div>
+										<span class="mini-update"><span class="dot"></span>Update</span>
+									</div>
+									<div class="mini-hero">
+										<div class="mini-ring"></div>
+										<div class="mini-disc"><span class="mini-power"></span><span class="mini-connect">CONNECT</span></div>
+										<span class="mini-state"><span class="dot"></span>READY</span>
+										<span class="mini-title">Not connected</span>
+										<span class="mini-sub">One tap to shield your traffic</span>
+									</div>
+									<div class="mini-side">
+										<div class="mini-card mini-route">
+											<span class="mini-cap">ROUTE</span>
+											<div class="mini-route-row"><span class="mini-flag">NL</span><span class="mini-route-name">Amsterdam</span></div>
+											<span class="mini-route-sub">VLESS · 42 ms</span>
+											<span class="mini-ping">42 ms</span>
+										</div>
+										<div class="mini-card mini-net">
+											<span class="mini-cap">NETWORK</span>
+											<span class="mini-net-v cyan">↓ 782 KB/s</span>
+											<span class="mini-net-v violet">↑ 188 KB/s</span>
+											<span class="mini-net-k">PING  42 ms</span>
+											<span class="mini-net-k">UPTIME 14:32</span>
+										</div>
+										<div class="mini-card mini-sponsor">
+											<span class="mini-sponsor-logo"></span>
+											<span class="mini-sponsor-copy"><span class="mini-sponsor-title">Sponsor</span><span class="mini-sponsor-sub">Your brand here</span></span>
+										</div>
+									</div>
+									<div class="mini-dock">
+										<div class="mini-tab on"><span class="mini-tab-ico ico-home"></span><span>Home</span></div>
+										<span class="mini-tab-ico ico-settings"></span>
+										<span class="mini-tab-lbl">Settings</span>
+										<span class="mini-tab-ico ico-logs"></span>
+										<span class="mini-tab-lbl">Logs</span>
+									</div>
+								</div>
+								<div class="mini-meta"><span class="preview-label">Home · Desktop</span><div class="spacer"></div><span class="preview-meta">62% dark · 72% glass</span></div>
 							</div>
-							<div class="aurora-strip">
-								<span class="aurora-strip-a"></span>
-								<span class="aurora-strip-b"></span>
-								<span class="aurora-strip-text">Loop · 16 s · drift 0.6× · respects reduced motion</span>
+
+							<div class="card s-card glass access-card" id="card-access">
+								<span class="access-title">Motion &amp; access</span>
+								<span class="access-sub">Respect system preferences.</span>
+								<div class="access-row"><span class="access-ico icon-pulse"></span><span class="access-label">Reduce motion</span><div class="spacer"></div><div class="toggle"><span class="toggle-track"><span class="knob"></span></span></div></div>
+								<div class="access-row"><span class="access-ico icon-globe"></span><span class="access-label">High-contrast outlines</span><div class="spacer"></div><div class="toggle"><span class="toggle-track"><span class="knob"></span></span></div></div>
+								<span class="note">Pauses aurora drift and orbit spin.</span>
 							</div>
 						</div>
 					</div>
@@ -150,164 +232,242 @@
 
 				<!-- =========================================================== 1. CONNECTION -->
 				<div id="settings-1" class="setting-group hidden">
+					<div class="s-cols conn-cols">
+						<div class="conn-left">
+							<div class="card s-card glass">
+								<div class="s-head">
+									<span class="s-icon tile-cyan"><span class="s-glyph icon-globe"></span></span>
+									<div class="s-head-copy">
+										<span class="s-title">Outbound network</span>
+										<span class="s-sub">How FCAE reaches the internet before the tunnel.</span>
+									</div>
+								</div>
+								<div class="row">
+									<div class="row-copy"><span class="label">Outbound IP version</span><span class="row-sub">Preferred family for exit lookups</span></div>
+									<select class="text-field wide conn-select" data-set="ip_version" aria-label="Outbound IP version"><option value="4">IPv4</option><option value="6">IPv6</option><option value="10">Dual-Stack</option></select>
+								</div>
+								<div class="hairline"></div>
+								<div class="row toggle-row"><div class="row-copy"><span class="label">Show real IP while disconnected</span><span class="row-sub">Uses the direct path only while no tunnel is active.</span></div><div class="toggle on" data-hint="Only used while fully disconnected. A connected session always looks up through its active tunnel listener." data-set="show_disconnected_real_ip"><span class="toggle-track"><span class="knob"></span></span></div></div>
+								<div class="row toggle-row"><div class="row-copy"><span class="label">LAN sharing</span><span class="row-sub">Lets other devices on your network use this session's proxies.</span></div><div class="toggle" data-hint="Lets other devices on your network use this session's proxies." data-set="lan_sharing"><span class="toggle-track"><span class="knob"></span></span></div></div>
+							</div>
 
-					<div class="s-cols">
-						<div class="card s-card glass s-col">
-							<div class="s-head">
-								<span class="s-icon tile-cyan"><span class="s-glyph icon-globe"></span></span>
-								<div class="s-head-copy">
-									<span class="s-title">Outbound network</span>
-									<span class="s-sub">How FCAE reaches the internet before the tunnel.</span>
+							<div class="card s-card glass">
+								<div class="s-head">
+									<span class="s-icon tile-indigo"><span class="s-glyph icon-link"></span></span>
+									<div class="s-head-copy">
+										<span class="s-title">Upstream proxy</span>
+										<span class="s-sub">Optional extra hop before the selected protocol.</span>
+									</div>
+									<div class="spacer"></div>
+									<span class="mini-chip">OPTIONAL</span>
+								</div>
+								<div class="proxy-row">
+									<input type="text" class="text-field wide proxy-input mono" data-set="upstream_proxy" placeholder="socks5://host:port" />
+									<span class="valid-pill" id="proxy-valid"><span class="valid-dot"></span>VALID</span>
+								</div>
+								<div class="proxy-notes">
+									<span class="note" data-hint="Left empty, traffic leaves through the selected protocol only.">Leave empty to connect straight through the selected protocol.</span>
+									<span id="proxy-validation" class="note validation-error"></span>
 								</div>
 							</div>
-							<div class="row"><span class="label">Outbound IP version</span><select class="text-field wide" data-set="ip_version" aria-label="Outbound IP version"><option value="4">IPv4</option><option value="6">IPv6</option><option value="10">Dual-Stack</option></select></div>
-							<div class="row"><span class="label">Show real IP while disconnected</span><div class="toggle on" data-hint="Only used while fully disconnected. A connected session always looks up through its active tunnel listener." data-set="show_disconnected_real_ip"><span class="toggle-track"><span class="knob"></span></span></div></div>
-							<div class="row"><span class="label">LAN sharing</span><div class="toggle" data-hint="Lets other devices on your network use this session's proxies." data-set="lan_sharing"><span class="toggle-track"><span class="knob"></span></span></div></div>
+
+							<div class="info-banner cyan"><span class="info-dot">i</span><span>Changes apply instantly and are saved to your profile.</span></div>
 						</div>
 
-						<div class="card s-card glass s-col">
-							<div class="s-head">
-								<span class="s-icon tile-indigo"><span class="s-glyph icon-link"></span></span>
-								<div class="s-head-copy">
-									<span class="s-title">Upstream proxy</span>
-									<span class="s-sub">Optional extra hop before the selected protocol.</span>
+						<div class="conn-right">
+							<div class="card s-card glass">
+								<div class="s-head">
+									<span class="s-icon tile-amber"><span class="s-glyph icon-refresh"></span></span>
+									<div class="s-head-copy">
+										<span class="s-title">Updates &amp; startup</span>
+										<span class="s-sub">Automatic checks keep FCAE current.</span>
+									</div>
 								</div>
-								<div class="spacer"></div>
-								<span class="mini-chip">OPTIONAL</span>
+								<div class="row toggle-row"><div class="row-copy"><span class="label">Check automatically</span><span class="row-sub">Runs once when FCAE starts.</span></div><div class="toggle on" data-hint="Checks for a newer build when the app starts." data-set="auto_update"><span class="toggle-track"><span class="knob"></span></span></div></div>
+								<div class="row toggle-row"><div class="row-copy"><span class="label">Include pre-releases</span><span class="row-sub">Test builds · newer, less stable.</span></div><div class="toggle" data-hint="Includes test builds in the update check. They are newer, and they break more often." data-set="prereleases"><span class="toggle-track"><span class="knob"></span></span></div></div>
+								<div class="hairline"></div>
+								<div class="update-state-row">
+									<span class="update-state-title">You're on the latest release</span>
+									<span class="update-state-sub">The update pill at the top of every page shows the last check.</span>
+									<button class="tool-button with-icon update-check" id="update-check" tab-index="auto"><span class="btn-icon icon-refresh"></span><span>Check for updates</span></button>
+								</div>
 							</div>
-							<input type="text" class="text-field wide" data-set="upstream_proxy" placeholder="socks5://host:port" />
-							<span class="note" data-hint="Left empty, traffic leaves through the selected protocol only.">Leave empty to connect straight through the selected protocol.</span>
-							<span id="proxy-validation" class="note validation-error"></span>
-						</div>
-					</div>
 
-					<div class="card s-card glass">
-						<div class="s-head">
-							<span class="s-icon tile-amber"><span class="s-glyph icon-refresh"></span></span>
-							<div class="s-head-copy">
-								<span class="s-title">Updates</span>
-								<span class="s-sub">Automatic checks keep FCAE current — run one now from the update pill in the header.</span>
+							<div class="card s-card glass">
+								<div class="s-head">
+									<span class="s-icon tile-violet"><span class="s-glyph icon-sliders"></span></span>
+									<div class="s-head-copy">
+										<span class="s-title">Startup &amp; testing</span>
+										<span class="s-sub">Local behaviour on this device.</span>
+									</div>
+								</div>
+								<div class="row toggle-row"><div class="row-copy"><span class="label">Write logs to disk</span><span class="row-sub">Rotated at 5 MB · kept 7 days.</span></div><div class="toggle on" data-set="logging" id="startup-logging"><span class="toggle-track"><span class="knob"></span></span></div></div>
+								<div class="tone-row">
+									<div class="tone-top"><span class="tone-label">Test workers</span><div class="spacer"></div><span class="tone-val slider-mirror">2</span></div>
+									<span class="tone-sub">0 tests every route or config at the same time.</span>
+									<div class="slider" id="startup-workers-slider" data-set="test_workers" data-min="0" data-max="32" data-unit=""><div class="slider-track"><div class="slider-fill"><div class="slider-grab"></div></div></div><span class="slider-value">2</span></div>
+								</div>
+							</div>
+
+							<div class="card ok-card" id="card-ok">
+								<span class="ok-dot"></span>
+								<div class="ok-copy">
+									<span class="ok-title">Profile verified</span>
+									<span class="ok-sub">All fields valid · saved just now</span>
+								</div>
 							</div>
 						</div>
-						<div class="s-cols">
-							<div class="row s-col"><span class="label">Check for updates automatically</span><div class="toggle on" data-hint="Checks for a newer build when the app starts." data-set="auto_update"><span class="toggle-track"><span class="knob"></span></span></div></div>
-							<div class="row s-col"><span class="label">Include pre-releases</span><div class="toggle" data-hint="Includes test builds in the update check. They are newer, and they break more often." data-set="prereleases"><span class="toggle-track"><span class="knob"></span></span></div></div>
-						</div>
-						<span class="note">The update pill at the top of every page shows the last check and opens the release notes when a newer build exists.</span>
 					</div>
 				</div>
 
 				<!-- =========================================================== 2. TRANSPORT -->
 				<div id="settings-2" class="setting-group hidden">
+					<div class="s-cols s-cols-asym">
+						<div class="s-stack">
+							<div class="card s-card glass">
+								<div class="s-head">
+									<span class="s-icon tile-cyan"><span class="s-glyph icon-stack"></span></span>
+									<div class="s-head-copy">
+										<span class="s-title">TUN engine</span>
+										<span class="s-sub">Kernel driver that carries your traffic.</span>
+									</div>
+								</div>
+								<div class="row">
+									<div class="row-copy"><span class="label">TUN engine</span><span class="row-sub">Wintun 0.14.1 · signed driver</span></div>
+									<select id="tun-engine-select" class="text-field wide conn-select" data-set="tun_engine"></select>
+								</div>
+								<div class="row">
+									<div class="row-copy"><span class="label">Engine log level</span><span class="row-sub">Info · warnings and session events</span></div>
+									<select class="text-field wide conn-select" data-set="t2s_log" aria-label="TUN engine log"><option value="1">Silent</option><option value="2">Error</option><option value="3">Warn</option><option value="4">Info</option><option value="5">Debug</option></select>
+								</div>
+								<div class="row toggle-row"><div class="row-copy"><span class="label">Exclude private IPs</span><span class="row-sub">Keeps LAN traffic off the tunnel.</span></div><div class="toggle" data-hint="Keeps traffic to your own network -- printers, routers, other machines at home -- off the tunnel." data-set="tun_exclude_private"><span class="toggle-track"><span class="knob"></span></span></div></div>
+							</div>
 
-					<div class="s-cols">
-						<div class="card s-card glass s-col">
-							<div class="s-head">
-								<span class="s-icon tile-cyan"><span class="s-glyph icon-stack"></span></span>
-								<div class="s-head-copy">
-									<span class="s-title">TUN engine</span>
-									<span class="s-sub">Kernel driver that carries your traffic.</span>
+							<div class="card s-card glass">
+								<div class="s-head">
+									<span class="s-icon tile-mint"><span class="s-glyph icon-shield-check"></span></span>
+									<div class="s-head-copy">
+										<span class="s-title">DNS &amp; leak protection</span>
+										<span class="s-sub">Keep lookups and traffic inside the tunnel.</span>
+									</div>
+								</div>
+								<div class="row toggle-row" id="tun-dns-firewall-row"><div class="row-copy"><span class="label">DNS firewall</span><span class="row-sub">Answers DNS only through the tunnel.</span></div><div class="toggle" data-hint="Answers DNS only through the tunnel, so a look-up cannot leave around it and say where you are going." data-set="dns_firewall"><span class="toggle-track"><span class="knob"></span></span></div></div>
+								<div class="row toggle-row" id="tun-leak-guard-row"><div class="row-copy"><span class="label">Leak guard</span><span class="row-sub">Blocks traffic that tries to leave the tunnel.</span></div><div class="toggle" data-set="tun_leak_guard"><span class="toggle-track"><span class="knob"></span></span></div></div>
+								<div class="hairline"></div>
+								<div class="field-pair">
+									<div class="field-col">
+										<span class="field-label">IPv4 DNS</span>
+										<input type="text" class="text-field wide mono" data-set="tun_dns4" placeholder="1.1.1.1" />
+									</div>
+									<div class="field-col">
+										<span class="field-label">IPv6 DNS</span>
+										<input type="text" class="text-field wide mono" data-set="tun_dns6" placeholder="2606:4700:4700::1111" />
+									</div>
 								</div>
 							</div>
-							<div class="row"><span class="label">TUN engine</span><select id="tun-engine-select" class="text-field wide" data-set="tun_engine"></select></div>
-							<div class="row"><span class="label">TUN engine log</span><select class="text-field wide" data-set="t2s_log" aria-label="TUN engine log"><option value="1">Silent</option><option value="2">Error</option><option value="3">Warn</option><option value="4">Info</option><option value="5">Debug</option></select></div>
-							<div class="row"><span class="label">Exclude private IPs</span><div class="toggle" data-hint="Keeps traffic to your own network -- printers, routers, other machines at home -- off the tunnel." data-set="tun_exclude_private"><span class="toggle-track"><span class="knob"></span></span></div></div>
+
+							<div class="info-banner mint"><span class="info-dot">i</span><span>Both resolvers are pushed to the TUN adapter while connected.</span></div>
 						</div>
 
-						<div class="card s-card glass s-col">
-							<div class="s-head">
-								<span class="s-icon tile-mint"><span class="s-glyph icon-shield-check"></span></span>
-								<div class="s-head-copy">
-									<span class="s-title">DNS &amp; leak protection</span>
-									<span class="s-sub">Keep lookups and traffic inside the tunnel.</span>
+						<div class="s-stack">
+							<div class="card s-card glass">
+								<div class="s-head">
+									<span class="s-icon tile-blue"><span class="s-glyph icon-sliders"></span></span>
+									<div class="s-head-copy">
+										<span class="s-title">MTU &amp; buffers</span>
+										<span class="s-sub">Tuning for high-latency or lossy links.</span>
+									</div>
 								</div>
+								<div class="field-grid">
+									<div class="field-col" id="tun-tcp-send-row">
+										<span class="field-label">TCP send buffer (bytes)</span>
+										<input type="text" class="text-field wide mono" data-set="tun_tcp_sndbuf" placeholder="auto" />
+									</div>
+									<div class="field-col" id="tun-tcp-receive-row">
+										<span class="field-label">TCP receive buffer (bytes)</span>
+										<input type="text" class="text-field wide mono" data-set="tun_tcp_rcvbuf" placeholder="auto" />
+									</div>
+									<div class="field-col">
+										<span class="field-label">MTU (bytes)</span>
+										<input type="text" class="text-field wide mono" data-set="tun_mtu" value="1500" />
+										<span id="mtu-validation" class="note validation-error"></span>
+									</div>
+									<div class="field-note">
+										<span class="field-hint">1280–9000</span>
+										<span class="field-hint soft">default 1500</span>
+									</div>
+									<div class="row toggle-row" id="tun-tcp-auto-row"><div class="row-copy"><span class="label">TCP auto-tuning</span><span class="row-sub">Size send and receive buffers automatically.</span></div><div class="toggle" data-set="tun_tcp_auto_tuning"><span class="toggle-track"><span class="knob"></span></span></div></div>
+								</div>
+								<div class="row" id="tun-buffer-validation-row"><span id="buffer-validation" class="note validation-error"></span></div>
 							</div>
-							<div class="row" id="tun-dns-firewall-row"><span class="label">DNS firewall</span><div class="toggle" data-hint="Answers DNS only through the tunnel, so a look-up cannot leave around it and say where you are going." data-set="dns_firewall"><span class="toggle-track"><span class="knob"></span></span></div></div>
-							<div class="row" id="tun-leak-guard-row"><span class="label">Leak guard</span><div class="toggle" data-set="tun_leak_guard"><span class="toggle-track"><span class="knob"></span></span></div></div>
-							<div class="field-pair">
-								<div class="field-col">
-									<span class="field-label">IPv4 DNS</span>
-									<input type="text" class="text-field wide" data-set="tun_dns4" placeholder="1.1.1.1" />
-								</div>
-								<div class="field-col">
-									<span class="field-label">IPv6 DNS</span>
-									<input type="text" class="text-field wide" data-set="tun_dns6" placeholder="2606:4700:4700::1111" />
-								</div>
-							</div>
-							<span class="note">Both resolvers are pushed to the TUN adapter while connected.</span>
-						</div>
-					</div>
 
-					<div class="card s-card glass">
-						<div class="s-head">
-							<span class="s-icon tile-blue"><span class="s-glyph icon-sliders"></span></span>
-							<div class="s-head-copy">
-								<span class="s-title">MTU &amp; buffers</span>
-								<span class="s-sub">Tuning for high-latency or lossy links.</span>
+							<div class="card s-card glass" id="card-test">
+								<div class="s-head">
+									<span class="s-icon tile-mint"><span class="s-glyph icon-pulse"></span></span>
+									<div class="s-head-copy">
+										<span class="s-title">Test &amp; verify</span>
+										<span class="s-sub">Measure before you connect.</span>
+									</div>
+									<div class="spacer"></div>
+									<span class="mini-chip">IDLE</span>
+								</div>
+								<span class="note">Runs the same probe as Test All in the protocol dialog.</span>
+								<div class="test-actions">
+									<button class="tool-button primary with-icon" data-protocol-test-all="1" tab-index="auto"><span class="btn-icon icon-pulse"></span><span>Test all routes</span></button>
+								</div>
 							</div>
+
+							<div class="info-banner cyan"><span class="info-dot">i</span><span>Tests only probe reachability and latency — your session stays untouched.</span></div>
 						</div>
-						<div class="field-grid">
-							<div class="field-col">
-								<span class="field-label">MTU (bytes)</span>
-								<input type="text" class="text-field wide" data-set="tun_mtu" value="1500" />
-								<span id="mtu-validation" class="note validation-error"></span>
-							</div>
-							<div class="field-col" id="tun-tcp-send-row">
-								<span class="field-label">TCP send buffer (bytes)</span>
-								<input type="text" class="text-field wide" data-set="tun_tcp_sndbuf" placeholder="auto" />
-							</div>
-							<div class="field-col" id="tun-tcp-receive-row">
-								<span class="field-label">TCP receive buffer (bytes)</span>
-								<input type="text" class="text-field wide" data-set="tun_tcp_rcvbuf" placeholder="auto" />
-							</div>
-							<div class="row" id="tun-tcp-auto-row"><span class="label">TCP auto-tuning</span><div class="toggle" data-set="tun_tcp_auto_tuning"><span class="toggle-track"><span class="knob"></span></span></div></div>
-						</div>
-						<div class="row" id="tun-buffer-validation-row"><span id="buffer-validation" class="note validation-error"></span></div>
 					</div>
 				</div>
 
 				<!-- =========================================================== 3. ROUTING -->
 				<div id="settings-3" class="setting-group hidden">
-
-					<div class="s-cols">
-						<div class="card s-card glass s-col">
-							<div class="s-head">
-								<span class="s-icon tile-cyan"><span class="s-glyph icon-route"></span></span>
-								<div class="s-head-copy">
-									<span class="s-title">Inline routing rules</span>
-									<span class="s-sub">One rule per line — the tag picks the path.</span>
+					<div class="s-cols s-cols-asym">
+						<div class="s-stack">
+							<div class="card s-card glass">
+								<div class="s-head">
+									<span class="s-icon tile-cyan"><span class="s-glyph icon-route"></span></span>
+									<div class="s-head-copy">
+										<span class="s-title">Inline routing rules</span>
+										<span class="s-sub">One rule per line — the tag picks the path.</span>
+									</div>
 								</div>
+								<textarea class="text-field rules-area" data-set="routes_inline" placeholder="[direct] domain.com"></textarea>
+								<span class="note">Unknown tags stay on the default route and are reported in Logs. These rules apply to Aether routes only.</span>
 							</div>
-							<textarea class="text-field rules-area" data-set="routes_inline" placeholder="[direct] domain.com"></textarea>
-							<span class="note">Unknown tags stay on the default route and are reported in Logs. These rules apply to Aether routes only.</span>
-						</div>
 
-						<div class="card s-card glass s-col">
-							<div class="s-head">
-								<span class="s-icon tile-violet"><span class="s-glyph icon-tree"></span></span>
-								<div class="s-head-copy">
-									<span class="s-title">Split tunneling</span>
-									<span class="s-sub">Choose destinations and apps that skip the tunnel.</span>
+							<div class="card s-card glass">
+								<div class="s-head">
+									<span class="s-icon tile-violet"><span class="s-glyph icon-tree"></span></span>
+									<div class="s-head-copy">
+										<span class="s-title">Split tunneling</span>
+										<span class="s-sub">Choose destinations and apps that skip the tunnel.</span>
+									</div>
 								</div>
+								<div class="row"><div class="row-copy"><span class="label">Destination split tunneling</span><span class="row-sub">Send matching destinations outside the tunnel.</span></div><button class="tool-button" id="destination-open" tab-index="auto">Add destination</button></div>
+								<div class="row"><div class="row-copy"><span class="label">Per-app split tunneling</span><span class="row-sub">Choose which apps use the tunnel.</span></div><button class="tool-button" id="app-route-open" tab-index="auto">Select apps</button></div>
+								<span class="note">Destination rules are matched before per-app rules; both open in their own dialog.</span>
 							</div>
-							<div class="row"><span class="label">Destination split tunneling</span><button class="tool-button" id="destination-open" tab-index="auto">Add destination</button></div>
-							<div class="row"><span class="label">Per-app split tunneling</span><button class="tool-button" id="app-route-open" tab-index="auto">Select apps</button></div>
-							<span class="note">Destination rules are matched before per-app rules; both open in their own dialog.</span>
 						</div>
-					</div>
 
-					<div class="card s-card glass">
-						<div class="s-head">
-							<span class="s-icon tile-mint"><span class="s-glyph icon-lightning"></span></span>
-							<div class="s-head-copy">
-								<span class="s-title">Order of evaluation</span>
-								<span class="s-sub">First match wins for each connection.</span>
+						<div class="s-stack">
+							<div class="card s-card glass">
+								<div class="s-head">
+									<span class="s-icon tile-mint"><span class="s-glyph icon-lightning"></span></span>
+									<div class="s-head-copy">
+										<span class="s-title">Order of evaluation</span>
+										<span class="s-sub">How a connection is decided.</span>
+									</div>
+								</div>
+								<span class="eval-cap">First match wins for each connection.</span>
+								<div class="eval-step"><span class="eval-num mint">1</span><span class="eval-label">Inline rules</span><span class="eval-tag plain">direct / proxy / block</span></div>
+								<div class="eval-step"><span class="eval-num violet">2</span><span class="eval-label">Destination rules</span><span class="eval-tag pill violet">EXCLUDE</span></div>
+								<div class="eval-step"><span class="eval-num cyan">3</span><span class="eval-label">Per-app rules</span><span class="eval-tag pill cyan">BYPASS</span></div>
+								<div class="eval-step"><span class="eval-num sky">4</span><span class="eval-label">Default route</span><span class="eval-tag pill sky">TUNNEL</span></div>
 							</div>
 						</div>
-						<div class="eval-step"><span class="eval-num mint">1</span><span class="eval-label">Inline rules</span><span class="eval-tag">direct / proxy / block</span></div>
-						<div class="eval-step"><span class="eval-num violet">2</span><span class="eval-label">Destination rules</span><span class="eval-tag">EXCLUDE</span></div>
-						<div class="eval-step"><span class="eval-num cyan">3</span><span class="eval-label">Per-app rules</span><span class="eval-tag">BYPASS</span></div>
-						<div class="eval-step"><span class="eval-num sky">4</span><span class="eval-label">Default route</span><span class="eval-tag">TUNNEL</span></div>
 					</div>
 				</div>
 
@@ -353,67 +513,78 @@
 							</div>
 						</div>
 
-						<!-- Aether: engine, transport, listeners -->
+						<!-- Aether: engine, listeners, zero trust, ECH -->
 						<div id="aether-0" class="aether-group">
-							<div class="s-cols">
-								<div class="card s-card glass s-col">
-									<div class="s-head">
-										<span class="s-icon tile-cyan"><span class="s-glyph icon-power"></span></span>
-										<div class="s-head-copy">
-											<span class="s-title">Aether engine</span>
-											<span class="s-sub">WARP / MASQUE transport and handshake.</span>
+							<div class="s-cols aether-cols">
+								<div class="s-stack">
+									<div class="card s-card glass">
+										<div class="s-head">
+											<span class="s-icon tile-cyan"><span class="s-glyph icon-power"></span></span>
+											<div class="s-head-copy">
+												<span class="s-title">Aether engine</span>
+												<span class="s-sub">WARP / MASQUE transport and handshake.</span>
+											</div>
+											<div class="spacer"></div>
+											<span class="mini-chip accent">AETHER</span>
 										</div>
-										<div class="spacer"></div>
-										<span class="mini-chip accent">AETHER</span>
+										<div class="row"><div class="row-copy"><span class="label">Performance profile</span><span class="row-sub">Auto balances CPU and throughput.</span></div><select class="text-field wide conn-select" data-set="sys_profile" aria-label="Performance profile"><option value="0">Auto</option><option value="1">Low</option><option value="2">Medium</option><option value="3">High</option></select></div>
+										<div class="row"><div class="row-copy"><span class="label">Engine log level</span><span class="row-sub">Info · routes &amp; handshakes</span></div><select class="text-field wide conn-select" data-set="engine_log" aria-label="Engine log level"><option value="0">Off</option><option value="1">Error</option><option value="2">Warn</option><option value="3">Info</option><option value="4">Debug</option><option value="5">Trace</option></select></div>
+										<div class="row"><div class="row-copy"><span class="label">Force peer</span><span class="row-sub">Fixed peer address, optional.</span></div><input type="text" class="text-field wide mono" data-set="force_peer" placeholder="ip:port" /></div>
+										<div class="row"><div class="row-copy"><span class="label">Inner WireGuard endpoint</span><span class="row-sub">Leave as auto unless your network needs it.</span></div><input type="text" class="text-field wide mono" data-set="gool_inner" placeholder="auto (ip:port)" /></div>
+										<div class="hairline"></div>
+										<div class="row toggle-row"><div class="row-copy"><span class="label">Quick reconnect</span><span class="row-sub">Reuse the last working path after a drop.</span></div><div class="toggle" data-hint="Reuses the last working path when the session drops, instead of negotiating one from the start." data-set="quick_reconnect"><span class="toggle-track"><span class="knob"></span></span></div></div>
 									</div>
-									<div class="row"><span class="label">Performance profile</span><select class="text-field wide" data-set="sys_profile" aria-label="Performance profile"><option value="0">Auto</option><option value="1">Low</option><option value="2">Medium</option><option value="3">High</option></select></div>
-									<div class="row"><span class="label">Aether engine log level</span><select class="text-field wide" data-set="engine_log" aria-label="Engine log level"><option value="0">Off</option><option value="1">Error</option><option value="2">Warn</option><option value="3">Info</option><option value="4">Debug</option><option value="5">Trace</option></select></div>
-									<div class="row"><span class="label">Force peer</span><input type="text" class="text-field wide" data-set="force_peer" placeholder="ip:port" /></div>
-									<div class="row"><span class="label">Inner WireGuard endpoint</span><input type="text" class="text-field wide" data-set="gool_inner" placeholder="auto (ip:port)" /></div>
-									<div class="row"><span class="label">Quick reconnect</span><div class="toggle" data-hint="Reuses the last working path when the session drops, instead of negotiating one from the start." data-set="quick_reconnect"><span class="toggle-track"><span class="knob"></span></span></div></div>
+
+									<div class="card s-card glass">
+										<div class="s-head">
+											<span class="s-icon tile-mint"><span class="s-glyph icon-link"></span></span>
+											<div class="s-head-copy">
+												<span class="s-title">Local listeners</span>
+												<span class="s-sub">Apps on this machine can use these local proxies.</span>
+											</div>
+										</div>
+										<div class="row"><div class="row-copy"><span class="label">SOCKS5 listener</span><span class="row-sub mono">127.0.0.1:1819</span></div><div class="row-inline"><input type="text" class="text-field port mono" data-set="socks_port" value="1819" aria-label="Aether SOCKS5 port" /><div class="toggle on" data-set="socks_enabled"><span class="toggle-track"><span class="knob"></span></span></div></div></div>
+										<div class="row"><div class="row-copy"><span class="label">HTTP listener</span><span class="row-sub mono">127.0.0.1:1820</span></div><div class="row-inline"><input type="text" class="text-field port mono" data-set="http_port" value="1820" aria-label="Aether HTTP port" /><div class="toggle on" data-set="http_enabled"><span class="toggle-track"><span class="knob"></span></span></div></div></div>
+										<div class="hairline"></div>
+										<span class="note">Bound to localhost only — nothing is exposed to your LAN unless LAN sharing is on.</span>
+									</div>
 								</div>
 
-								<div class="card s-card glass s-col">
-									<div class="s-head">
-										<span class="s-icon tile-mint"><span class="s-glyph icon-link"></span></span>
-										<div class="s-head-copy">
-											<span class="s-title">Local listeners</span>
-											<span class="s-sub">Apps on this machine can use these local proxies.</span>
+								<div class="s-stack">
+									<div id="aether-3" class="aether-zero">
+										<div class="card s-card glass">
+											<div class="s-head">
+												<span class="s-icon tile-violet"><span class="s-glyph icon-shield"></span></span>
+												<div class="s-head-copy">
+													<span class="s-title">Zero Trust</span>
+													<span class="s-sub">Cloudflare Access for managed networks.</span>
+												</div>
+											</div>
+											<div class="field-col zt-field"><span class="field-label">Team</span><input type="text" class="text-field wide mono" data-set="team_name" placeholder="my-team.cloudflareaccess.com" /></div>
+											<div class="field-col zt-field"><span class="field-label">Access token</span><input type="text" class="text-field wide mono" data-set="access_token" placeholder="" /></div>
+											<div class="field-col zt-field"><span class="field-label">Service token client ID</span><input type="text" class="text-field wide mono" data-set="access_client_id" placeholder="" /></div>
+											<div class="field-col zt-field"><span class="field-label">Service token secret</span><input type="password" class="text-field wide mono" data-set="access_client_secret" placeholder="" /></div>
+											<div class="field-col zt-field"><span class="field-label">Email OTP</span><input type="text" class="text-field wide mono" data-set="access_email" placeholder="" /></div>
 										</div>
 									</div>
-									<div class="row"><span class="label">SOCKS5 listener</span><div class="row-inline"><input type="text" class="text-field port" data-set="socks_port" value="1819" aria-label="Aether SOCKS5 port" /><div class="toggle on" data-set="socks_enabled"><span class="toggle-track"><span class="knob"></span></span></div></div></div>
-									<div class="row"><span class="label">HTTP listener</span><div class="row-inline"><input type="text" class="text-field port" data-set="http_port" value="1820" aria-label="Aether HTTP port" /><div class="toggle on" data-set="http_enabled"><span class="toggle-track"><span class="knob"></span></span></div></div></div>
-									<span class="note">Bound to localhost only — nothing is exposed to your LAN unless LAN sharing is on.</span>
-								</div>
-							</div>
 
-							<div class="s-cols">
-								<div class="card s-card glass s-col">
-									<div class="s-head">
-										<span class="s-icon tile-blue"><span class="s-glyph icon-shield-check"></span></span>
-										<div class="s-head-copy">
-											<span class="s-title">ECH &amp; advanced</span>
-											<span class="s-sub">Encrypted Client Hello and handshake tuning.</span>
+									<div class="card s-card glass aether-ech">
+										<div class="s-head">
+											<span class="s-icon tile-blue"><span class="s-glyph icon-shield-check"></span></span>
+											<div class="s-head-copy">
+												<span class="s-title">ECH &amp; advanced</span>
+												<span class="s-sub">Encrypted Client Hello and handshake tuning.</span>
+											</div>
 										</div>
+										<div class="row toggle-row"><div class="row-copy"><span class="label">ECH</span><span class="row-sub">Hides the destination hostname.</span></div><div class="toggle" data-hint="Encrypted Client Hello: hides the name of the site being reached from anything on the path." data-set="ech_enabled"><span class="toggle-track"><span class="knob"></span></span></div></div>
+										<div class="row" id="ech-domain-row"><div class="row-copy"><span class="label">ECH domain</span><span class="row-sub">Public name used for the encrypted hello.</span></div><input type="text" class="text-field wide mono" data-set="ech_domain" placeholder="cloudflare-ech.com" /></div>
+										<div class="row" id="ech-dns-row"><div class="row-copy"><span class="label">ECH resolver</span><span class="row-sub">Where the ECH configuration is fetched.</span></div><input type="text" class="text-field wide mono" data-set="ech_dns" placeholder="udp://1.1.1.1 | https:// DoH" /></div>
+										<div class="row"><div class="row-copy"><span class="label">Handshake route</span><span class="row-sub">Region or proxy for the outer handshake.</span></div><input type="text" class="text-field wide mono" data-hint="Dials the outer handshake through Psiphon in that region, or hands the HTTP/3 connection to a proxy. Needs MASQUE, gool or mim, IPv4 gateways, and no upstream proxy." data-set="handshake_via" placeholder="region (DE) or proxy URL" /></div>
+										<div class="hairline"></div>
+										<div class="row"><div class="row-copy"><span class="label">NAT64</span><span class="row-sub">How IPv4-only destinations are reached.</span></div><input type="text" class="text-field wide mono" data-hint="How IPv4-only destinations are reached over IPv6: auto lets the engine pick, off disables it, a country code uses one of that country's prefixes, a /96 prefix is used as given." data-set="nat64" placeholder="auto | off | GB,US | 2a00:1098:2b::1:0:0/96" /></div>
+										<div class="row"><div class="row-copy"><span class="label">Engine working folder</span><span class="row-sub">Where transports unpack and run.</span></div><input type="text" class="text-field wide mono" data-hint="Where the engine unpacks and runs the pluggable transports it probes. A relative path resolves against the app's data folder." data-set="engine_config_dir" placeholder="empty: the app's data folder" /></div>
+										<div class="row toggle-row"><div class="row-copy"><span class="label">Skip certificate verification</span><span class="row-sub">Only for networks that intercept TLS on purpose.</span></div><div class="toggle" data-hint="The engine accepts any certificate and any web answer. Only for a network that intercepts TLS on purpose -- anyone on the path can then read the session." data-set="aether_insecure"><span class="toggle-track"><span class="knob"></span></span></div></div>
 									</div>
-									<div class="row section-explanation"><span class="note" data-hint="These options apply to Aether routes, including WireGuard and MASQUE.">These options apply to Aether routes, including WireGuard and MASQUE.</span></div>
-									<div class="row"><span class="label">ECH</span><div class="toggle" data-hint="Encrypted Client Hello: hides the name of the site being reached from anything on the path." data-set="ech_enabled"><span class="toggle-track"><span class="knob"></span></span></div></div>
-									<div class="row" id="ech-domain-row"><span class="label">ECH domain</span><input type="text" class="text-field wide" data-set="ech_domain" placeholder="cloudflare-ech.com" /></div>
-									<div class="row" id="ech-dns-row"><span class="label">ECH resolver</span><input type="text" class="text-field wide" data-set="ech_dns" placeholder="udp://1.1.1.1 | https:// DoH" /></div>
-									<div class="row"><span class="label">Handshake route</span><input type="text" class="text-field wide" data-hint="Dials the outer handshake through Psiphon in that region, or hands the HTTP/3 connection to a proxy. Needs MASQUE, gool or mim, IPv4 gateways, and no upstream proxy." data-set="handshake_via" placeholder="region (DE) or proxy URL" /></div>
-								</div>
-
-								<div class="card s-card glass s-col">
-									<div class="s-head">
-										<span class="s-icon tile-indigo"><span class="s-glyph icon-shield"></span></span>
-										<div class="s-head-copy">
-											<span class="s-title">NAT64 &amp; trust</span>
-											<span class="s-sub">How IPv4-only destinations are reached and checked.</span>
-										</div>
-									</div>
-									<div class="row"><span class="label">NAT64</span><input type="text" class="text-field wide" data-hint="How IPv4-only destinations are reached over IPv6: auto lets the engine pick, off disables it, a country code uses one of that country's prefixes, a /96 prefix is used as given." data-set="nat64" placeholder="auto | off | GB,US | 2a00:1098:2b::1:0:0/96" /></div>
-									<div class="row"><span class="label">Engine working folder</span><input type="text" class="text-field wide" data-hint="Where the engine unpacks and runs the pluggable transports it probes. A relative path resolves against the app's data folder." data-set="engine_config_dir" placeholder="empty: the app's data folder" /></div>
-									<div class="row"><span class="label">Skip certificate verification</span><div class="toggle" data-hint="The engine accepts any certificate and any web answer. Only for a network that intercepts TLS on purpose -- anyone on the path can then read the session." data-set="aether_insecure"><span class="toggle-track"><span class="knob"></span></span></div></div>
 								</div>
 							</div>
 						</div>
@@ -456,26 +627,6 @@
 											<textarea class="text-field wide" data-set="tor_bridge_lines" placeholder="One bridge per line"></textarea>
 										</div>
 									</div>
-								</div>
-							</div>
-						</div>
-
-						<!-- Aether: Zero Trust -->
-						<div id="aether-3" class="aether-group hidden">
-							<div class="card s-card glass">
-								<div class="s-head">
-									<span class="s-icon tile-indigo"><span class="s-glyph icon-shield"></span></span>
-									<div class="s-head-copy">
-										<span class="s-title">Aether Zero Trust</span>
-										<span class="s-sub">Cloudflare Access for managed networks.</span>
-									</div>
-								</div>
-								<div class="field-grid">
-									<div class="field-col"><span class="field-label">Team</span><input type="text" class="text-field wide" data-set="team_name" placeholder="my-team.cloudflareaccess.com" /></div>
-									<div class="field-col"><span class="field-label">Access token</span><input type="text" class="text-field wide" data-set="access_token" placeholder="" /></div>
-									<div class="field-col"><span class="field-label">Service token client ID</span><input type="text" class="text-field wide" data-set="access_client_id" placeholder="" /></div>
-									<div class="field-col"><span class="field-label">Service token secret</span><input type="password" class="text-field wide" data-set="access_client_secret" placeholder="" /></div>
-									<div class="field-col"><span class="field-label">Email OTP</span><input type="text" class="text-field wide" data-set="access_email" placeholder="" /></div>
 								</div>
 							</div>
 						</div>
@@ -683,94 +834,169 @@
 
 				<!-- =========================================================== 5. DIAGNOSTICS -->
 				<div id="settings-5" class="setting-group hidden">
-					<div class="s-cols">
-						<div class="card s-card glass s-col">
-							<div class="s-head">
-								<span class="s-icon tile-mint"><span class="s-glyph icon-pulse"></span></span>
-								<div class="s-head-copy">
-									<span class="s-title">Tests</span>
-									<span class="s-sub">Tune how routes and configs are tested.</span>
+					<div class="s-cols s-cols-asym">
+						<div class="s-stack">
+							<div class="card s-card glass">
+								<div class="s-head">
+									<span class="s-icon tile-mint"><span class="s-glyph icon-pulse"></span></span>
+									<div class="s-head-copy">
+										<span class="s-title">Tests</span>
+										<span class="s-sub">Tune how routes and configs are tested.</span>
+									</div>
+								</div>
+								<div class="tone-row">
+									<div class="tone-top"><span class="tone-label">Test workers</span><div class="spacer"></div><span class="tone-val slider-mirror">2</span></div>
+									<span class="tone-sub" data-hint="How many routes or configs the Test buttons test at once. 0 tests every job of a batch at the same time (up to 32).">How many routes or configs Test buttons check at once. 0 tests every job of a batch at once.</span>
+									<div class="slider" id="test-workers-slider" data-set="test_workers" data-min="0" data-max="32" data-unit=""><div class="slider-track"><div class="slider-fill"><div class="slider-grab"></div></div></div><span class="slider-value">2</span></div>
+									<div class="slider-scale"><span>0</span><span>16</span><span>32</span></div>
+								</div>
+								<div class="hairline"></div>
+								<div class="test-actions">
+									<button class="tool-button with-icon" data-protocol-test-all="1" tab-index="auto"><span class="btn-icon icon-pulse"></span><span>Test all protocols</span></button>
+									<button class="tool-button with-icon" data-protocol-test-all="1" tab-index="auto"><span class="btn-icon icon-route"></span><span>Test saved routes</span></button>
 								</div>
 							</div>
-							<div class="row"><span class="label">Test workers</span><div class="slider" id="test-workers-slider" data-set="test_workers" data-min="0" data-max="32" data-unit=""><div class="slider-track"><div class="slider-fill"><div class="slider-grab"></div></div></div><span class="slider-value">2</span></div></div>
-							<span class="note" data-hint="How many routes or configs the Test buttons test at once. 0 tests every job of a batch at the same time (up to 32).">How many routes or configs the Test buttons test at once. 0 tests every job of a batch at the same time (up to 32).</span>
-						</div>
 
-						<div class="card s-card glass s-col">
-							<div class="s-head">
-								<span class="s-icon tile-blue"><span class="s-glyph icon-terminal"></span></span>
-								<div class="s-head-copy">
-									<span class="s-title">Logging</span>
-									<span class="s-sub">Keep a diagnostic log on this device.</span>
+							<div class="card s-card glass">
+								<div class="s-head">
+									<span class="s-icon tile-blue"><span class="s-glyph icon-terminal"></span></span>
+									<div class="s-head-copy">
+										<span class="s-title">Logging</span>
+										<span class="s-sub">What gets written and for how long.</span>
+									</div>
 								</div>
-								<div class="spacer"></div>
-								<div class="toggle on" data-set="logging"><span class="toggle-track"><span class="knob"></span></span></div>
+								<div class="row toggle-row"><div class="row-copy"><span class="label">Write logs to disk</span><span class="row-sub">Rotated at 5 MB · keeps troubleshooting offline.</span></div><div class="toggle on" data-set="logging" id="diag-logging"><span class="toggle-track"><span class="knob"></span></span></div></div>
+								<div class="row"><div class="row-copy"><span class="label">Core log level</span><span class="row-sub">Engine output above this level is recorded.</span></div><select class="text-field wide conn-select" data-set="core_log" aria-label="Core log level"><option value="0">Silent</option><option value="1">Error</option><option value="2">Warn</option><option value="3">Info</option><option value="4">Debug</option><option value="5">Trace</option></select></div>
+								<div class="row"><div class="row-copy"><span class="label">Keep logs for</span><span class="row-sub">Older files are removed automatically.</span></div><select class="text-field wide conn-select" aria-label="Keep logs for"><option value="7">7 days</option><option value="14">14 days</option><option value="30">30 days</option></select></div>
 							</div>
-							<span class="note">Logs stay on this device. Live output is on the <span class="text-accent">Logs</span> page.</span>
-						</div>
-					</div>
 
-					<div class="card s-card glass info-card">
-						<div class="s-head">
-							<span class="s-icon tile-cyan"><span class="s-glyph icon-terminal"></span></span>
-							<div class="s-head-copy">
-								<span class="s-title">Troubleshooting</span>
-								<span class="s-sub">Protocol and route tests run without touching the active session.</span>
+							<div class="info-banner cyan"><span class="info-dot">i</span><span>Logs stay on this device. Copy or export them before sharing for support.</span></div>
+						</div>
+
+						<div class="s-stack">
+							<div class="card s-card glass">
+								<div class="s-head">
+									<span class="s-icon tile-cyan"><span class="s-glyph icon-terminal"></span></span>
+									<div class="s-head-copy">
+										<span class="s-title">Live log tail</span>
+										<span class="s-sub">session.log · last lines</span>
+									</div>
+									<div class="spacer"></div>
+									<span class="live-pill"><span class="live-dot"></span><span>LIVE</span></span>
+								</div>
+								<div class="diag-tail">
+									<div class="diag-line"><span class="diag-time">12:04:32.118</span><span class="diag-lvl plain-info">INFO</span><span class="diag-msg">handshake complete · Reality auth ok</span></div>
+									<div class="diag-line"><span class="diag-time">12:04:32.240</span><span class="diag-lvl plain-mint">NET</span><span class="diag-msg">TUN device fcae0 up · 10.66.0.2/24</span></div>
+									<div class="diag-line"><span class="diag-time">12:04:32.402</span><span class="diag-lvl plain-warn">WARN</span><span class="diag-msg">IPv6 resolver slow · fallback</span></div>
+									<div class="diag-line"><span class="diag-time">12:04:32.510</span><span class="diag-lvl plain-info">INFO</span><span class="diag-msg">session established · exit NL</span></div>
+									<div class="diag-line"><span class="diag-time">12:04:32.514</span><span class="diag-lvl plain-mint">NET</span><span class="diag-msg">first packet · RTT 42 ms</span></div>
+									<div class="diag-line"><span class="diag-time">12:04:33.002</span><span class="diag-lvl plain-info">INFO</span><span class="diag-msg">heartbeat ok · loss 0.0%</span></div>
+									<div class="diag-line"><span class="diag-time">12:04:34.220</span><span class="diag-lvl plain-violet">DEBUG</span><span class="diag-msg">rule match: *.example.com</span></div>
+									<div class="diag-line latest"><span class="diag-time">12:04:35.480</span><span class="diag-lvl plain-info">INFO</span><span class="diag-msg">throughput ↓ 782.2 KB/s</span></div>
+								</div>
+								<div class="diag-stats"><span class="live-dot"></span><span>1,248 lines · 0 errors · 6 warnings</span></div>
+								<span class="note">Live output and copy / export controls are on the Logs page.</span>
+							</div>
+
+							<div class="card s-card glass">
+								<div class="s-head">
+									<span class="s-icon tile-mint"><span class="s-glyph icon-shield-check"></span></span>
+									<div class="s-head-copy">
+										<span class="s-title">Snapshot</span>
+										<span class="s-sub">Checks refreshed with the session.</span>
+									</div>
+								</div>
+								<div class="snap-row"><span class="snap-ico mint icon-check"></span><span class="snap-label">TUN adapter</span><div class="spacer"></div><span class="snap-val">Up</span></div>
+								<div class="snap-row"><span class="snap-ico mint icon-check"></span><span class="snap-label">DNS resolver</span><div class="spacer"></div><span class="snap-val">11 ms</span></div>
+								<div class="snap-row"><span class="snap-ico amber icon-pulse"></span><span class="snap-label">Route health</span><div class="spacer"></div><span class="snap-val amber">7 / 8 ok</span></div>
+								<div class="snap-row"><span class="snap-ico mint icon-check"></span><span class="snap-label">Last error</span><div class="spacer"></div><span class="snap-val">None</span></div>
 							</div>
 						</div>
-						<span class="note">Use <span class="text-accent">Test All</span> in the protocol dialog to measure every route. Test results and session events appear in Logs.</span>
 					</div>
 				</div>
 
 				<!-- =========================================================== 6. ABOUT -->
 				<div id="settings-6" class="setting-group hidden">
-					<div class="card s-card glass about-hero">
-						<div class="about-brand">
-							<div id="about-brand-mark" class="about-brand-mark"></div>
-							<div class="about-brand-copy">
-								<span class="about-name">FCAE VPN</span>
-								<span class="about-theme">Aurora Orbit · RmlUi</span>
-								<span class="mini-chip accent about-ver">v1.6.0 · STABLE</span>
-								<span class="about-desc">A privacy-first multi-protocol VPN client with a Rust core and a fully redesigned RmlUi interface.</span>
-							</div>
-						</div>
-						<div class="about-stats">
-							<div class="about-stat"><span class="about-stat-key">VERSION</span><span class="about-stat-val">1.6.0</span></div>
-							<div class="about-stat"><span class="about-stat-key">RENDERING LAYER</span><span class="about-stat-val">RmlUi (WIP)</span></div>
-							<div class="about-stat"><span class="about-stat-key">CORE</span><span class="about-stat-val">Rust · fcae-ffi</span></div>
-						</div>
-					</div>
-
-					<div class="s-cols">
-						<div class="card s-card glass s-col">
-							<div class="s-head">
-								<span class="s-icon tile-blue"><span class="s-glyph icon-sliders"></span></span>
-								<div class="s-head-copy">
-									<span class="s-title">Build details</span>
-									<span class="s-sub">This copy of FCAE VPN.</span>
+					<div class="s-cols s-cols-asym about-cols">
+						<div class="s-stack">
+							<div class="card s-card glass about-hero">
+								<div class="about-brand">
+									<div id="about-brand-mark" class="about-brand-mark"></div>
+									<div class="about-brand-copy">
+										<span class="about-name">FCAE VPN</span>
+										<span class="about-theme">Aurora Orbit · RmlUi</span>
+										<span class="mini-chip accent about-ver">v1.6.0 · STABLE</span>
+										<span class="about-desc">A privacy-first multi-protocol VPN client with a Rust core and a fully redesigned RmlUi interface.</span>
+									</div>
+								</div>
+								<div class="hairline"></div>
+								<div class="about-stats">
+									<div class="about-stat"><span class="about-stat-key">VERSION</span><span class="about-stat-val">1.6.0</span></div>
+									<div class="about-stat"><span class="about-stat-key">RENDERING LAYER</span><span class="about-stat-val">RmlUi (WIP)</span></div>
+									<div class="about-stat"><span class="about-stat-key">CORE</span><span class="about-stat-val">Rust · fcae-ffi</span></div>
 								</div>
 							</div>
-							<div class="row"><span class="label">Rendering layer</span><select class="text-field wide" id="ui-layer" data-set="ui_layer" aria-label="Rendering layer"><option value="0">Dear ImGui</option><option value="1">RmlUi (WIP)</option></select></div>
-							<span class="note">Restart applies the switch between the Dear ImGui and RmlUi rendering layers.</span>
-							<div class="hairline"></div>
-							<div class="info-row"><span class="info-key">Version</span><span class="info-val">1.6.0</span></div>
-							<div class="info-row"><span class="info-key">Channel</span><span class="info-val">Stable</span></div>
-							<div class="info-row"><span class="info-key">Core</span><span class="info-val mono">Rust · fcae-ffi</span></div>
-							<div class="info-row"><span class="info-key">Rendering</span><span class="info-val">RmlUi</span></div>
+
+							<div class="card s-card glass">
+								<div class="s-head">
+									<span class="s-icon tile-rose"><span class="s-glyph icon-link"></span></span>
+									<div class="s-head-copy">
+										<span class="s-title">Community &amp; support</span>
+										<span class="s-sub">Report bugs, request features or follow releases.</span>
+									</div>
+								</div>
+								<div class="about-link"><span class="about-link-icon tile-slate"><span class="about-link-glyph icon-globe"></span></span><span class="about-link-copy"><span class="about-link-title">GitHub</span><span class="about-link-sub">github.com/FCFlenkchy/FCAE_VPN</span></span><div class="spacer"></div><span class="about-link-chev icon-chevron-right"></span></div>
+								<div class="about-link"><span class="about-link-icon tile-cyan"><span class="about-link-glyph icon-globe"></span></span><span class="about-link-copy"><span class="about-link-title">Telegram</span><span class="about-link-sub">t.me/FCAE_VPN</span></span><div class="spacer"></div><span class="about-link-chev icon-chevron-right"></span></div>
+								<div class="about-link"><span class="about-link-icon tile-pink"><span class="about-link-glyph icon-pulse"></span></span><span class="about-link-copy"><span class="about-link-title">Sponsor policy</span><span class="about-link-sub">SPONSOR_POLICY.md · how sponsors are shown</span></span><div class="spacer"></div><span class="about-link-chev icon-chevron-right"></span></div>
+							</div>
+
+							<div class="info-banner cyan"><span class="info-dot">i</span><span>FCAE VPN is free software. Third-party components keep their own licences.</span></div>
 						</div>
 
-						<div class="card s-card glass s-col">
-							<div class="s-head">
-								<span class="s-icon tile-violet"><span class="s-glyph icon-link"></span></span>
-								<div class="s-head-copy">
-									<span class="s-title">Community &amp; support</span>
-									<span class="s-sub">Report bugs, request features or follow releases.</span>
+						<div class="s-stack">
+							<div class="card s-card glass">
+								<div class="s-head">
+									<span class="s-icon tile-blue"><span class="s-glyph icon-sliders"></span></span>
+									<div class="s-head-copy">
+										<span class="s-title">Build details</span>
+										<span class="s-sub">This copy of FCAE VPN.</span>
+									</div>
+								</div>
+								<div class="row">
+									<div class="row-copy"><span class="label">Rendering layer</span><span class="row-sub">Restart applies the switch</span></div>
+									<select class="text-field wide conn-select" id="ui-layer" data-set="ui_layer" aria-label="Rendering layer"><option value="0">Dear ImGui</option><option value="1">RmlUi (WIP)</option></select>
+								</div>
+								<div class="hairline"></div>
+								<div class="info-row"><span class="info-key">Version</span><span class="info-val">1.6.0</span></div>
+								<div class="info-row"><span class="info-key">Channel</span><span class="info-val">Stable</span></div>
+								<div class="info-row"><span class="info-key">Core</span><span class="info-val mono">Rust · fcae-ffi</span></div>
+								<div class="info-row"><span class="info-key">Platform</span><span class="info-val mono">Desktop</span></div>
+							</div>
+
+							<div class="card s-card glass">
+								<div class="s-head">
+									<span class="s-icon tile-rose"><span class="s-glyph icon-lightning"></span></span>
+									<div class="s-head-copy">
+										<span class="s-title">Support FCAE</span>
+										<span class="s-sub">Sponsors keep development independent.</span>
+									</div>
+									<div class="spacer"></div>
+									<span class="mini-chip">SPONSOR</span>
+								</div>
+								<div class="support-strip">
+									<span class="support-title">Your brand here</span>
+									<span class="support-sub">Reach privacy-minded users on every connect.</span>
+									<span class="support-cta">Sponsor us <span class="icon-chevron-right"></span></span>
+								</div>
+								<span class="note">Sponsor cards can carry their own image, colour, audio and click-through link.</span>
+							</div>
+
+							<div class="card s-card glass built-card">
+								<span class="caption">Built with</span>
+								<div class="built-pills">
+									<span class="mini-chip plain">RmlUi</span><span class="mini-chip plain">Rust</span><span class="mini-chip plain">Dear ImGui</span><span class="mini-chip plain">OpenSSL</span>
 								</div>
 							</div>
-							<div class="about-link"><span class="about-link-title">GitHub</span><span class="about-link-sub">github.com/FCFlenkchy/FCAE_VPN</span></div>
-							<div class="about-link"><span class="about-link-title">Telegram</span><span class="about-link-sub">t.me/FCAE_VPN</span></div>
-							<div class="about-link"><span class="about-link-title">Sponsor policy</span><span class="about-link-sub">SPONSOR_POLICY.md · how sponsors are shown</span></div>
-							<span class="note">FCAE VPN is free software. Third-party components keep their own licences.</span>
 						</div>
 					</div>
 				</div>
@@ -783,14 +1009,14 @@
 	<div class="footer-row" aria-hidden="true">
 		<span class="footer-left">FCAE VPN 1.6.0 · Aurora Orbit</span>
 		<div class="spacer"></div>
-		<span class="footer-right">RMLUI · SETTINGS</span>
+		<span class="footer-right">RMLUI · DESKTOP 1440 × 900</span>
 	</div>
 
 	<!-- Floating pill navigation dock -->
 	<div id="nav-frame" class="dock-wrap"></div>
 	<div id="nav" class="dock">
-		<div class="nav-button selected" id="nav-settings" title="Settings" tab-index="auto"><span class="nav-icon nav-icon-settings"></span><span class="nav-label">Settings</span></div>
 		<div class="nav-button" id="nav-home" title="Home" tab-index="auto"><span class="nav-icon nav-icon-home"></span><span class="nav-label">Home</span></div>
+		<div class="nav-button selected" id="nav-settings" title="Settings" tab-index="auto"><span class="nav-icon nav-icon-settings"></span><span class="nav-label">Settings</span></div>
 		<div class="nav-button last" id="nav-logs" title="Logs" tab-index="auto"><span class="nav-icon nav-icon-logs"></span><span class="nav-label">Logs</span></div>
 	</div>
 </div>
@@ -799,7 +1025,7 @@
 
 <!-- Destination split tunneling -->
 <div id="destination-overlay" class="overlay account-overlay hidden">
-	<div id="destination-dialog" class="account-dialog glass dialog" role="dialog" aria-modal="true" aria-labelledby="destination-title">
+	<div id="destination-dialog" class="account-dialog glass dialog" role="dialog" aria-modal="true" aria-labelledby="destination-title"><div class="sheet-handle" aria-hidden="true"></div>
 		<div class="dlg-fill"></div>
 		<div class="dialog-head">
 			<div class="dialog-head-icon tile-cyan"><span class="tile-icon icon-route"></span></div>
@@ -826,7 +1052,7 @@
 
 <!-- Applications / per-app routing -->
 <div id="app-route-overlay" class="overlay account-overlay hidden">
-	<div class="account-dialog glass dialog" role="dialog" aria-modal="true" aria-labelledby="app-route-title">
+	<div class="account-dialog glass dialog" role="dialog" aria-modal="true" aria-labelledby="app-route-title"><div class="sheet-handle" aria-hidden="true"></div>
 		<div class="dlg-fill"></div>
 		<div class="dialog-head">
 			<div class="dialog-head-icon tile-cyan"><span class="tile-icon icon-tree"></span></div>
@@ -858,7 +1084,7 @@
 
 <!-- Firefox IP Protection settings -->
 <div id="fx-overlay" class="overlay account-overlay hidden">
-	<div class="account-dialog glass dialog" role="dialog" aria-modal="true" aria-labelledby="fx-title">
+	<div class="account-dialog glass dialog" role="dialog" aria-modal="true" aria-labelledby="fx-title"><div class="sheet-handle" aria-hidden="true"></div>
 		<div class="dlg-fill"></div>
 		<div class="dialog-head">
 			<div class="dialog-head-icon tile-amber"><span class="tile-icon icon-desktop"></span></div>
@@ -882,7 +1108,7 @@
 </div>
 
 <div id="fx-login-overlay" class="overlay account-overlay hidden">
-	<div class="account-dialog glass dialog" role="dialog" aria-modal="true">
+	<div class="account-dialog glass dialog" role="dialog" aria-modal="true"><div class="sheet-handle" aria-hidden="true"></div>
 		<div class="dlg-fill"></div>
 		<div class="dialog-head">
 			<div class="dialog-head-icon tile-amber"><span class="tile-icon icon-desktop"></span></div>
@@ -905,7 +1131,7 @@
 </div>
 
 <div id="fx-verify-overlay" class="overlay account-overlay hidden">
-	<div class="account-dialog glass dialog" role="dialog" aria-modal="true">
+	<div class="account-dialog glass dialog" role="dialog" aria-modal="true"><div class="sheet-handle" aria-hidden="true"></div>
 		<div class="dlg-fill"></div>
 		<div class="dialog-head">
 			<div class="dialog-head-icon tile-amber"><span class="tile-icon icon-shield-check"></span></div>
@@ -926,7 +1152,7 @@
 </div>
 
 <div id="fx-captcha-overlay" class="overlay account-overlay hidden">
-	<div class="account-dialog glass dialog" role="dialog" aria-modal="true">
+	<div class="account-dialog glass dialog" role="dialog" aria-modal="true"><div class="sheet-handle" aria-hidden="true"></div>
 		<div class="dlg-fill"></div>
 		<div class="dialog-head">
 			<div class="dialog-head-icon tile-amber"><span class="tile-icon icon-shield"></span></div>
@@ -949,7 +1175,7 @@
 
 <!-- URnetwork settings -->
 <div id="ur-overlay" class="overlay hidden">
-	<div id="ur-dialog" class="account-dialog glass dialog" role="dialog" aria-modal="true" aria-labelledby="ur-title">
+	<div id="ur-dialog" class="account-dialog glass dialog" role="dialog" aria-modal="true" aria-labelledby="ur-title"><div class="sheet-handle" aria-hidden="true"></div>
 		<div class="dlg-fill"></div>
 		<div class="dialog-head">
 			<div class="dialog-head-icon tile-violet"><span class="tile-icon icon-globe"></span></div>
@@ -981,7 +1207,7 @@
 </div>
 
 <div id="ur-login-overlay" class="overlay account-overlay hidden">
-	<div class="account-dialog glass dialog" role="dialog" aria-modal="true">
+	<div class="account-dialog glass dialog" role="dialog" aria-modal="true"><div class="sheet-handle" aria-hidden="true"></div>
 		<div class="dlg-fill"></div>
 		<div class="dialog-head">
 			<div class="dialog-head-icon tile-violet"><span class="tile-icon icon-globe"></span></div>
@@ -1007,7 +1233,7 @@
 </div>
 
 <div id="ur-verify-overlay" class="overlay account-overlay hidden">
-	<div class="account-dialog glass dialog" role="dialog" aria-modal="true">
+	<div class="account-dialog glass dialog" role="dialog" aria-modal="true"><div class="sheet-handle" aria-hidden="true"></div>
 		<div class="dlg-fill"></div>
 		<div class="dialog-head">
 			<div class="dialog-head-icon tile-violet"><span class="tile-icon icon-shield-check"></span></div>
@@ -1029,7 +1255,7 @@
 
 <!-- Core config library (Xray / sing-box / Mihomo) -->
 <div id="core-config-overlay" class="overlay hidden">
-	<div id="core-config-dialog" class="account-dialog glass dialog" role="dialog" aria-modal="true">
+	<div id="core-config-dialog" class="account-dialog glass dialog" role="dialog" aria-modal="true"><div class="sheet-handle" aria-hidden="true"></div>
 		<div class="dlg-fill"></div>
 		<div class="dialog-head">
 			<div class="dialog-head-icon tile-indigo"><span class="tile-icon icon-cpu"></span></div>
@@ -1095,7 +1321,7 @@
 
 <!-- Connection error dialog -->
 <div id="connection-error-overlay" class="overlay hidden">
-	<div id="connection-error-dialog" class="dialog glass" role="dialog" aria-modal="true" aria-labelledby="connection-error-title">
+	<div id="connection-error-dialog" class="dialog glass" role="dialog" aria-modal="true" aria-labelledby="connection-error-title"><div class="sheet-handle" aria-hidden="true"></div>
 		<div class="dlg-fill"></div>
 		<div class="dialog-head">
 			<div class="dialog-head-icon tile-rose"><span class="tile-icon icon-warning"></span></div>
@@ -1118,7 +1344,7 @@
 
 <!-- Update dialog -->
 <div id="update-overlay" class="overlay hidden">
-	<div id="update-dialog" class="dialog glass" role="dialog" aria-modal="true" aria-labelledby="update-dialog-title">
+	<div id="update-dialog" class="dialog glass" role="dialog" aria-modal="true" aria-labelledby="update-dialog-title"><div class="sheet-handle" aria-hidden="true"></div>
 		<div class="dlg-fill"></div>
 		<div class="dialog-head">
 			<div class="dialog-head-icon tile-cyan"><span class="tile-icon icon-update"></span></div>

@@ -11,20 +11,22 @@
 <div id="main" class="page-logs">
 
 	<!-- Top bar: brand mark, wordmark, release state, About. -->
-	<div id="title-bar">
+	<div id="title-bar" class="topbar">
 		<div id="brand">
 			<div id="brand-mark"></div>
 			<div class="brand-text">
 				<span id="app-name">FCAE VPN</span>
-				<span id="app-version">v1.6.0</span>
+				<span id="app-version">Aurora Orbit · v1.6.0</span>
 			</div>
 		</div>
 		<div class="spacer"></div>
-		<div class="pill update-pill idle" id="update-pill" title="Check for updates" tab-index="auto">
-			<span class="dot"></span>
-			<span class="label" id="update-label">CHECK</span>
+		<div class="topbar-right">
+			<div class="pill update-pill idle" id="update-pill" title="Check for updates" tab-index="auto">
+				<span class="dot"></span>
+				<span class="label" id="update-label">CHECK</span>
+			</div>
+			<div class="icon-button icon-help" title="About FCAE VPN" data-hint="Version, build and licence of this copy of FCAE VPN." tab-index="auto"></div>
 		</div>
-		<div class="icon-button icon-help" title="About FCAE VPN" data-hint="Version, build and licence of this copy of FCAE VPN." tab-index="auto"></div>
 	</div>
 
 	<div id="logs-body">
@@ -35,6 +37,7 @@
 				<div class="page-title">Logs</div>
 				<div class="page-sub">Live session output from the tunnel, core and network layers.</div>
 			</div>
+			<div class="spacer"></div>
 			<div class="logs-tools">
 				<div class="search-box"><span class="search-icon icon-search"></span><span class="search-ph">Filter logs</span></div>
 				<button class="tool-button with-icon" id="log-copy" title="Copy all log lines" tab-index="auto"><span class="btn-icon icon-copy"></span><span>Copy</span></button>
@@ -43,7 +46,12 @@
 		</div>
 
 		<div id="log-chips">
-			<span class="caption">Log stream</span>
+			<span class="fchip on">All</span>
+			<span class="fchip">Info</span>
+			<span class="fchip">Warn</span>
+			<span class="fchip">Error</span>
+			<span class="fchip">Network</span>
+			<span class="fchip">Core</span>
 			<div class="spacer"></div>
 			<span class="chip-side-label">Auto-scroll</span>
 			<div class="toggle on" id="auto-scroll" title="Follow new log lines" tab-index="auto"><span class="toggle-track"><span class="knob"></span></span></div>
@@ -61,10 +69,10 @@
 				<div id="log-panel">
 					<div class="log-line"><span class="tag lvl-info">INFO</span><span class="log-text">config loaded: FCAE_VPN.cfg</span></div>
 					<div class="log-line"><span class="tag lvl-info">INFO</span><span class="log-text">settings and profile ready</span></div>
-					<div class="log-line"><span class="tag lvl-info">INFO</span><span class="log-text">waiting for a session</span></div>
+					<div class="log-line latest"><span class="tag lvl-info">INFO</span><span class="log-text">waiting for a session</span></div>
 				</div>
 				<div id="log-footer">
-					<div id="log-status"><span class="caption" id="log-count">0 lines</span><span class="caption" id="log-follow">following</span></div>
+					<div id="log-status"><span class="caption" id="log-count">0 lines</span><span class="caption" id="log-follow">following</span><span class="log-meta">UTF-8 · LF</span></div>
 					<span id="log-copied"></span>
 					<div class="spacer"></div>
 					<div id="log-actions">
@@ -74,65 +82,92 @@
 			</div>
 
 			<div class="logs-side">
-				<div class="card side-card">
+				<div class="card side-card summary-card">
 					<div class="card-title-row">
-						<span class="card-title">Session trace</span>
+						<span class="card-title">Session summary</span>
+						<div class="spacer"></div>
 						<span class="live-pill"><span class="live-dot"></span><span>LIVE</span></span>
 					</div>
-					<div class="card-text">Every line the current session writes appears in the console. Select rows to copy part of the trace, or use Copy to take the whole buffer.</div>
+					<div class="summary-big" id="log-total">0</div>
+					<div class="summary-sub">lines captured this session</div>
 					<div class="hairline"></div>
-					<div class="info-row"><span class="info-key">Freshness</span><span class="info-val">Live tail</span></div>
-					<div class="info-row"><span class="info-key">Format</span><span class="info-val mono">Plain text</span></div>
-					<div class="info-row"><span class="info-key">Selection</span><span class="info-val">Drag across rows</span></div>
+					<div class="summary-row"><span class="summary-ico icon-warning amber"></span><span class="summary-label">Warnings</span><div class="spacer"></div><span class="summary-val amber" id="log-warnings">0</span></div>
+					<div class="summary-row"><span class="summary-ico icon-check mint"></span><span class="summary-label">Errors</span><div class="spacer"></div><span class="summary-val mint" id="log-errors">0</span></div>
+					<div class="summary-row"><span class="summary-ico icon-refresh"></span><span class="summary-label">Duration</span><div class="spacer"></div><span class="summary-val mono" id="log-duration">—</span></div>
+					<div class="summary-row"><span class="summary-ico icon-terminal"></span><span class="summary-label">Log size</span><div class="spacer"></div><span class="summary-val mono" id="log-size">—</span></div>
 				</div>
 
 				<div class="card side-card">
-					<span class="card-title">Sources</span>
-					<div class="source-row"><span class="source-dot cyan"></span><span class="source-name">Tunnel</span><span class="source-note">protocol, handshake, exit</span></div>
-					<div class="source-row"><span class="source-dot mint"></span><span class="source-name">Network</span><span class="source-note">routes, DNS, adapters</span></div>
-					<div class="source-row"><span class="source-dot violet"></span><span class="source-name">Core</span><span class="source-note">engines and providers</span></div>
-					<div class="source-row"><span class="source-dot sky"></span><span class="source-name">App</span><span class="source-note">settings and lifecycle</span></div>
+					<div class="card-title-row"><span class="card-title">Sources</span></div>
+					<div class="source-row"><span class="source-dot cyan"></span><span class="source-name">Tunnel</span><div class="spacer"></div><div class="toggle mini on"><span class="toggle-track"><span class="knob"></span></span></div></div>
+					<div class="source-row"><span class="source-dot mint"></span><span class="source-name">Network</span><div class="spacer"></div><div class="toggle mini on"><span class="toggle-track"><span class="knob"></span></span></div></div>
+					<div class="source-row"><span class="source-dot violet"></span><span class="source-name">DNS</span><div class="spacer"></div><div class="toggle mini on"><span class="toggle-track"><span class="knob"></span></span></div></div>
+					<div class="source-row"><span class="source-dot sky"></span><span class="source-name">Core</span><div class="spacer"></div><div class="toggle mini on"><span class="toggle-track"><span class="knob"></span></span></div></div>
 				</div>
 
-				<div class="card side-card">
-					<span class="card-title">Log file</span>
-					<div class="card-text small">Logs stay on this device. Turn on <span class="text-accent">Write logs to disk</span> in Settings → Diagnostics to keep a file you can attach to a support report.</div>
+				<div class="card side-card file-card">
+					<div class="card-title-row"><span class="card-title">Log file</span></div>
+					<span class="log-path mono">…/FCAE/logs/session.log</span>
+					<div class="log-file-row">
+						<span class="log-keep">Keep logs for 7 days</span>
+						<div class="spacer"></div>
+						<span class="log-open">Open folder</span>
+					</div>
 				</div>
 			</div>
 		</div>
 	</div>
 
-	<div id="page-footer" class="footer-meta">FCAE VPN · Aurora Orbit</div>
+	<!-- Footer microcopy (desktop) -->
+	<div id="page-footer" class="footer-row" aria-hidden="true">
+		<span class="footer-left">FCAE VPN 1.6.0 · Aurora Orbit</span>
+		<div class="spacer"></div>
+		<span class="footer-right">RMLUI · DESKTOP 1440 × 900</span>
+	</div>
 
-	<!-- Floating bottom dock: Settings | Home | Logs. -->
+	<!-- Floating bottom dock: Home | Settings | Logs. -->
 	<div id="dock-wrap">
 		<div id="nav-frame"></div>
 		<div id="nav">
-			<div class="nav-button" id="nav-settings" title="Settings" tab-index="auto"><span class="nav-icon nav-icon-settings"></span><span class="nav-label">Settings</span></div>
 			<div class="nav-button" id="nav-home" title="Home" tab-index="auto"><span class="nav-icon nav-icon-home"></span><span class="nav-label">Home</span></div>
+			<div class="nav-button" id="nav-settings" title="Settings" tab-index="auto"><span class="nav-icon nav-icon-settings"></span><span class="nav-label">Settings</span></div>
 			<div class="nav-button selected last" id="nav-logs" title="Logs" tab-index="auto"><span class="nav-icon nav-icon-logs"></span><span class="nav-label">Logs</span></div>
 		</div>
 	</div>
 
-	<div id="connection-error-overlay" class="hidden">
-		<div id="connection-error-dialog" role="dialog" aria-modal="true" aria-labelledby="connection-error-title">
-			<div id="connection-error-title">Connection error</div>
-			<div id="connection-error-intro">The connection encountered a problem.</div>
-			<div id="connection-error-detail"></div>
-			<div id="connection-error-hint">See Logs for more information.</div>
-			<button id="connection-error-close" tab-index="auto">Close</button>
+	<div id="connection-error-overlay" class="overlay hidden">
+		<div id="connection-error-dialog" class="dialog glass" role="dialog" aria-modal="true" aria-labelledby="connection-error-title"><div class="sheet-handle" aria-hidden="true"></div>
+			<div class="dlg-fill"></div>
+			<div class="dialog-head">
+				<div id="connection-error-title" class="dialog-title">Connection error</div>
+			</div>
+			<div class="dialog-body">
+				<div id="connection-error-intro">The connection encountered a problem.</div>
+				<div id="connection-error-detail"></div>
+				<div id="connection-error-hint">See Logs for more information.</div>
+			</div>
+			<div class="dialog-foot">
+				<div class="spacer"></div>
+				<button id="connection-error-close" class="tool-button btn btn-primary" tab-index="auto">Close</button>
+			</div>
 		</div>
 	</div>
 
 	<div id="update-overlay" class="hidden">
-		<div id="update-dialog" role="dialog" aria-modal="true" aria-labelledby="update-dialog-title">
-			<div id="update-dialog-title">Update</div>
-			<div id="update-dialog-detail"></div>
-			<div id="update-dialog-raw" class="hidden"></div>
-			<div id="update-dialog-buttons">
-				<button id="update-dialog-open" class="hidden" tab-index="auto">Open</button>
-				<button id="update-dialog-retry" class="hidden" tab-index="auto">Retry</button>
-				<button id="update-dialog-close" tab-index="auto">Close</button>
+		<div id="update-dialog" class="dialog glass" role="dialog" aria-modal="true" aria-labelledby="update-dialog-title"><div class="sheet-handle" aria-hidden="true"></div>
+			<div class="dlg-fill"></div>
+			<div class="dialog-head">
+				<div id="update-dialog-title" class="dialog-title">Update</div>
+			</div>
+			<div class="dialog-body">
+				<div id="update-dialog-detail"></div>
+				<div id="update-dialog-raw" class="hidden"></div>
+			</div>
+			<div id="update-dialog-buttons" class="dialog-foot">
+				<button id="update-dialog-open" class="tool-button btn btn-primary hidden" tab-index="auto">Open</button>
+				<button id="update-dialog-retry" class="tool-button btn btn-secondary hidden" tab-index="auto">Retry</button>
+				<div class="spacer"></div>
+				<button id="update-dialog-close" class="tool-button btn btn-secondary" tab-index="auto">Close</button>
 			</div>
 		</div>
 	</div>

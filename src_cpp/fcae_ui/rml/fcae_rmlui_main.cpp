@@ -1455,9 +1455,11 @@ public:
                     markup += "<span class=\"core-config-result\">" + Rml::String(std::to_string(result.ms)) + "ms</span>";
             }
             const Rml::String index=std::to_string(i);
-            markup += "</div><button data-core-test=\"" + index + "\">Test</button> ";
-            markup += "<button data-core-edit=\"" + index + "\">Edit</button> ";
+            markup += "</div><div class=\"core-config-row-actions\">";
+            markup += "<button data-core-test=\"" + index + "\">Test</button>";
+            markup += "<button data-core-edit=\"" + index + "\">Edit</button>";
             markup += "<button data-core-remove=\"" + index + "\">Remove</button>";
+            markup += "</div>";
             if (tested && !result.error.empty()) {
                 markup += "<div class=\"dialog-hint\">";
                 for (char ch : result.error) {
@@ -1685,6 +1687,12 @@ private:
             pill->AddEventListener("click", this);
             sponsor_controls.push_back(pill);
         }
+        // Settings -> Connection -> "Check for updates" runs the same check.
+        if (Rml::Element* check = document->GetElementById("update-check"))
+        {
+            check->AddEventListener("click", this);
+            sponsor_controls.push_back(check);
+        }
         UpdateSponsorAudio();
     }
 
@@ -1906,8 +1914,36 @@ private:
                 element->SetClass("hidden", !core_selected || i != provider);
         for (int i = 0; i < 6; ++i)
             if (auto* element = document->GetElementById("achip-" + std::to_string(i))) element->SetClass("selected", i == subsection);
+        // The Zero Trust card lives in the Aether grid's right column so the
+        // default view matches the approved layout. Its own chip focuses it
+        // alone instead of hiding the grid that contains it.
+        const bool zero_focus = subsection == 3;
         for (int i = 0; i < 6; ++i)
-            if (auto* element = document->GetElementById("aether-" + std::to_string(i))) element->SetClass("hidden", i != subsection);
+        {
+            if (i == 0 || i == 3) continue;
+            if (auto* element = document->GetElementById("aether-" + std::to_string(i)))
+                element->SetClass("hidden", i != subsection);
+        }
+        if (auto* group = document->GetElementById("aether-0"))
+        {
+            group->SetClass("hidden", subsection != 0 && !zero_focus);
+            group->SetClass("zero-focus", zero_focus);
+        }
+        if (auto* zero = document->GetElementById("aether-3"))
+            zero->SetClass("hidden", !(subsection == 0 || zero_focus));
+        if (auto* sub = document->QuerySelector(".page-head .page-sub")) {
+            static const char* const page_subs[7] = {
+                "Appearance — changes apply instantly.",
+                "Connection — how FCAE reaches the internet.",
+                "Transport — engines, DNS and tunnel buffers.",
+                "Routing — inline rules, tunnels and bridges.",
+                "Core — engines, listeners and provider accounts.",
+                "Diagnostics — tests, logging and troubleshooting.",
+                "About — version, credits and community."
+            };
+            const char* copy = (selected >= 0 && selected < 7) ? page_subs[selected] : page_subs[0];
+            if (sub->GetInnerRML() != copy) sub->SetInnerRML(copy);
+        }
         if (scroll_viewport) scroll_viewport->SetScrollTop(0.0f);
     }
 
@@ -2252,7 +2288,7 @@ private:
             while (hit && hit != control) hit = hit->GetParentNode();
             if (hit != control)
                 continue;
-            if (control->GetId() == "sponsor-update" || control->GetId() == "update-pill")
+            if (control->GetId() == "sponsor-update" || control->GetId() == "update-pill" || control->GetId() == "update-check")
             {
                 // Read the same result the pill is displaying. Available and
                 // Failed open their dialog directly; Idle and Latest start a
@@ -2767,9 +2803,15 @@ public:
                     std::snprintf(width, sizeof(width), "%.1fpx", span * fraction);
                     part->SetProperty("width", width);
                 }
+                const Rml::String readout_text = Rml::String(std::to_string(current))
+                    + binding.element->GetAttribute<Rml::String>("data-unit", "%");
                 if (Rml::Element* readout = binding.element->QuerySelector(".slider-value"))
-                    readout->SetInnerRML(Rml::String(std::to_string(current))
-                                         + binding.element->GetAttribute<Rml::String>("data-unit", "%"));
+                    readout->SetInnerRML(readout_text);
+                // The FigCraft rows show the value above the track: mirror it
+                // into the row's readout so both stay in step.
+                if (Rml::Element* row = binding.element->GetParentNode())
+                    if (Rml::Element* mirror = row->QuerySelector(".slider-mirror"))
+                        mirror->SetInnerRML(readout_text);
                 continue;
             }
 
@@ -3232,6 +3274,17 @@ void UpdateHomeControls(Rml::ElementDocument* document)
         // nothing.
         if (Rml::Element* label = document->GetElementById("connect-label"))
             if (label->GetInnerRML() != text) label->SetInnerRML(text);
+        if (Rml::Element* portal = document->QuerySelector(".portal")) {
+            portal->SetClass("on", g_state.connected && !error && !working);
+            portal->SetClass("busy", working);
+            portal->SetClass("error", error);
+        }
+        if (Rml::Element* arc = document->QuerySelector(".progress-arc"))
+            arc->SetClass("hidden", !working);
+        if (Rml::Element* badge = document->QuerySelector(".check-badge"))
+            badge->SetClass("hidden", !(g_state.connected && !error && !working));
+        if (Rml::Element* spinner = document->QuerySelector(".spinner-badge"))
+            spinner->SetClass("hidden", !working);
     }
 
     UpdateExitIpCard(document);
@@ -3270,13 +3323,15 @@ void UpdateSponsorCard(Rml::ElementDocument* document)
 {
     const UiSponsorSnapshot snapshot = ui_sponsor_snapshot();
     const FcaeSponsorInfo& info = snapshot.info;
+    const bool campaign = info.available;
     if (Rml::Element* body = document->GetElementById("sponsor-body")) {
         // A design length, like the stylesheet's: `dp`, so it grows with the
-        // display's pixel ratio the way the card around it does.
-        const std::string height = std::to_string(ui_sponsor_card_height(info.message_scale)) + "dp";
+        // display's pixel ratio the way the card around it does. The fallback
+        // card is a flat row with the artwork tile, so it keeps auto height.
+        const std::string height = campaign
+            ? std::to_string(ui_sponsor_card_height(info.message_scale)) + "dp" : "auto";
         body->SetProperty("height", height);
     }
-    const bool campaign = info.available;
     auto css_color = [](uint32_t argb, uint32_t fallback, unsigned opacity) {
         const uint32_t color=argb ? argb : fallback;
         const unsigned alpha=((color >> 24) & 255u)*std::min(opacity,100u)/100u;
@@ -3287,7 +3342,7 @@ void UpdateSponsorCard(Rml::ElementDocument* document)
     if (Rml::Element* body=document->GetElementById("sponsor-body"))
         body->SetProperty("background-color",campaign
             ? css_color(info.card_color,0xff131a22u,info.background_color_opacity)
-            : "#131a22");
+            : "transparent");
     auto typography = [&](const char* id, unsigned scale, uint32_t color,
                           uint32_t fallback, unsigned opacity, float base) {
         if (Rml::Element* element=document->GetElementById(id)) {
@@ -3301,8 +3356,8 @@ void UpdateSponsorCard(Rml::ElementDocument* document)
                 : css_color(0,fallback,100));
         }
     };
-    typography("sponsor-title",info.title_scale,info.title_color,campaign?0xffffffffu:0xffe8edf5u,info.title_opacity,18.0f);
-    typography("sponsor-message",info.message_scale,info.message_color,campaign?0xffd9e8ffu:0xff60a5fau,info.message_opacity,16.0f);
+    typography("sponsor-title",info.title_scale,info.title_color,campaign?0xffffffffu:0xfff4f8ffu,info.title_opacity,14.5f);
+    typography("sponsor-message",info.message_scale,info.message_color,campaign?0xffd9e8ffu:0xffa8b8ceu,info.message_opacity,12.0f);
     auto text = [](Rml::Element* element, const char* value) {
         if (!element) return;
         Rml::String escaped;
@@ -3315,7 +3370,7 @@ void UpdateSponsorCard(Rml::ElementDocument* document)
         if (element->GetInnerRML() != escaped) element->SetInnerRML(escaped);
     };
     text(document->GetElementById("sponsor-title"), campaign ? info.title : "Become a sponsor");
-    text(document->GetElementById("sponsor-message"), campaign ? info.message : "Click to learn more");
+    text(document->GetElementById("sponsor-message"), campaign ? info.message : "Reach privacy-minded users on every connect.");
     text(document->GetElementById("sponsor-cta"), "Sponsor us");
     const std::string count = campaign && info.campaign_count > 1
         ? std::to_string(info.campaign_count) + " sponsors" : "";
@@ -3770,7 +3825,7 @@ void UpdateBackgroundPicker(Rml::ElementDocument* document)
 // remains an independent control and reaches a fully dark scrim at its maximum.
 void UpdateScrim(Rml::ElementDocument* document)
 {
-    const int surface_alpha = 68 + (std::clamp(g_app.ui_background_opacity, 0, 100) * 32 + 50) / 100;
+    const int surface_alpha = 60 + (std::clamp(g_app.ui_background_opacity, 0, 100) * 40 + 50) / 100;
     Rml::ElementList surfaces;
     document->QuerySelectorAll(surfaces,
         ".card, #sponsor-card, #wedge, #log-panel");
@@ -3784,9 +3839,9 @@ void UpdateScrim(Rml::ElementDocument* document)
         }
         if (!in_dialog) {
             const bool key_card = element->GetId() == "wedge" || element->GetId() == "sponsor-card";
-            const int alpha = key_card ? std::max(surface_alpha, 92) : surface_alpha;
+            const int alpha = key_card ? std::max(surface_alpha, 65) : surface_alpha;
             char panel_colour[64];
-            std::snprintf(panel_colour, sizeof(panel_colour), "rgba(9, 16, 27, %d%%)", alpha);
+            std::snprintf(panel_colour, sizeof(panel_colour), "rgba(10, 22, 40, %d%%)", alpha);
             element->SetProperty("background-color", panel_colour);
         }
     }
@@ -3979,32 +4034,48 @@ void UpdateHome(Rml::ElementDocument* document)
                                telemetry.state == FCAE_STATE_RECONNECTING);
     const bool error = have && telemetry.state == FCAE_STATE_ERROR;
     const bool paused = tun && !g_state.tun_running;
-    const char* status = error ? "ERROR" : busy ? "CONNECTING" : paused ? "PAUSED - TUN" :
-                         g_state.connected ? (tun ? "CONNECTED - TUN" : "CONNECTED - PROXY") :
-                         "DISCONNECTED";
+    const char* status = error ? "ERROR" : busy ? "CONNECTING" : paused ? "PAUSED" :
+                         g_state.connected ? "CONNECTED" : "DISCONNECTED";
+    const char* net_status = error ? "ERROR" : busy ? "HANDSHAKE" : paused ? "PAUSED" :
+                             g_state.connected ? "PROTECTED" : "IDLE";
     for (const char* id : {"state-label", "session-state"}) {
         if (Rml::Element* element = document->GetElementById(id)) {
-            Rml::Element* text_element = std::strcmp(id, "session-state") == 0
-                ? element->QuerySelector(".state-text") : element;
-            if (text_element && text_element->GetInnerRML() != status)
-                text_element->SetInnerRML(status);
-            element->SetClass("on", g_state.connected && !paused);
+            const char* copy = std::strcmp(id, "state-label") == 0 ? net_status : status;
+            Rml::Element* text_element = element->QuerySelector(".state-text");
+            if (text_element && text_element->GetInnerRML() != copy)
+                text_element->SetInnerRML(copy);
+            element->SetClass("on", g_state.connected && !paused && !error);
             element->SetClass("off", !g_state.connected && !busy && !error && !paused);
-            element->SetClass("busy", busy || paused);
+            element->SetClass("busy", (busy && !error) || paused);
             element->SetClass("error", error);
         }
+    }
+
+    // Micro status chips follow the same state machine.
+    {
+        const char* m1 = error ? "Connection failed" : busy ? "1 \xc2\xb7 Handshake done" :
+                         paused ? "Tunnel paused" : g_state.connected ? "AES-256-GCM" : "Kill switch On";
+        const char* m2 = error ? "Check Logs" : busy ? "2 \xc2\xb7 Tunnel opening" :
+                         paused ? "Leak guard On" : g_state.connected ? "Leak guard On" : "Leak guard On";
+        const char* m3 = error ? "Try again" : busy ? "3 \xc2\xb7 Verify route" :
+                         paused ? "Resume when ready" : g_state.connected ? "Uptime --" : "Auto-connect Off";
+        const char* ids[3] = {"micro-label-1", "micro-label-2", "micro-label-3"};
+        const char* values[3] = {m1, m2, m3};
+        for (int i = 0; i < 3; ++i)
+            if (auto* element = document->GetElementById(ids[i]))
+                if (element->GetInnerRML() != values[i]) element->SetInnerRML(values[i]);
     }
 
     // The hero headline under the portal mirrors the same state machine, so
     // the page never shows a stale phrase from an earlier session.
     {
-        const char* title = error ? "Connection failed" : busy ? "Securing tunnel\xe2\x80\xa6" :
-                            paused ? "Tunnel paused" : g_state.connected ? "Protected" :
+        const char* title = error ? "Connection failed" : busy ? "Securing your tunnel\xe2\x80\xa6" :
+                            paused ? "Tunnel paused" : g_state.connected ? "You\xe2\x80\x99re protected" :
                             "Not connected";
         const char* sub = error ? "Check Logs for details, then try again." :
                           busy ? "Negotiating the route and verifying the handshake." :
                           paused ? "Traffic is held while the tunnel is paused. Resume when ready." :
-                          g_state.connected ? (tun ? "Traffic is routed through the tunnel. You\xe2\x80\x99re good to go."
+                          g_state.connected ? (tun ? "Encrypted via your active route \xc2\xb7 tunnel ready"
                                                    : "Traffic is routed through the local proxy.")
                           : "Your traffic isn\xe2\x80\x99t protected yet. Connect in one tap.";
         if (Rml::Element* element = document->GetElementById("hero-title"))
@@ -4025,6 +4096,11 @@ void UpdateHome(Rml::ElementDocument* document)
             std::snprintf(text, sizeof(text), "--");
         }
         if (element->GetInnerRML() != text) element->SetInnerRML(text);
+        if (g_state.connected && !busy && !paused && !error) {
+            const Rml::String micro = Rml::String("Uptime ") + text;
+            if (Rml::Element* label = document->GetElementById("micro-label-3"))
+                if (label->GetInnerRML() != micro) label->SetInnerRML(micro);
+        }
     }
 
     // The page-sub under "Overview": the route this session is on, and whether
@@ -4076,6 +4152,11 @@ void UpdateHome(Rml::ElementDocument* document)
         if (auto* unit = document->GetElementById("rtt-unit")) {
             const char* label = std::strcmp(text, "--") == 0 ? "" : "ms";
             if (unit->GetInnerRML() != label) unit->SetInnerRML(label);
+        }
+        if (auto* ping = document->GetElementById("route-ping")) {
+            const Rml::String ping_copy = (std::strcmp(text, "--") == 0 || std::strcmp(text, "-1") == 0)
+                ? Rml::String("-- ms") : (Rml::String(text) + " ms");
+            if (ping->GetInnerRML() != ping_copy) ping->SetInnerRML(ping_copy);
         }
     }
 
@@ -4296,8 +4377,16 @@ void UpdateLogs(Rml::ElementDocument* document, LogSelection* selection)
     // One <div class="log-line"> per entry, so the panel scrolls like a list.
     // Log text is data: it is escaped so a message containing markup stays text.
     Rml::String markup;
-    for (const auto& entry : lines)
+    size_t warnings = 0;
+    size_t errors = 0;
+    size_t bytes = 0;
+    for (size_t i = 0; i < lines.size(); ++i)
     {
+        const auto& entry = lines[i];
+        if (entry.first == 1) ++warnings;
+        else if (entry.first == 2) ++errors;
+        bytes += entry.second.size();
+        const bool latest = (i + 1 == lines.size());
         const char* tag = entry.first == 1 ? "WARN" : entry.first == 2 ? "ERR" : "INFO";
         const char* lvl = entry.first == 1 ? "warn" : entry.first == 2 ? "err" : "info";
         Rml::String escaped;
@@ -4309,7 +4398,9 @@ void UpdateLogs(Rml::ElementDocument* document, LogSelection* selection)
             else if (c == '&') escaped += "&amp;";
             else escaped += c;
         }
-        markup += "<div class=\"log-line\"><span class=\"tag lvl-";
+        markup += "<div class=\"log-line";
+        if (latest) markup += " latest";
+        markup += "\"><span class=\"tag lvl-";
         markup += lvl;
         markup += "\">";
         markup += tag;
@@ -4318,6 +4409,23 @@ void UpdateLogs(Rml::ElementDocument* document, LogSelection* selection)
         markup += "</span></div>";
     }
     panel->SetInnerRML(markup);
+
+    // Side summary mirrors the buffer the console just received.
+    auto set_text = [document](const char* id, const Rml::String& text) {
+        if (Rml::Element* element = document->GetElementById(id))
+            element->SetInnerRML(text);
+    };
+    set_text("log-total", Rml::String(std::to_string(lines.size())));
+    set_text("log-warnings", Rml::String(std::to_string(warnings)));
+    set_text("log-errors", Rml::String(std::to_string(errors)));
+    char size_text[32];
+    if (bytes >= 1024 * 1024)
+        std::snprintf(size_text, sizeof(size_text), "%.1f MB", (double)bytes / (1024.0 * 1024.0));
+    else if (bytes >= 1024)
+        std::snprintf(size_text, sizeof(size_text), "%.1f KB", (double)bytes / 1024.0);
+    else
+        std::snprintf(size_text, sizeof(size_text), "%u B", (unsigned)bytes);
+    set_text("log-size", size_text);
 
     // The selection needs the same rows the panel was just given: a press is
     // turned back into text through them, not by walking the document.
@@ -4784,6 +4892,8 @@ void Frame(double)
                 const bool invalid = g_app.upstream_proxy[0] && !fcae_normalize_upstream_proxy(g_app.upstream_proxy, detail, sizeof(detail));
                 const Rml::String text = invalid ? "Invalid upstream proxy. Use a supported proxy URL." : "";
                 if (message->GetInnerRML()!=text) message->SetInnerRML(text);
+                if (auto* pill=document->GetElementById("proxy-valid"))
+                    pill->SetClass("hidden", !(g_app.upstream_proxy[0] && !invalid));
             }
             RefreshBindingsIfChanged();
             g_host.pages.SyncPsiphonRegions();
