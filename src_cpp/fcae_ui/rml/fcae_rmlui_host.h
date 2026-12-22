@@ -39,6 +39,15 @@ const char* LastError();
 bool WantsTextInput();
 void SetPlatformTextInputHandler(Rml::TextInputHandler* handler);
 
+// Escape / Android Back, in order of what is on top: a focused text field
+// lets go first (so the phone hides its keyboard), otherwise the topmost
+// dialog closes through its own close button. Returns true when it consumed
+// the press; false means nothing was open and the platform may leave the page.
+bool Back();
+// True while any dialog or sheet is visible. Android uses it to decide that
+// Back belongs to the dialog instead of closing the activity.
+bool HasOpenOverlay();
+
 // The clipboard, from the layer to the platform frontend.
 //
 // The Dear ImGui page copies through ImGui::SetClipboardText(), which reaches

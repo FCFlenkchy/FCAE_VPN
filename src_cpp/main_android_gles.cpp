@@ -765,7 +765,10 @@ Java_com_fc_fcaevpn_ImGuiBridge_nativeFrame(JNIEnv*, jclass) {
         const bool keyboard = fcae_rmlui::WantsTextInput();
         const bool tapped = rml_editor_tapped && keyboard;
         rml_editor_tapped = false;
-        return (keyboard ? 0x10000 : 0) | (tapped ? 0x40000 : 0);
+        // 0x20000 tells the activity that Android's Back belongs to an open
+        // dialog/sheet here, the way it already does for an ImGui popup.
+        const bool overlay = fcae_rmlui::HasOpenOverlay();
+        return (keyboard ? 0x10000 : 0) | (overlay ? 0x20000 : 0) | (tapped ? 0x40000 : 0);
     }
 #endif
     ImGui_ImplOpenGL3_NewFrame();
@@ -975,6 +978,16 @@ Java_com_fc_fcaevpn_ImGuiBridge_nativeAppIcon(JNIEnv* env, jclass, jstring name,
 extern "C" JNIEXPORT void JNICALL
 Java_com_fc_fcaevpn_ImGuiBridge_nativeBack(JNIEnv*, jclass) {
     if (!initialized) return;
+#if FCAE_RMLUI_COMPILED
+    if (fcae_ui_layer::UsingRmlUi()) {
+        // Close the topmost dialog/sheet through its own close path. The
+        // activity only routes Back here while HasOpenOverlay() is true.
+        fcae_rmlui::Back();
+        interaction_until = ui_now_seconds() + 0.25;
+        ui_request_redraw();
+        return;
+    }
+#endif
     input->reset();
     if (GImGui->OpenPopupStack.Size)
         ImGui::ClosePopupToLevel(GImGui->OpenPopupStack.Size - 1, true);

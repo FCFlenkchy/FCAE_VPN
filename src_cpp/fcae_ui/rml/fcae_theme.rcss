@@ -4844,12 +4844,16 @@ input.text-field.port {
 	.bg-controls .row .label { width: auto; flex: 1 1 auto; }
 	#main #settings .bg-controls .row > select.text-field.wide,
 	#main #settings .bg-controls .row > .text-field.wide { flex: 0 1 54%; width: 54%; max-width: 54%; min-width: 120dp; }
-	.core-provider { height: 40dp; padding: 0 13dp; font-size: 12dp; }
-	.achip { height: 36dp; padding: 0 14dp; }
+	/* Touch phones: the tab/chip rows and dialog row actions keep a 44dp
+	   finger target even where the desktop card is shorter. */
+	.subnav-item { height: 44dp; }
+	.core-provider { height: 44dp; padding: 0 13dp; font-size: 12dp; }
+	.achip { height: 44dp; padding: 0 14dp; }
+	.destination-actions button { height: 38dp; padding: 0 12dp; font-size: 12dp; }
 	.about-name { font-size: 24dp; line-height: 29dp; }
 	.about-brand-mark { width: 56dp; height: 56dp; border-radius: 28dp; }
 	.console-card { height: 360dp; min-height: 280dp; }
-	.logs-tools .tool-button { height: 38dp; padding: 0 13dp; }
+	.logs-tools .tool-button { height: 44dp; padding: 0 13dp; }
 	.footer-row, .footer-micro { display: none; }
 	.dialog-title { font-size: 17dp; }
 	.dialog-head-icon { width: 32dp; height: 32dp; border-radius: 10dp; margin-right: 10dp; }
@@ -4863,7 +4867,7 @@ input.text-field.port {
 	.bg-controls .row .label { width: 100%; }
 	#main #settings .bg-controls .row > select.text-field.wide,
 	#main #settings .bg-controls .row > .text-field.wide { flex: none; width: 100%; max-width: 100%; min-width: 0; }
-	.core-provider { padding: 0 10dp; font-size: 11.5dp; height: 38dp; }
+	.core-provider { padding: 0 10dp; font-size: 11.5dp; height: 44dp; }
 }
 
 /* Short windows: the settings sidebar switches to the picker selects. */

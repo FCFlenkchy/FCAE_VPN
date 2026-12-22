@@ -150,7 +150,7 @@ ImTextureID sponsor_texture_update(const uint8_t* rgba,int width,int height,uint
 - (void)touchesBegan:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
 #if FCAE_RMLUI_COMPILED
     if(fcae_ui_layer::UsingRmlUi()) {
-        if(_rmlTouch || event.allTouches.count!=1) {if(_rmlTouch)fcae_rmlui::Context()->ProcessTouchCancel(Rml::TouchList{{0,_rmlPosition}});_rmlTouch=false;_pointer=nil;return;}
+        if(_rmlTouch || event.allTouches.count!=1) {if(_rmlTouch)fcae_rmlui::Context()->ProcessTouchCancel(Rml::TouchList{{0,_rmlPosition}});_rmlTouch=false;_pointer=nil;[self inputChanged];return;}
         _pointer=touches.anyObject;_rmlPosition=ios_rml_position(self,_pointer);_rmlTouch=true;
         fcae_rmlui::Context()->ProcessTouchStart(Rml::TouchList{{0,_rmlPosition}},0);[self inputChanged];return;
     }
@@ -175,9 +175,21 @@ ImTextureID sponsor_texture_update(const uint8_t* rgba,int width,int height,uint
 }
 - (void)touchesCancelled:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
 #if FCAE_RMLUI_COMPILED
-    if(fcae_ui_layer::UsingRmlUi() && _rmlTouch) {fcae_rmlui::Context()->ProcessTouchCancel(Rml::TouchList{{0,_rmlPosition}});_rmlTouch=false;}
+    if(fcae_ui_layer::UsingRmlUi()) {if(_rmlTouch)fcae_rmlui::Context()->ProcessTouchCancel(Rml::TouchList{{0,_rmlPosition}});_rmlTouch=false;_pointer=nil;[self inputChanged];return;}
 #endif
     _input.reset();_pointer=nil;[self inputChanged];}
+// The system (or the user's Hide Keyboard key on a tablet) took the keyboard
+// away while an RmlUi field was still focused. Let the field go too: otherwise
+// the next frame sees WantsTextInput() and immediately becomes first responder
+// again, so the keyboard would never stay hidden.
+- (void)keyboardWillHide {
+#if FCAE_RMLUI_COMPILED
+    if (self.paused || !fcae_ui_layer::UsingRmlUi() || !fcae_rmlui::WantsTextInput()) return;
+    if (auto* context = fcae_rmlui::Context())
+        if (auto* focus = context->GetFocusElement()) focus->Blur();
+    [self inputChanged];
+#endif
+}
 - (void)mtkView:(MTKView*)view drawableSizeWillChange:(CGSize)size {[self inputChanged];}
 - (void)drawInMTKView:(MTKView*)view {
     auto& io=ImGui::GetIO();
@@ -264,7 +276,9 @@ ImTextureID sponsor_texture_update(const uint8_t* rgba,int width,int height,uint
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(keyboard:) name:UIKeyboardWillHideNotification object:nil];
 }
 - (void)keyboard:(NSNotification*)notification {
-    _keyboard=[notification.name isEqualToString:UIKeyboardWillHideNotification]?CGRectZero:[notification.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+    const BOOL hiding=[notification.name isEqualToString:UIKeyboardWillHideNotification];
+    _keyboard=hiding?CGRectZero:[notification.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+    if (hiding) [_surface keyboardWillHide];
     [self.view setNeedsLayout];
 }
 - (void)viewDidLayoutSubviews {

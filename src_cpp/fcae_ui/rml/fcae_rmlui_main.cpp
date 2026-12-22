@@ -1241,6 +1241,22 @@ public:
 };
 static EmojiEditorKeys g_emoji_editor_keys;
 
+// Escape (and Android's Back key, which the host forwards as Escape while the
+// soft keyboard is up) releases a focused text field first, then closes the
+// topmost dialog. Keyboard/phone navigation has to work the same way on every
+// page, so it lives on the document's capture phase beside the emoji keys.
+class BackKeys final : public Rml::EventListener
+{
+public:
+    void ProcessEvent(Rml::Event& event) override
+    {
+        if (event.GetType() != "keydown") return;
+        if (event.GetParameter<int>("key_identifier", 0) != Rml::Input::KI_ESCAPE) return;
+        if (Back()) event.StopPropagation();
+    }
+};
+static BackKeys g_back_keys;
+
 class Pages : public Rml::EventListener
 {
     DestinationSettings destination_settings;
@@ -1286,6 +1302,7 @@ public:
 
         document->Show();
         document->AddEventListener("keydown", &g_emoji_editor_keys, true);
+        document->AddEventListener("keydown", &g_back_keys, true);
         // Where the pointer is, for the hint: see PointerTracker.
         g_pointer_tracker.seen = false;
         document->AddEventListener("mousemove", &g_pointer_tracker);
@@ -2570,6 +2587,61 @@ private:
     // Text selection on the log page, and the lines it is selecting over.
     LogSelection log_selection;
     Rml::Element* scroll_viewport = nullptr;
+
+public:
+    // Topmost first: a sheet over the page closes before the page behind it,
+    // and a captcha over the Firefox login closes before the login itself.
+    bool HasOpenOverlay() const
+    {
+        if (!document) return false;
+        for (const char* id : {"connection-error-overlay", "update-overlay",
+                               "fx-captcha-overlay", "fx-verify-overlay", "fx-login-overlay", "fx-overlay",
+                               "ur-verify-overlay", "ur-login-overlay", "ur-overlay",
+                               "app-route-overlay", "core-config-overlay", "destination-overlay",
+                               "transport-overlay", "info-overlay"})
+            if (Rml::Element* element = document->GetElementById(id))
+                if (!element->IsClassSet("hidden")) return true;
+        return false;
+    }
+
+    // Presses the dialog's own close button so its cleanup runs (typed
+    // passwords cleared, pending flags dropped, pages reset). A fallback hide
+    // covers a button whose page has no listener, so Back can never get stuck.
+    bool CloseTopOverlay()
+    {
+        if (!document) return false;
+        struct OverlayClose { const char* overlay; const char* close; };
+        static const OverlayClose table[] = {
+            {"connection-error-overlay", "connection-error-close"},
+            {"update-overlay", "update-dialog-close"},
+            {"fx-captcha-overlay", "fx-captcha-close"},
+            {"fx-verify-overlay", "fx-verify-cancel"},
+            {"fx-login-overlay", "fx-login-cancel"},
+            {"fx-overlay", "fx-close"},
+            {"ur-verify-overlay", "ur-verify-cancel"},
+            {"ur-login-overlay", "ur-login-cancel"},
+            {"ur-overlay", "ur-close"},
+            {"app-route-overlay", "app-route-close"},
+            {"core-config-overlay", "core-config-close"},
+            {"destination-overlay", "destination-close"},
+            {"transport-overlay", "transport-close"},
+            {"info-overlay", "info-close"},
+        };
+        for (const auto& entry : table)
+        {
+            Rml::Element* overlay = document->GetElementById(entry.overlay);
+            if (!overlay || overlay->IsClassSet("hidden")) continue;
+            if (Rml::Element* close = document->GetElementById(entry.close))
+            {
+                Rml::Dictionary params;
+                close->DispatchEvent("click", params);
+                if (!overlay->IsClassSet("hidden")) overlay->SetClass("hidden", true);
+            }
+            else overlay->SetClass("hidden", true);
+            return true;
+        }
+        return false;
+    }
 };
 
 // ---------------------------------------------------------------------------
@@ -4758,6 +4830,26 @@ bool ShowPage(int page)
 Rml::Context* Context()
 {
     return g_host.context;
+}
+
+bool Back()
+{
+    if (!g_host.context) return false;
+    // A focused text field lets go first. WantsTextInput() turns false and the
+    // phone host hides its soft keyboard; the next Back reaches the dialog.
+    Rml::Element* focus = g_host.context->GetFocusElement();
+    if (focus && (dynamic_cast<Rml::ElementFormControlInput*>(focus) ||
+                  dynamic_cast<Rml::ElementFormControlTextArea*>(focus)))
+    {
+        focus->Blur();
+        return true;
+    }
+    return g_host.pages.CloseTopOverlay();
+}
+
+bool HasOpenOverlay()
+{
+    return g_host.pages.HasOpenOverlay();
 }
 
 } // namespace fcae_rmlui
