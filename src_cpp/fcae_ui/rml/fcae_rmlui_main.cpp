@@ -1252,7 +1252,7 @@ public:
     {
         if (event.GetType() != "keydown") return;
         if (event.GetParameter<int>("key_identifier", 0) != Rml::Input::KI_ESCAPE) return;
-        if (Back()) event.StopPropagation();
+        if (fcae_rmlui::Back()) event.StopPropagation();
     }
 };
 static BackKeys g_back_keys;
