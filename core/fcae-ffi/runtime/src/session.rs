@@ -31,9 +31,13 @@ use crate::telemetry::{TelemetryCell, TelemetrySink};
 /// tunnel that carries it. Pausing the data plane must never be able to end
 /// the session -- that is what a stop/start button in TUN mode means.
 const TUN_SETTLE: Duration = Duration::from_secs(5);
-/// Consecutive failed health ticks before the TUN data plane counts as dead.
-/// One failure is a rebuild in flight, not a dropped tunnel; a device that is
-/// really gone fails every tick and still reconnects within a few seconds.
+/// Consecutive failed health ticks before a TUN device that is no longer
+/// running ends the session and gets re-dialled. One failure is a rebuild in
+/// flight, not a dropped tunnel; a device that is really gone fails every tick
+/// and still reconnects within a few seconds. A device that IS running but
+/// fails its checks is never counted as dead: those checks read the platform
+/// routing table, and the physical network blinking away fails every one of
+/// them at once (see `pump_counters`).
 const TUN_HEALTH_FAIL_TICKS: u32 = 3;
 /// How often the session samples the carrier's link state while chained.
 const CARRIER_POLL: Duration = Duration::from_millis(500);
@@ -1947,12 +1951,23 @@ async fn pump_counters(
         }
         if let Err(error) = tun.check_health(cfg) {
             unhealthy += 1;
-            if unhealthy >= TUN_HEALTH_FAIL_TICKS {
-                return Err(error);
+            if !tun.is_running() {
+                // The device itself is gone: debounced, then re-dialled.
+                if unhealthy >= TUN_HEALTH_FAIL_TICKS {
+                    return Err(error);
+                }
+            } else if unhealthy == TUN_HEALTH_FAIL_TICKS || unhealthy % 60 == 0 {
+                // The device is up, so what failed are checks that read the
+                // platform routing table, the interface list and the IPv6
+                // visibility of the host -- all of which blink at once when
+                // the physical network goes away. The carrier re-dials on its
+                // own and every check passes again when the network returns,
+                // so the session carries on: ending it here is the
+                // "disconnects when I turn off my network" flinch.
+                log::warn!(
+                    "[session] TUN health check failing with the device up ({unhealthy} ticks): {error}"
+                );
             }
-            log::debug!(
-                "[session] TUN health check failed ({unhealthy}/{TUN_HEALTH_FAIL_TICKS}): {error}"
-            );
             continue;
         }
         unhealthy = 0;
@@ -2949,8 +2964,9 @@ mod tests {
     #[test]
     fn health_checks_skip_tun_transitions_but_detect_real_failures() {
         // A transition (control held, or the settle window) never blames the
-        // data plane; a device that fails every tick still ends the session,
-        // so recovery from a genuinely dead TUN is unchanged.
+        // data plane; a device that is gone and fails every tick still ends
+        // the session, so recovery from a genuinely dead TUN is unchanged --
+        // while a device that is up but failing its checks never does.
         use std::sync::atomic::AtomicUsize;
 
         struct UnhealthyBridge(AtomicUsize);
@@ -3008,6 +3024,33 @@ mod tests {
         ));
         assert!(result.is_err());
         assert!(bridge.0.load(Ordering::SeqCst) >= TUN_HEALTH_FAIL_TICKS as usize);
+
+        // A device that is still up but failing its checks is the physical
+        // network blinking away: every platform check reads the routing
+        // table, and all of them fail at once. The session must carry on --
+        // only this test's own timeout ends the pump.
+        struct NetworkLostBridge(AtomicUsize);
+        impl TunBridge for NetworkLostBridge {
+            fn start(&self, _: &SessionConfig, _: &Endpoints) -> Result<()> { Ok(()) }
+            fn stop(&self, _: Duration) {}
+            fn is_running(&self) -> bool { true }
+            fn check_health(&self, _: &SessionConfig) -> Result<()> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Err(CoreError::Internal("outer endpoint route changed; reconnect required".into()))
+            }
+        }
+        let bridge = NetworkLostBridge(AtomicUsize::new(0));
+        let result = runtime.block_on(async {
+            tokio::time::timeout(Duration::from_millis(3_200), pump_counters(
+                &live, &sink, &cfg, &bridge, &paused, &control, &settle, endpoints.peer_ip.as_deref(),
+            )).await
+        });
+        match result {
+            Err(_) => {}
+            Ok(Ok(())) => panic!("pump_counters ended cleanly while the device was up"),
+            Ok(Err(error)) => panic!("pump_counters ended a live session on a failed health check: {error}"),
+        }
+        assert!(bridge.0.load(Ordering::SeqCst) >= TUN_HEALTH_FAIL_TICKS as usize, "the failing checks were still sampled");
     }
 
     #[test]
