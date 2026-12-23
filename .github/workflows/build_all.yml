@@ -4,26 +4,26 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release version (for example 1.0.0)'
+        description: 'Version (e.g. 1.0.0)'
         required: true
         default: '1.0.0'
       prerelease:
-        description: 'Mark this release as a pre-release'
+        description: 'Pre-release'
         required: false
         default: 'true'
         type: boolean
       publish:
-        description: 'Publish a GitHub release after the build succeeds'
+        description: 'Publish'
         required: false
         default: false
         type: boolean
       generate_changelog:
-        description: 'Generate release/pre-release notes'
+        description: 'Generate release notes'
         required: false
         default: true
         type: boolean
       extra_notes:
-        description: 'Extra notes to add to the release/pre-release notes'
+        description: 'Extra notes for release/pre-release'
         required: false
         default: ''
 
