@@ -18,7 +18,7 @@ on:
         default: false
         type: boolean
       generate_changelog:
-        description: 'Generate release notes'
+        description: 'Generate release/pre-release notes'
         required: false
         default: true
         type: boolean
