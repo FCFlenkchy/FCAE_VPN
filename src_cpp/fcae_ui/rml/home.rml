@@ -254,7 +254,11 @@
 		<div id="transport-dialog" class="dialog glass" role="dialog" aria-modal="true" aria-labelledby="transport-title"><div class="sheet-handle" aria-hidden="true"></div>
 			<div class="dlg-fill"></div>
 			<div id="transport-head" class="dialog-head">
-				<span class="title dialog-title" id="transport-title">Protocol</span>
+				<div class="dialog-head-icon tile-cyan"><span class="tile-icon icon-stack"></span></div>
+				<div class="dialog-head-copy">
+					<span class="title dialog-title" id="transport-title">Protocol</span>
+					<span class="dialog-sub">Route selection and additional exits.</span>
+				</div>
 				<div class="spacer"></div>
 				<div class="icon-button icon-close" id="transport-close" title="Close" tab-index="auto"></div>
 			</div>
@@ -278,7 +282,11 @@
 		<div id="info-dialog" class="dialog glass" role="dialog" aria-modal="true" aria-labelledby="info-title"><div class="sheet-handle" aria-hidden="true"></div>
 			<div class="dlg-fill"></div>
 			<div id="info-head" class="dialog-head">
-				<span class="title dialog-title" id="info-title">Connection info</span>
+				<div class="dialog-head-icon tile-cyan"><span class="tile-icon icon-info"></span></div>
+				<div class="dialog-head-copy">
+					<span class="title dialog-title" id="info-title">Connection info</span>
+					<span class="dialog-sub">Live state of this session.</span>
+				</div>
 				<div class="spacer"></div>
 				<div class="icon-button icon-close" id="info-close" title="Close" tab-index="auto"></div>
 			</div>
@@ -291,7 +299,11 @@
 		<div id="connection-error-dialog" class="dialog glass" role="dialog" aria-modal="true" aria-labelledby="connection-error-title"><div class="sheet-handle" aria-hidden="true"></div>
 			<div class="dlg-fill"></div>
 			<div class="dialog-head">
-				<div id="connection-error-title" class="dialog-title">Connection error</div>
+				<div class="dialog-head-icon tile-rose"><span class="tile-icon icon-warning"></span></div>
+				<div class="dialog-head-copy">
+					<div id="connection-error-title" class="dialog-title">Connection error</div>
+					<span class="dialog-sub">The connection encountered a problem.</span>
+				</div>
 			</div>
 			<div class="dialog-body">
 				<div id="connection-error-intro">The connection encountered a problem.</div>
@@ -310,7 +322,11 @@
 		<div id="update-dialog" class="dialog glass" role="dialog" aria-modal="true" aria-labelledby="update-dialog-title"><div class="sheet-handle" aria-hidden="true"></div>
 			<div class="dlg-fill"></div>
 			<div class="dialog-head">
-				<div id="update-dialog-title" class="dialog-title">Update</div>
+				<div class="dialog-head-icon tile-cyan"><span class="tile-icon icon-update"></span></div>
+				<div class="dialog-head-copy">
+					<div id="update-dialog-title" class="dialog-title">Update</div>
+					<span class="dialog-sub">Release status of this copy of FCAE VPN.</span>
+				</div>
 			</div>
 			<div class="dialog-body">
 				<div id="update-dialog-detail"></div>

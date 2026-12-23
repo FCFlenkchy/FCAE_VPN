@@ -139,7 +139,11 @@
 		<div id="connection-error-dialog" class="dialog glass" role="dialog" aria-modal="true" aria-labelledby="connection-error-title"><div class="sheet-handle" aria-hidden="true"></div>
 			<div class="dlg-fill"></div>
 			<div class="dialog-head">
-				<div id="connection-error-title" class="dialog-title">Connection error</div>
+				<div class="dialog-head-icon tile-rose"><span class="tile-icon icon-warning"></span></div>
+				<div class="dialog-head-copy">
+					<div id="connection-error-title" class="dialog-title">Connection error</div>
+					<span class="dialog-sub">The connection encountered a problem.</span>
+				</div>
 			</div>
 			<div class="dialog-body">
 				<div id="connection-error-intro">The connection encountered a problem.</div>
@@ -157,7 +161,11 @@
 		<div id="update-dialog" class="dialog glass" role="dialog" aria-modal="true" aria-labelledby="update-dialog-title"><div class="sheet-handle" aria-hidden="true"></div>
 			<div class="dlg-fill"></div>
 			<div class="dialog-head">
-				<div id="update-dialog-title" class="dialog-title">Update</div>
+				<div class="dialog-head-icon tile-cyan"><span class="tile-icon icon-update"></span></div>
+				<div class="dialog-head-copy">
+					<div id="update-dialog-title" class="dialog-title">Update</div>
+					<span class="dialog-sub">Release status of this copy of FCAE VPN.</span>
+				</div>
 			</div>
 			<div class="dialog-body">
 				<div id="update-dialog-detail"></div>

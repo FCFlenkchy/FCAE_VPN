@@ -2503,7 +2503,7 @@ select selectbox option:checked {
 	display: flex;
 	align-items: center;
 	justify-content: center;
-	background: rgba(4, 9, 20, 70%);
+	background: rgba(2, 6, 15, 74%);
 	z-index: 100;
 }
 
@@ -2586,11 +2586,11 @@ select selectbox option:checked {
 }
 
 .dialog-caption {
-	font-size: 11dp;
+	font-size: 10dp;
 	font-weight: 800;
-	letter-spacing: 1.3dp;
+	letter-spacing: 1.5dp;
 	text-transform: uppercase;
-	color: #22d3ee;
+	color: #6b7e99;
 }
 
 .dialog-hint { font-size: 12dp; line-height: 17dp; color: #a8b8ce; }
@@ -3586,7 +3586,7 @@ input.text-field.port {
 	.orbit-arc.inner { width: 170dp; height: 170dp; margin-left: -85dp; margin-top: -85dp; }
 	#connect-hex, .orb, .orb-disc, .portal-disc { width: 160dp; height: 160dp; border-radius: 80dp; }
 	.power-glyph, .hex-power, .orb-icon { width: 40dp; height: 40dp; }
-	#nav-frame, .dock-wrap { bottom: 10dp; }
+	#nav-frame, .dock-wrap, #dock-wrap { bottom: 10dp; }
 	#nav, .dock { width: 342dp; max-width: 94%; height: 60dp; padding: 6dp; border-radius: 30dp; }
 	.nav-button { height: 44dp; padding: 0 14dp; }
 
@@ -4597,7 +4597,7 @@ input.text-field.port {
 #fx-overlay, #fx-login-overlay, #fx-verify-overlay, #fx-captcha-overlay,
 #ur-overlay, #ur-login-overlay, #ur-verify-overlay,
 #core-config-overlay {
-	background: rgba(4, 9, 20, 72%);
+	background: rgba(2, 6, 15, 74%);
 }
 
 .account-dialog.dialog, .dialog {
@@ -4623,10 +4623,10 @@ input.text-field.port {
 .dialog-body .row .label { flex: 1 1 auto; min-width: 0; }
 .dialog-body .core-editor-label {
 	display: block;
-	font-size: 11dp;
-	font-weight: 700;
-	letter-spacing: 0.5dp;
-	text-transform: uppercase;
+	font-size: 11.5dp;
+	font-weight: 600;
+	letter-spacing: 0;
+	text-transform: none;
 	color: #a8b8ce;
 }
 .dialog-body p { margin: 0; font-size: 12.5dp; line-height: 18dp; color: #a8b8ce; }
@@ -5182,15 +5182,30 @@ input.text-field.port {
 .dialog-head .icon-button { width: 34dp; height: 34dp; border-radius: 17dp; margin-left: 0; }
 .dialog-body { gap: 10dp; }
 .dialog-foot .tool-button, #update-dialog-buttons .tool-button, .ur-actions .tool-button, .core-config-actions .tool-button { border-radius: 20dp; }
-.tile-amber.dialog-head-icon, .dialog-head-icon.tile-amber { background-color: #22d3ee; decorator: horizontal-gradient( #22d3ee #3b82f6 ); }
+.tile-amber.dialog-head-icon, .dialog-head-icon.tile-amber { background-color: #fb923c; decorator: horizontal-gradient( #fb923c #ec4899 ); }
 .dialog-head-icon.tile-blue { background-color: #22d3ee; decorator: horizontal-gradient( #22d3ee #6366f1 ); }
 .dialog-head-icon.tile-mint { background-color: #34d399; decorator: horizontal-gradient( #34d399 #22d3ee ); }
-.dialog-head-icon.tile-rose { background-color: #fb7185; decorator: horizontal-gradient( #fb7185 #ec4899 ); }
+.dialog-head-icon.tile-rose { background-color: #fb7185; decorator: horizontal-gradient( #fb7185 #e11d48 ); }
 
 @media (min-width: 720dp) {
-	button, .btn, .button-ghost, .frame-button
-	#transport-dialog { width: 840dp; max-width: 92%; }
-	#info-dialog { width: 640dp; max-width: 92%; } { height: 40dp; border-radius: 14dp; background: rgba(255,255,255,6%); border-color: rgba(255,255,255,12%); font-size: 13.5dp; font-weight: 650; }
+	/* Design frames (screens_dialogs.js dlgGlass): one fixed box per dialog,
+	   so heads, bodies and footers sit where the render draws them. */
+	#transport-dialog { width: 840dp; height: 760dp; max-width: 92%; }
+	#info-dialog { width: 640dp; height: 560dp; max-width: 92%; }
+	#connection-error-dialog { width: 560dp; height: 456dp; max-width: 92%; }
+	#destination-dialog { width: 780dp; height: 660dp; max-width: 92%; }
+	#app-route-dialog { width: 780dp; height: 690dp; max-width: 92%; }
+	#fx-dialog { width: 720dp; height: 620dp; max-width: 92%; }
+	#fx-login-dialog { width: 600dp; height: 480dp; max-width: 92%; }
+	#fx-verify-dialog { width: 600dp; height: 440dp; max-width: 92%; }
+	#fx-captcha-dialog { width: 600dp; height: 500dp; max-width: 92%; }
+	#ur-dialog { width: 740dp; height: 640dp; max-width: 92%; }
+	#ur-login-dialog { width: 600dp; height: 580dp; max-width: 92%; }
+	#ur-verify-dialog { width: 600dp; height: 440dp; max-width: 92%; }
+	#core-config-dialog { width: 840dp; height: 600dp; max-width: 92%; }
+	#update-dialog.available { width: 600dp; height: 456dp; max-width: 92%; }
+	#update-dialog.failed { width: 560dp; height: 376dp; max-width: 92%; }
+	button, .btn, .button-ghost, .frame-button { height: 40dp; border-radius: 14dp; background: rgba(255,255,255,6%); border-color: rgba(255,255,255,12%); font-size: 13.5dp; font-weight: 650; }
 	.icon-button { background: rgba(255,255,255,6%); border-color: rgba(255,255,255,12%); color: #a8b8ce; }
 	.pill { background: rgba(255,255,255,5%); border-color: rgba(255,255,255,12%); }
 	.pill .label { font-size: 12dp; letter-spacing: 0.2dp; }
@@ -5599,20 +5614,20 @@ input.text-field.port {
 		padding: 6dp 10dp; gap: 6dp; border-radius: 14dp; background: rgba(255, 255, 255, 2.5%); }
 	.core-config-heading { flex: 1 1 100%; gap: 6dp; }
 	.core-config-name { font-size: 13dp; font-weight: 700; }
-	.core-config-row button { height: 28dp; padding: 0 10dp; border-radius: 10dp; font-size: 10.5dp; }
+	.core-config-row button { height: 40dp; padding: 0 12dp; border-radius: 12dp; font-size: 11dp; }
 	.core-group { gap: 6dp; padding: 6dp; border-radius: 14dp; }
-	.core-group-actions button { height: 28dp; border-radius: 10dp; font-size: 10dp; }
+	.core-group-actions button { height: 40dp; border-radius: 12dp; font-size: 11dp; }
 	#core-listeners-page { flex-direction: row; flex-wrap: wrap; align-content: flex-start; gap: 8dp; }
 	#core-listeners-page > .row { width: 48%; flex-direction: column; align-items: stretch; gap: 6dp;
 		min-height: 92dp; padding: 10dp; border-radius: 18dp; background: rgba(255, 255, 255, 3%);
 		border-width: 1dp; border-color: rgba(34, 211, 238, 26%); }
 	#core-listeners-page > .row > .label { font-size: 12.5dp; font-weight: 750; color: #f4f8ff; }
-	#core-listeners-page .text-field.port { width: 92dp; height: 34dp; min-height: 34dp; font-family: FCAECode; font-size: 11.5dp; }
+	#core-listeners-page .text-field.port { width: 92dp; height: 40dp; min-height: 40dp; font-family: FCAECode; font-size: 11.5dp; }
 	#core-listeners-page .toggle-track { width: 42dp; height: 24dp; }
 	#core-listeners-page .toggle.on .knob { left: 20dp; }
 	#core-editor-text { height: 196dp; min-height: 196dp; font-size: 9.5dp; line-height: 18dp; padding: 11dp 14dp; border-radius: 14dp; background: rgba(10, 22, 38, 63%); }
 	.ur-account { min-height: 56dp; padding: 10dp 14dp; border-radius: 18dp; font-size: 13dp; }
-	.dialog-body .ur-actions .tool-button { height: 38dp; border-radius: 19dp; font-size: 11.5dp; flex: 1 1 0%; }
+	.dialog-body .ur-actions .tool-button { height: 44dp; border-radius: 22dp; font-size: 12dp; flex: 1 1 0%; }
 	select selectbox { padding: 6dp; border-radius: 18dp; background: #0b1930; border-color: rgba(255, 255, 255, 18%); }
 	select selectbox option { min-height: 42dp; padding: 8dp 12dp; border-radius: 12dp; font-size: 13dp; }
 	#connection-error-detail { padding: 10dp 14dp; border-radius: 18dp; background: rgba(251, 113, 133, 7%); border-width: 1dp; border-color: rgba(251, 113, 133, 32%); font-family: FCAECode; font-size: 10.5dp; line-height: 17dp; }
@@ -5630,6 +5645,73 @@ input.text-field.port {
 	.about-link { height: 44dp; }
 	.test-actions .tool-button { flex: 1 1 0%; height: 44dp; }
 	.slider-scale { font-size: 9dp; }
+
+	/* Audit 10 — home stat strip (F1): the design's three tiles, no desktop furniture */
+	#wedge .card-head, #wedge .ip-row, #wedge .net-divider, #wedge .chart-strip,
+	#wedge .stat-row.totals, #wedge .quality { display: none; }
+	#wedge .stat-grid { flex-wrap: nowrap; gap: 6dp; }
+	#wedge .stat-tile { flex: 1 1 0%; width: auto; min-width: 0; flex-direction: column; align-items: flex-start; justify-content: center; gap: 2dp; padding: 8dp 10dp; }
+	#wedge .row-upload { display: none; }
+	#wedge .stat-label { font-size: 8.5dp; font-weight: 800; letter-spacing: 1dp; color: #6b7e99; }
+	#wedge .stat-value { font-size: 15dp; font-weight: 750; }
+
+	/* Audit 10 — settings chips (F2): text-only pills with the gradient active fill */
+	.subnav-item .subnav-icon, .subnav-item .subnav-chev { display: none; }
+	.subnav-item.selected, .subnav-item.active { background-color: #22d3ee; decorator: horizontal-gradient( rgba(34,211,238,90%) rgba(59,130,246,90%) ); border-color: rgba(255,255,255,30%); color: #ffffff; }
+
+	/* Audit 10 — sponsor strip (F3): star tile, title, CTA and chevron in one row */
+	#sponsor-card { position: relative; height: auto; min-height: 46dp; padding: 8dp 14dp; gap: 0; }
+	#sponsor-heading, #sponsor-count, #sponsor-message, #sponsor-audio, #sponsor-clip { display: none; }
+	#sponsor-head { position: absolute; right: 14dp; top: 11dp; flex-direction: row; align-items: center; gap: 6dp; flex: none; }
+	#sponsor-head .spacer { display: none; }
+	#sponsor-body { flex-direction: row; align-items: center; min-height: 30dp; padding-right: 150dp; }
+	#sponsor-art { flex-direction: row; align-items: center; gap: 10dp; }
+	.sponsor-logo { width: 22dp; height: 22dp; border-radius: 7dp; }
+	.sponsor-logo .sponsor-star { width: 13dp; height: 13dp; }
+	#sponsor-title { font-size: 12.5dp; font-weight: 700; }
+
+	/* Audit 10 — page title (F10) and remaining touch targets (F8) */
+	.page-title { font-size: 28dp; line-height: 34dp; }
+	.fchip { height: 40dp; border-radius: 20dp; }
+	#log-jump { height: 40dp; padding: 0 14dp; border-radius: 12dp; }
+	.destination-actions button { min-height: 44dp; }
+	.dialog-head .icon-button, #title-bar .icon-button, #exit-ip-refresh { width: 40dp; height: 40dp; border-radius: 20dp; }
+	.btn-sm { height: 36dp; }
+}
+
+/* ================================================================ */
+/* Dialog tile gradients & icon aliases (audit 11 A3/A4)              */
+/* Stops follow screens_dialogs.js per frame; the aliases render the  */
+/* closest registered bitmap until the real glyphs are baked in.      */
+/* ================================================================ */
+.dialog-head-icon.tile-violet { background-color: #6366f1; decorator: horizontal-gradient( #6366f1 #8b5cf6 ); border-color: rgba(255,255,255,25%); }
+.dialog-head-icon.tile-indigo { background-color: #22d3ee; decorator: horizontal-gradient( #22d3ee #6366f1 ); border-color: rgba(255,255,255,25%); }
+#ur-dialog .dialog-head-icon, #ur-login-dialog .dialog-head-icon, #ur-verify-dialog .dialog-head-icon { background-color: #22d3ee; decorator: horizontal-gradient( #22d3ee #8b5cf6 ); border-color: rgba(255,255,255,25%); }
+#update-dialog .dialog-head-icon.tile-cyan { background-color: #22d3ee; decorator: horizontal-gradient( #22d3ee #6366f1 ); border-color: rgba(255,255,255,25%); }
+#fx-verify-dialog .dialog-head-icon { background-color: #22d3ee; decorator: horizontal-gradient( #22d3ee #6366f1 ); border-color: rgba(255,255,255,25%); }
+#fx-captcha-dialog .dialog-head-icon { background-color: #fb923c; decorator: horizontal-gradient( #fb923c #f59e0b ); border-color: rgba(255,255,255,25%); }
+.tile-icon.icon-stack    { decorator: image( fcae://icon/stack ); }
+.tile-icon.icon-layers   { decorator: image( fcae://icon/stack ); }
+.tile-icon.icon-info     { decorator: image( fcae://icon/help ); }
+.tile-icon.icon-server   { decorator: image( fcae://icon/cpu ); }
+.tile-icon.icon-wifi     { decorator: image( fcae://icon/globe ); }
+.tile-icon.icon-monitor  { decorator: image( fcae://icon/desktop ); }
+.tile-icon.icon-download { decorator: image( fcae://icon/update ); }
+.tile-icon.icon-activity { decorator: image( fcae://icon/pulse ); }
+.tile-icon.icon-external { decorator: image( fcae://icon/arrow-right ); }
+.tile-icon.icon-trash    { decorator: image( fcae://icon/close ); }
+
+/* ================================================================ */
+/* Desktop dialog foot divider, input glass & single scroller         */
+/* (audit 11 A5/A8/A10)                                              */
+/* ================================================================ */
+@media (min-width: 720dp) {
+	.dialog-foot, #update-dialog-buttons, .core-dialog-footer { gap: 12dp; margin-top: 0; padding-top: 15dp; border-top-width: 1dp; border-top-color: rgba(255, 255, 255, 7%); }
+	.dialog-body input.text-field, .dialog-body select.text-field { height: 40dp; min-height: 40dp; background: rgba(255, 255, 255, 4%); border-color: rgba(255, 255, 255, 12%); border-radius: 13dp; font-size: 13dp; }
+	/* One scroller per dialog: the lists stretch and the body scrolls. */
+	.dialog-list { flex: none; overflow-y: visible; }
+	#protocol-list { flex: 1; min-height: 0; }
+	#transport-body { overflow: hidden; }
 }
 
 /* Final hidden rule: must beat every display rule above. */

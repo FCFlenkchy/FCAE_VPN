@@ -929,6 +929,12 @@ public:
         has_result = true;
         observed_result = fcae_update::result_signature(state, info);
         title->SetClass("failed", failed);
+        // The design draws the Available and Failed frames at different fixed
+        // sizes; the classes let the stylesheet pick the box per result.
+        if (dialog) {
+            dialog->SetClass("available", available);
+            dialog->SetClass("failed", failed);
+        }
         SetText(title, available ? "Update Available" : "Update Check Failed");
         SetText(detail, Detail(available, info));
         // A manifest that could not be decoded gets the response the server

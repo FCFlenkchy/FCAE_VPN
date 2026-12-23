@@ -1052,7 +1052,7 @@
 
 <!-- Applications / per-app routing -->
 <div id="app-route-overlay" class="overlay account-overlay hidden">
-	<div class="account-dialog glass dialog" role="dialog" aria-modal="true" aria-labelledby="app-route-title"><div class="sheet-handle" aria-hidden="true"></div>
+	<div id="app-route-dialog" class="account-dialog glass dialog" role="dialog" aria-modal="true" aria-labelledby="app-route-title"><div class="sheet-handle" aria-hidden="true"></div>
 		<div class="dlg-fill"></div>
 		<div class="dialog-head">
 			<div class="dialog-head-icon tile-cyan"><span class="tile-icon icon-tree"></span></div>
@@ -1084,7 +1084,7 @@
 
 <!-- Firefox IP Protection settings -->
 <div id="fx-overlay" class="overlay account-overlay hidden">
-	<div class="account-dialog glass dialog" role="dialog" aria-modal="true" aria-labelledby="fx-title"><div class="sheet-handle" aria-hidden="true"></div>
+	<div id="fx-dialog" class="account-dialog glass dialog" role="dialog" aria-modal="true" aria-labelledby="fx-title"><div class="sheet-handle" aria-hidden="true"></div>
 		<div class="dlg-fill"></div>
 		<div class="dialog-head">
 			<div class="dialog-head-icon tile-amber"><span class="tile-icon icon-desktop"></span></div>
@@ -1108,7 +1108,7 @@
 </div>
 
 <div id="fx-login-overlay" class="overlay account-overlay hidden">
-	<div class="account-dialog glass dialog" role="dialog" aria-modal="true"><div class="sheet-handle" aria-hidden="true"></div>
+	<div id="fx-login-dialog" class="account-dialog glass dialog" role="dialog" aria-modal="true"><div class="sheet-handle" aria-hidden="true"></div>
 		<div class="dlg-fill"></div>
 		<div class="dialog-head">
 			<div class="dialog-head-icon tile-amber"><span class="tile-icon icon-desktop"></span></div>
@@ -1131,7 +1131,7 @@
 </div>
 
 <div id="fx-verify-overlay" class="overlay account-overlay hidden">
-	<div class="account-dialog glass dialog" role="dialog" aria-modal="true"><div class="sheet-handle" aria-hidden="true"></div>
+	<div id="fx-verify-dialog" class="account-dialog glass dialog" role="dialog" aria-modal="true"><div class="sheet-handle" aria-hidden="true"></div>
 		<div class="dlg-fill"></div>
 		<div class="dialog-head">
 			<div class="dialog-head-icon tile-amber"><span class="tile-icon icon-shield-check"></span></div>
@@ -1152,7 +1152,7 @@
 </div>
 
 <div id="fx-captcha-overlay" class="overlay account-overlay hidden">
-	<div class="account-dialog glass dialog" role="dialog" aria-modal="true"><div class="sheet-handle" aria-hidden="true"></div>
+	<div id="fx-captcha-dialog" class="account-dialog glass dialog" role="dialog" aria-modal="true"><div class="sheet-handle" aria-hidden="true"></div>
 		<div class="dlg-fill"></div>
 		<div class="dialog-head">
 			<div class="dialog-head-icon tile-amber"><span class="tile-icon icon-shield"></span></div>
@@ -1207,7 +1207,7 @@
 </div>
 
 <div id="ur-login-overlay" class="overlay account-overlay hidden">
-	<div class="account-dialog glass dialog" role="dialog" aria-modal="true"><div class="sheet-handle" aria-hidden="true"></div>
+	<div id="ur-login-dialog" class="account-dialog glass dialog" role="dialog" aria-modal="true"><div class="sheet-handle" aria-hidden="true"></div>
 		<div class="dlg-fill"></div>
 		<div class="dialog-head">
 			<div class="dialog-head-icon tile-violet"><span class="tile-icon icon-globe"></span></div>
@@ -1233,7 +1233,7 @@
 </div>
 
 <div id="ur-verify-overlay" class="overlay account-overlay hidden">
-	<div class="account-dialog glass dialog" role="dialog" aria-modal="true"><div class="sheet-handle" aria-hidden="true"></div>
+	<div id="ur-verify-dialog" class="account-dialog glass dialog" role="dialog" aria-modal="true"><div class="sheet-handle" aria-hidden="true"></div>
 		<div class="dlg-fill"></div>
 		<div class="dialog-head">
 			<div class="dialog-head-icon tile-violet"><span class="tile-icon icon-shield-check"></span></div>
