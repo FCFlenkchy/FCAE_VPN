@@ -264,6 +264,20 @@ const char* PageDocument(int page)
     }
 }
 
+// The nav row's order is a layout choice; the page a button opens is fixed by
+// its id. Mapping by DOM position silently swapped pages the moment the order
+// changed -- Home opened Settings and Settings opened Home -- which is exactly
+// what reordering the dock to Settings / Home / Logs would have hit.
+int NavPage(const Rml::Element* element)
+{
+    if (!element) return -1;
+    const Rml::String id = element->GetId();
+    if (id == "nav-settings") return 0;
+    if (id == "nav-home") return 1;
+    if (id == "nav-logs") return 2;
+    return -1;
+}
+
 // ---------------------------------------------------------------------------
 // Document switching. One document is alive at a time; the navigation bar is
 // the only thing that ever asks for a different one.
@@ -716,10 +730,23 @@ public:
         }
         Rml::Element* button = event.GetTargetElement();
         while (button && button->GetId() != "log-clear" && button->GetId() != "log-copy"
-               && button->GetId() != "auto-scroll")
+               && button->GetId() != "auto-scroll" && button->GetId() != "log-settings-open"
+               && button->GetId() != "log-settings-close" && button->GetId() != "log-settings-overlay"
+               && button->GetId() != "log-settings-done")
             button = button->GetParentNode();
         if (!button)
             return;
+        // The log settings live behind the gear in the toolbar: the sheet opens
+        // over the console and closes on its button or on a press outside it,
+        // the same gesture contract as every other dialog on these pages.
+        if (button->GetId() == "log-settings-open" || button->GetId() == "log-settings-close"
+            || button->GetId() == "log-settings-overlay" || button->GetId() == "log-settings-done")
+        {
+            if (Rml::Element* overlay = document->GetElementById("log-settings-overlay"))
+                overlay->SetClass("hidden", button->GetId() != "log-settings-open");
+            ui_request_redraw();
+            return;
+        }
         if (button->GetId() == "auto-scroll")
         {
             g_app.auto_scroll = !g_app.auto_scroll;
@@ -1747,7 +1774,9 @@ private:
         if (Rml::Element* panel = document->GetElementById("log-panel"))
             panel->AddEventListener("click", &log_action);
         log_actions.clear();
-        for (const char* id : { "log-clear", "log-copy", "auto-scroll" })
+        for (const char* id : { "log-clear", "log-copy", "auto-scroll",
+                                "log-settings-open", "log-settings-close", "log-settings-overlay",
+                                "log-settings-done" })
             if (Rml::Element* button = document->GetElementById(id))
             {
                 button->AddEventListener("click", &log_action);
@@ -2123,13 +2152,15 @@ private:
             }
             const int key = event.GetParameter<int>("key_identifier", 0);
             if (key == Rml::Input::KI_RETURN || key == Rml::Input::KI_SPACE)
-                for (int i = 0; i < (int)nav_order.size(); ++i)
-                    if (event.GetCurrentElement() == nav_order[i])
-                    {
-                        event.StopPropagation();
-                        if (i != g_state.page) Show(i);
-                        return;
-                    }
+            {
+                const int page = NavPage(event.GetCurrentElement());
+                if (page >= 0)
+                {
+                    event.StopPropagation();
+                    if (page != g_state.page) Show(page);
+                    return;
+                }
+            }
             // Route rows are not native form controls. Activate only the
             // focused route itself; leave nested Test buttons to RmlUi.
             if (key == Rml::Input::KI_RETURN || key == Rml::Input::KI_SPACE) {
@@ -2639,15 +2670,14 @@ private:
         if (!target)
             return;
 
-        for (int i = 0; i < (int)nav_order.size(); i++)
+        // A click on a label bubbles through its containing navigation tab;
+        // the page comes from the button's id, never its position.
+        const int page = NavPage(event.GetCurrentElement());
+        if (page >= 0)
         {
-            // A click on a label bubbles through its containing navigation tab.
-            if (nav_order[i] == event.GetCurrentElement())
-            {
-                if (i != g_state.page)
-                    Show(i);
-                return;
-            }
+            if (page != g_state.page)
+                Show(page);
+            return;
         }
     }
 
@@ -2856,7 +2886,13 @@ public:
             // slider drag this runs on every mouse move, and writing all 106
             // bindings then (SetProperty on layout-forcing properties, a
             // SetInnerRML reparse per readout) is what made the drag stutter.
-            if (value == binding.last)
+            //
+            // A slider is the exception: its fill width is measured from the
+            // track, so a window resize invalidates it even when the stored
+            // value never moved. Those recompute every time; everything else
+            // skips until its value changes.
+            const bool changed = value != binding.last;
+            if (!changed && !binding.element->IsClassSet("slider"))
                 continue;
             binding.last = value;
 
@@ -3479,6 +3515,28 @@ void UpdateSponsorCard(Rml::ElementDocument* document)
     signature += std::to_string(info.icon_x);
     signature += '|';
     signature += std::to_string(info.icon_y);
+    // Everything the writes below read, including the shapes: the engine can
+    // swap a campaign's pixels without bumping its generation bits, and the
+    // media's validity test reads the dimensions and the buffer sizes.
+    signature += '|';
+    signature += info.title;
+    signature += '\x1f';
+    signature += info.message;
+    signature += '|';
+    signature += std::to_string(info.width);
+    signature += '|';
+    signature += std::to_string(info.height);
+    signature += '|';
+    signature += std::to_string(info.background_width);
+    signature += '|';
+    signature += std::to_string(info.background_height);
+    signature += '|';
+    signature += std::to_string(snapshot.foreground_size);
+    signature += '|';
+    signature += std::to_string(snapshot.background_size);
+    signature += '|';
+    signature += snapshot.foreground ? '1' : '0';
+    signature += snapshot.background ? '1' : '0';
     if (last_generation == g_document_generation && last_document == document &&
         signature == last_signature)
         return;
@@ -4069,11 +4127,18 @@ void UpdateConnectionInfo(Rml::ElementDocument* document, bool open)
     // second for values (uptime, bytes sent) that only have to look live. Six
     // rebuilds a second read as live and cost a tenth of the work; the first
     // frame the dialog opens always rebuilds, so it never appears stale.
+    //
+    // was_open has to be cleared on the closed path -- the early return above
+    // runs before it otherwise -- or the first open after a close would skip
+    // its rebuild and show the previous session's body for up to nine frames.
+    // The document pointer is part of the key for the same reason the sponsor
+    // cache keys on it: a reloaded page starts from empty markup.
     static unsigned frame = 0;
     static bool was_open = false;
-    if (open && !was_open) frame = 9;
-    was_open = open;
-    if (open && (++frame % 10) != 0)
+    static const Rml::ElementDocument* last_doc = nullptr;
+    if (!open) { was_open = false; return; }
+    if (!was_open || last_doc != document) { frame = 9; was_open = true; last_doc = document; }
+    if ((++frame % 10) != 0)
         return;
 
     FcaeTelemetry telemetry = {};
@@ -4999,8 +5064,8 @@ void Frame(double)
             // -- is work nobody can see, and the write is a synchronous file
             // write in the middle of a frame.
             const bool overlay_open = !overlay->IsClassSet("hidden");
+            static std::string previous;
             if (overlay_open || fcae_core_test::busy()) {
-                static std::string previous;
                 std::string snapshot = fcae_core_test::busy() ? "busy" : "idle";
                 for (int i = 0; i < kCoreTransportBase; ++i) {
                     int64_t value = -2; ui_protocol_test_result(i, value); snapshot += ";" + std::to_string(value);
@@ -5018,7 +5083,6 @@ void Frame(double)
             } else {
                 // Closed and idle: forget the last snapshot so reopening the
                 // dialog rebuilds from whatever the engine holds now.
-                static std::string previous;
                 previous.clear();
             }
         }
@@ -5048,6 +5112,7 @@ void Frame(double)
             const char* vis = g_app.purple_wash ? "block" : "none";
             if (auto* w = document->GetElementById("aurora-wash")) w->SetProperty("display", vis);
             if (auto* w = document->GetElementById("aurora-wash-alt")) w->SetProperty("display", vis);
+            if (auto* w = document->GetElementById("aurora-wash-low")) w->SetProperty("display", vis);
             last_purple = g_app.purple_wash;
             last_purple_page = g_state.page;
         }

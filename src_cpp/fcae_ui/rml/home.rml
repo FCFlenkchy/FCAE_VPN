@@ -137,15 +137,6 @@
 							<div class="spacer"></div>
 							<div class="route-chart">
 								<span class="route-ping" id="route-ping">-- ms</span>
-								<div class="route-spark" aria-hidden="true">
-									<span class="spark-bar s1"></span>
-									<span class="spark-bar s2"></span>
-									<span class="spark-bar s3"></span>
-									<span class="spark-bar s4"></span>
-									<span class="spark-bar s5"></span>
-									<span class="spark-bar s6"></span>
-									<span class="spark-bar s7"></span>
-								</div>
 							</div>
 						</div>
 						<div class="card-divider"></div>
@@ -198,9 +189,6 @@
 								<span class="stat-value"><span id="connection-uptime">-</span></span>
 							</div>
 						</div>
-						<div class="chart-strip" aria-hidden="true">
-							<span class="chart-hint">Live throughput appears here once connected</span>
-						</div>
 						<div class="stat-row totals hidden"><span class="stat-label">&#160;</span><span class="stat-foot"><span id="download-total">Total 0 B</span> <span id="upload-total">Total 0 B</span></span></div>
 						<div class="quality hidden"><i class="on"></i><i class="on"></i><i class="on"></i></div>
 					</div>
@@ -249,8 +237,8 @@
 	<!-- Floating pill navigation dock -->
 	<div id="nav-frame" class="dock-wrap"></div>
 	<div id="nav" class="dock">
-		<div class="nav-button selected" id="nav-home" title="Home" tab-index="auto"><span class="nav-icon nav-icon-home"></span><span class="nav-label">Home</span></div>
 		<div class="nav-button" id="nav-settings" title="Settings" tab-index="auto"><span class="nav-icon nav-icon-settings"></span><span class="nav-label">Settings</span></div>
+		<div class="nav-button selected" id="nav-home" title="Home" tab-index="auto"><span class="nav-icon nav-icon-home"></span><span class="nav-label">Home</span></div>
 		<div class="nav-button last" id="nav-logs" title="Logs" tab-index="auto"><span class="nav-icon nav-icon-logs"></span><span class="nav-label">Logs</span></div>
 	</div>
 

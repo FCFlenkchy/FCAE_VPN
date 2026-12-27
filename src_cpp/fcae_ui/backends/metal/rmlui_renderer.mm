@@ -594,12 +594,15 @@ public:
     // host's own pass, which has been waiting open since Begin.
     void End(){
         for(auto& L:layers) CloseLayer(L);
-        // No waitUntilCompleted here: the layer command buffers are committed
-        // above and the host's own buffer is committed by the caller after
-        // Frame() returns, so a serial queue runs them in that order and the
-        // layer is complete before the host samples it. Blocking the CPU on
-        // the GPU every frame was a stall the moment the GPU fell behind --
-        // the one thing that made the layer feel not-smooth on macOS.
+        // The layer passes run on this renderer's private queue; the host's
+        // command buffer lives on a different one (main_macos_metal.mm,
+        // ios/App.mm), and Metal only orders command buffers inside a queue.
+        // Without this barrier the host can sample layers[0].color before the
+        // layer passes finish, and the next frame's clear can race the
+        // previous frame's blit. A shared-event barrier would keep it async,
+        // but the render encoder cannot encode one, so the wait stays -- it is
+        // gated on a layer having been committed at all.
+        if(layers_size>0 && layers[0].cb) [layers[0].cb waitUntilCompleted];
         if(host_enc && layers_size>0 && layers[0].color){
             [host_enc setRenderPipelineState:pipeline]; active_pipeline=pipeline;
             [host_enc setScissorRect:FullScissor()];

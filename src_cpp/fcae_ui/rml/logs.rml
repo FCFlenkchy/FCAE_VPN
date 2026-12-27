@@ -41,6 +41,7 @@
 			<div class="spacer"></div>
 			<div class="logs-tools">
 				<div class="search-box"><span class="search-icon icon-search"></span><span class="search-ph">Filter logs</span></div>
+				<div class="icon-button square" id="log-settings-open" title="Log settings" tab-index="auto"><span class="btn-icon icon-sliders"></span></div>
 				<button class="tool-button with-icon" id="log-copy" title="Copy all log lines" tab-index="auto"><span class="btn-icon icon-copy"></span><span>Copy</span></button>
 				<div class="icon-button square" id="log-clear" title="Clear logs" tab-index="auto"><span class="btn-icon icon-trash"></span></div>
 			</div>
@@ -53,9 +54,6 @@
 			<span class="fchip"><span>Error</span></span>
 			<span class="fchip"><span>Network</span></span>
 			<span class="fchip"><span>Core</span></span>
-			<div class="spacer"></div>
-			<span class="chip-side-label">Auto-scroll</span>
-			<div class="toggle on" id="auto-scroll" title="Follow new log lines" tab-index="auto"><span class="toggle-track"><span class="knob"></span></span></div>
 		</div>
 
 		<div id="logs-content">
@@ -98,23 +96,6 @@
 					<div class="summary-row"><span class="summary-ico icon-terminal"></span><span class="summary-label">Log size</span><div class="spacer"></div><span class="summary-val mono" id="log-size">—</span></div>
 				</div>
 
-				<div class="card side-card">
-					<div class="card-title-row"><span class="card-title">Sources</span></div>
-					<div class="source-row"><span class="source-dot cyan"></span><span class="source-name">Tunnel</span><div class="spacer"></div><div class="toggle mini on"><span class="toggle-track"><span class="knob"></span></span></div></div>
-					<div class="source-row"><span class="source-dot mint"></span><span class="source-name">Network</span><div class="spacer"></div><div class="toggle mini on"><span class="toggle-track"><span class="knob"></span></span></div></div>
-					<div class="source-row"><span class="source-dot violet"></span><span class="source-name">DNS</span><div class="spacer"></div><div class="toggle mini on"><span class="toggle-track"><span class="knob"></span></span></div></div>
-					<div class="source-row"><span class="source-dot sky"></span><span class="source-name">Core</span><div class="spacer"></div><div class="toggle mini on"><span class="toggle-track"><span class="knob"></span></span></div></div>
-				</div>
-
-				<div class="card side-card file-card">
-					<div class="card-title-row"><span class="card-title">Log file</span></div>
-					<span class="log-path mono">…/FCAE/logs/session.log</span>
-					<div class="log-file-row">
-						<span class="log-keep">Keep logs for 7 days</span>
-						<div class="spacer"></div>
-						<span class="log-open">Open folder</span>
-					</div>
-				</div>
 			</div>
 		</div>
 	</div>
@@ -130,9 +111,45 @@
 	<div id="dock-wrap">
 		<div id="nav-frame"></div>
 		<div id="nav">
-			<div class="nav-button" id="nav-home" title="Home" tab-index="auto"><span class="nav-icon nav-icon-home"></span><span class="nav-label">Home</span></div>
 			<div class="nav-button" id="nav-settings" title="Settings" tab-index="auto"><span class="nav-icon nav-icon-settings"></span><span class="nav-label">Settings</span></div>
+			<div class="nav-button" id="nav-home" title="Home" tab-index="auto"><span class="nav-icon nav-icon-home"></span><span class="nav-label">Home</span></div>
 			<div class="nav-button selected last" id="nav-logs" title="Logs" tab-index="auto"><span class="nav-icon nav-icon-logs"></span><span class="nav-label">Logs</span></div>
+		</div>
+	</div>
+
+	<!-- Log settings: everything the console's own controls used to keep in
+	     the side rail, behind the gear in the toolbar. -->
+	<div id="log-settings-overlay" class="overlay hidden">
+		<div id="log-settings-dialog" class="dialog glass" role="dialog" aria-modal="true" aria-labelledby="log-settings-title"><div class="sheet-handle" aria-hidden="true"></div>
+			<div class="dlg-fill"></div>
+			<div class="dialog-head">
+				<div class="dialog-head-icon tile-cyan"><span class="tile-icon icon-sliders"></span></div>
+				<div class="dialog-head-copy">
+					<div id="log-settings-title" class="dialog-title">Log settings</div>
+					<span class="dialog-sub">What the console records and keeps.</span>
+				</div>
+				<div class="spacer"></div>
+				<div class="icon-button icon-close" id="log-settings-close" title="Close" tab-index="auto"></div>
+			</div>
+			<div class="dialog-body log-settings-body">
+				<div class="source-row"><span class="source-dot cyan"></span><span class="source-name">Auto-scroll</span><div class="spacer"></div><div class="toggle mini on" id="auto-scroll" title="Follow new log lines" tab-index="auto"><span class="toggle-track"><span class="knob"></span></span></div></div>
+				<div class="hairline"></div>
+				<div class="source-row"><span class="source-dot cyan"></span><span class="source-name">Tunnel</span><div class="spacer"></div><div class="toggle mini on"><span class="toggle-track"><span class="knob"></span></span></div></div>
+				<div class="source-row"><span class="source-dot mint"></span><span class="source-name">Network</span><div class="spacer"></div><div class="toggle mini on"><span class="toggle-track"><span class="knob"></span></span></div></div>
+				<div class="source-row"><span class="source-dot violet"></span><span class="source-name">DNS</span><div class="spacer"></div><div class="toggle mini on"><span class="toggle-track"><span class="knob"></span></span></div></div>
+				<div class="source-row"><span class="source-dot sky"></span><span class="source-name">Core</span><div class="spacer"></div><div class="toggle mini on"><span class="toggle-track"><span class="knob"></span></span></div></div>
+				<div class="hairline"></div>
+				<span class="log-path mono">…/FCAE/logs/session.log</span>
+				<div class="log-file-row">
+					<span class="log-keep">Keep logs for 7 days</span>
+					<div class="spacer"></div>
+					<span class="log-open">Open folder</span>
+				</div>
+			</div>
+			<div class="dialog-foot">
+				<div class="spacer"></div>
+				<button id="log-settings-done" class="tool-button btn btn-primary" tab-index="auto"><span>Done</span></button>
+			</div>
 		</div>
 	</div>
 

@@ -79,13 +79,15 @@ body {
 	width: 100%;
 	height: 100%;
 	z-index: -2;
-	/* lib.js:637 -- the design's vertical scrim: darkest at the floor, a touch
-	   lighter at the horizon, so the dock sits in a darker band and the middle
-	   of the window keeps the artwork. RmlUi's gradient shorthand takes one
-	   colour per comma-separated stop, so the three-stop version the design
-	   uses is expressed as the two ends. */
+	/* The darkness the user picks is written here as a flat background-color by
+	   the host (UpdateScrim); this gradient sits on top of it and carries the
+	   design's vertical shape (lib.js:637 -- lighter at the horizon, darker at
+	   the floor). At the default 40% the two together land on the design's
+	   72/38/82 band, which is what makes the artwork read through. Stacking a
+	   second full-strength scrim on top of the host's was what made the
+	   backdrop look absent. */
 	background: rgba(5, 11, 22, 78%);
-	decorator: vertical-gradient( rgba(4, 10, 22, 70%) rgba(4, 10, 22, 82%) );
+	decorator: vertical-gradient( rgba(4, 10, 22, 22%) rgba(4, 10, 22, 52%) );
 }
 
 #scrim.hidden { display: none; }
@@ -4952,6 +4954,14 @@ input.text-field.port {
 .btn-icon.icon-check { decorator: image( fcae://icon/check ); }
 .btn-icon.icon-close { decorator: image( fcae://icon/close ); }
 .btn-icon.icon-trash { decorator: image( fcae://icon/trash ); }
+.btn-icon.icon-sliders, .tile-icon.icon-sliders { decorator: image( fcae://icon/sliders ); }
+
+/* Log settings sheet: the controls that used to live in the logs rail. */
+.log-settings-body { display: flex; flex-direction: column; gap: 6dp; }
+.log-settings-body .source-row { padding: 6dp 0; border-bottom-width: 0; min-height: 34dp; }
+.log-settings-body .hairline { margin: 2dp 0; }
+.log-settings-body .log-path { margin: 2dp 0; }
+.log-settings-body .log-file-row { min-height: 28dp; }
 /* The clear button is a 44dp iconButton around a 17dp glyph (desktop.js:705);
    a decorator on the button itself would paint over the whole square, so the
    glyph lives in a sized child. */
@@ -5248,6 +5258,11 @@ input.text-field.port {
 	#transport-dialog { width: 840dp; height: 760dp; max-width: 92%; }
 	#info-dialog { width: 640dp; height: 560dp; max-width: 92%; }
 	#connection-error-dialog { width: 560dp; height: 456dp; max-width: 92%; }
+	/* The log-settings sheet sizes to its content: .dialog-body is `flex: 1`
+	   with `min-height: 0`, which collapses to nothing inside an auto-height
+	   box -- the fixed-height dialogs above never hit it, this one does. */
+	#log-settings-dialog { width: 560dp; max-width: 92%; }
+	#log-settings-dialog .dialog-body { flex: 0 0 auto; overflow-y: visible; }
 	#destination-dialog { width: 780dp; height: 660dp; max-width: 92%; }
 	#app-route-dialog { width: 780dp; height: 690dp; max-width: 92%; }
 	#fx-dialog { width: 720dp; height: 620dp; max-width: 92%; }
@@ -6039,7 +6054,9 @@ button:active, .btn:active, .tool-button:active, .icon-button:active, .fchip:act
 	#route-card .switch-chev { margin-left: 2dp; }
 
 	/* Live network 516 x 276 at (824, 384). */
-	#wedge, .net-card { position: relative; flex: none; height: 276dp; padding: 0; gap: 0; }
+	/* 212dp, not the design's 276: the throughput strip the design keeps here
+	   is gone from this interface, and a fixed 276 left 52dp of empty card. */
+	#wedge, .net-card { position: relative; flex: none; height: 212dp; padding: 0; gap: 0; }
 	#wedge .card-head { position: absolute; left: 24dp; right: 24dp; top: 13dp; height: 26dp; margin: 0; padding: 0; align-items: center; }
 	#wedge .card-head .head-title { position: absolute; left: 0; top: 5dp; margin: 0; }
 	#wedge .state-chip { min-width: 112dp; height: 26dp; padding: 0 14dp; justify-content: center; }
@@ -6053,7 +6070,6 @@ button:active, .btn:active, .tool-button:active, .icon-button:active, .fchip:act
 	#wedge .stat-grid .row-upload { left: 238dp; top: 0dp; }
 	#wedge .stat-grid .row-ping { left: 0dp; top: 42dp; }
 	#wedge .stat-grid .row-uptime { left: 238dp; top: 42dp; }
-	#wedge .chart-strip { position: absolute; left: 24dp; right: 24dp; top: 214dp; width: auto; height: 40dp; }
 
 	/* Sponsor 516 x 112 at (824, 676). */
 	#sponsor-card, .sponsor-card { position: relative; flex: none; height: 112dp; padding: 0; gap: 0; }
