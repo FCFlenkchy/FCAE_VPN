@@ -1435,10 +1435,6 @@ select selectbox option:checked {
 	pointer-events: none;
 }
 
-#connect-hex.go #hex-shape    { decorator: image( fcae://generated/hex-go ); opacity: 0.24; border-width: 0; }
-#connect-hex.stop #hex-shape  { decorator: image( fcae://generated/hex-stop ); opacity: 0.24; border-width: 0; }
-#connect-hex.start #hex-shape { decorator: image( fcae://generated/hex-start ); opacity: 0.24; border-width: 0; }
-#connect-hex.danger #hex-shape { decorator: image( fcae://generated/hex-danger ); opacity: 0.24; border-width: 0; }
 #connect-hex.working #hex-shape { animation: hex-spin 1.05s linear infinite; }
 
 .power-glyph, .hex-power, .orb-icon {
