@@ -121,6 +121,11 @@ double g_hex_cy = 0.0;
 float g_hex_down_x = 0.0f;
 float g_hex_down_y = 0.0f;
 
+// Motion & access (Settings -> Appearance): halts orbit/aurora loops and
+// collapses transitions to 120 ms fades. Session-scoped, re-applied on every
+// page change because each page is a fresh document body.
+bool g_reduce_motion = false;
+
 // How many physical pixels one design unit is on this display, taken from the
 // context at the top of every frame (the frontend sets it next to the context's
 // dimensions). The stylesheet is written in `dp`, which RmlUi multiplies by
@@ -822,6 +827,7 @@ public:
     void Wire(Rml::ElementDocument* document) {
         overlay = document->GetElementById("connection-error-overlay");
         close = document->GetElementById("connection-error-close");
+        head_close = document->GetElementById("connection-error-x");
         detail = document->GetElementById("connection-error-detail");
         visible = false;
         if (overlay) {
@@ -854,13 +860,13 @@ public:
             else return;
         } else {
             Rml::Element* hit = event.GetTargetElement();
-            while (hit && hit != close && hit != overlay) hit = hit->GetParentNode();
-            if (hit == close) { ui_dismiss_connection_error(); Sync(); }
+            while (hit && hit != close && hit != head_close && hit != overlay) hit = hit->GetParentNode();
+            if (hit == close || hit == head_close) { ui_dismiss_connection_error(); Sync(); }
         }
         event.StopPropagation();
     }
 private:
-    Rml::Element *overlay = nullptr, *close = nullptr, *detail = nullptr;
+    Rml::Element *overlay = nullptr, *close = nullptr, *head_close = nullptr, *detail = nullptr;
     bool visible = false;
 };
 
@@ -879,6 +885,7 @@ public:
         open_button = document->GetElementById("update-dialog-open");
         retry_button = document->GetElementById("update-dialog-retry");
         close_button = document->GetElementById("update-dialog-close");
+        head_close = document->GetElementById("update-dialog-x");
         if (overlay) {
             overlay->AddEventListener("click", this);
             overlay->AddEventListener("keydown", this);
@@ -967,9 +974,9 @@ public:
         } else {
             Rml::Element* clicked = event.GetTargetElement();
             Rml::Element* hit = clicked;
-            while (hit && hit != close_button && hit != open_button && hit != retry_button && hit != overlay)
+            while (hit && hit != close_button && hit != head_close && hit != open_button && hit != retry_button && hit != overlay)
                 hit = hit->GetParentNode();
-            if (hit == close_button) {
+            if (hit == close_button || hit == head_close) {
                 Hide();
             } else if (hit == open_button) {
                 Hide();
@@ -1029,7 +1036,8 @@ private:
     }
 
     Rml::Element *overlay = nullptr, *dialog = nullptr, *title = nullptr, *detail = nullptr,
-                *raw = nullptr, *open_button = nullptr, *retry_button = nullptr, *close_button = nullptr;
+                *raw = nullptr, *open_button = nullptr, *retry_button = nullptr, *close_button = nullptr,
+                *head_close = nullptr;
     bool visible = false;
     bool requested = false;
     bool has_result = false;
@@ -1072,7 +1080,7 @@ class DestinationSettings : public Rml::EventListener {
         return out;
     }
     void message(const std::string& value) { if(auto* e=doc->GetElementById("destination-message"))e->SetInnerRML(escape(value)); }
-    void reset() { editing=-1; original.clear(); set("destination-target",""); set("destination-ports",""); if(auto* e=doc->GetElementById("destination-save"))e->SetInnerRML("Add rule"); if(auto* e=doc->GetElementById("destination-cancel"))e->SetClass("hidden",true); }
+    void reset() { editing=-1; original.clear(); set("destination-target",""); set("destination-ports",""); if(auto* e=doc->GetElementById("destination-save"))e->SetInnerRML("<span>Add rule</span>"); if(auto* e=doc->GetElementById("destination-cancel"))e->SetClass("hidden",true); }
     void draw() {
         auto* list=doc->GetElementById("destination-rules"); if(!list)return;
         std::string html; auto values=rows();
@@ -1086,7 +1094,7 @@ class DestinationSettings : public Rml::EventListener {
                 if(proto=="both")proto="TCP + UDP"; else if(proto=="tcp")proto="TCP"; else if(proto=="udp")proto="UDP";
                 label=target+" · "+ports+" · "+proto;
             }
-            html+="<div class=\"destination-row\"><div class=\"destination-label\">"+escape(label)+"</div><div class=\"destination-actions\"><button data-destination-edit=\""+std::to_string(i)+"\">Edit</button><button data-destination-remove=\""+std::to_string(i)+"\">Remove</button></div></div>";
+            html+="<div class=\"destination-row\"><div class=\"destination-label\">"+escape(label)+"</div><div class=\"destination-actions\"><button data-destination-edit=\""+std::to_string(i)+"\"><span>Edit</span></button><button data-destination-remove=\""+std::to_string(i)+"\"><span>Remove</span></button></div></div>";
         }
         if(html.empty())html="<span class=\"note\">No destination rules.</span>";
         list->SetInnerRML(html);
@@ -1139,7 +1147,7 @@ public:
                 if(!fcae_destination_routing_available()){message("Destination routing is unavailable in this build.");break;}
                 int index=e->GetAttribute<int>(edit?"data-destination-edit":"data-destination-remove",-1);auto all=rows();if(index<0||(size_t)index>=all.size())break;
                 if(remove){all.erase(all.begin()+index);std::string next;for(auto& row:all)next+=row+"\n";snprintf(g_app.destination_rows,sizeof(g_app.destination_rows),"%s",next.c_str());ui_save_config();reset();message("Rule removed.");draw();}
-                else {auto row=all[(size_t)index];auto a=row.find('|'), b=a==std::string::npos?a:row.find('|',a+1), c=b==std::string::npos?b:row.find('|',b+1);if(c==std::string::npos){message("Invalid saved rule.");break;} editing=index;original=row;set("destination-kind",row.substr(0,a));set("destination-protocol",row.substr(a+1,b-a-1));set("destination-ports",row.substr(b+1,c-b-1));set("destination-target",row.substr(c+1));if(auto* save=doc->GetElementById("destination-save"))save->SetInnerRML("Save rule");if(auto* cancel=doc->GetElementById("destination-cancel"))cancel->SetClass("hidden",false);if(auto* target=doc->GetElementById("destination-target-row"))target->SetClass("hidden",get("destination-kind")=="port");message("");}
+                else {auto row=all[(size_t)index];auto a=row.find('|'), b=a==std::string::npos?a:row.find('|',a+1), c=b==std::string::npos?b:row.find('|',b+1);if(c==std::string::npos){message("Invalid saved rule.");break;} editing=index;original=row;set("destination-kind",row.substr(0,a));set("destination-protocol",row.substr(a+1,b-a-1));set("destination-ports",row.substr(b+1,c-b-1));set("destination-target",row.substr(c+1));if(auto* save=doc->GetElementById("destination-save"))save->SetInnerRML("<span>Save rule</span>");if(auto* cancel=doc->GetElementById("destination-cancel"))cancel->SetClass("hidden",false);if(auto* target=doc->GetElementById("destination-target-row"))target->SetClass("hidden",get("destination-kind")=="port");message("");}
                 break;
             }
         }
@@ -1307,6 +1315,12 @@ public:
             return false;
 
         document->Show();
+        document->SetClass("reduce-motion", g_reduce_motion);
+        if (Rml::Element* motion = document->GetElementById("reduce-motion-toggle"))
+        {
+            motion->SetClass("on", g_reduce_motion);
+            motion->AddEventListener("click", this);
+        }
         document->AddEventListener("keydown", &g_emoji_editor_keys, true);
         document->AddEventListener("keydown", &g_back_keys, true);
         // Where the pointer is, for the hint: see PointerTracker.
@@ -1409,7 +1423,7 @@ public:
         if (auto* e=document->GetElementById("core-group-confirm")) e->SetClass("hidden",true);
         for (const char* id : {"core-group-save","core-group-remove"})
             if (auto* e=document->GetElementById(id)) e->SetClass("hidden",row<0);
-        if (auto* e=document->GetElementById("core-import-submit")) e->SetInnerRML(row<0?"Import":"Refresh");
+        if (auto* e=document->GetElementById("core-import-submit")) e->SetInnerRML(row<0?"<span>Import</span>":"<span>Refresh</span>");
         SetCorePage("core-import-page");
     }
     bool CoreGroupUnchanged() const {
@@ -1462,9 +1476,9 @@ public:
             }
             const Rml::String index=std::to_string(i);
             markup += "</div><div class=\"core-config-row-actions\">";
-            markup += "<button data-core-test=\"" + index + "\">Test</button>";
-            markup += "<button data-core-edit=\"" + index + "\">Edit</button>";
-            markup += "<button data-core-remove=\"" + index + "\">Remove</button>";
+            markup += "<button data-core-test=\"" + index + "\"><span>Test</span></button>";
+            markup += "<button data-core-edit=\"" + index + "\"><span>Edit</span></button>";
+            markup += "<button data-core-remove=\"" + index + "\"><span>Remove</span></button>";
             markup += "</div>";
             if (tested && !result.error.empty()) {
                 markup += "<div class=\"dialog-hint\">";
@@ -1490,8 +1504,8 @@ public:
             const bool can_test=count>0;
             markup += "<div class=\"core-group-header\"><button class=\"core-group-toggle\" data-group-toggle=\""+index+"\" aria-expanded=\""+(open?"true":"false")+"\"><span class=\"core-group-chevron\">"+(open?"v":">")+"</span><span class=\"core-group-name\">"+name+"</span><span class=\"core-group-count\">"+std::to_string(count)+(count==1?" config":" configs")+"</span></button>";
             markup += "<div class=\"core-group-actions\"><button data-group-test=\""+index+"\""+
-                (can_test ? "" : " disabled=\"disabled\"")+">Test</button> ";
-            markup += "<button data-group-refresh=\""+index+"\">Refresh</button> <button data-group-edit=\""+index+"\">Edit</button></div></div>";
+                (can_test ? "" : " disabled=\"disabled\"")+"><span>Test</span></button> ";
+            markup += "<button data-group-refresh=\""+index+"\"><span>Refresh</span></button> <button data-group-edit=\""+index+"\"><span>Edit</span></button></div></div>";
             if (open) {
                 for(size_t i=0; i<g_app.core_configs.size(); ++i) if(g_app.core_configs[i].group==(int)group) append_row(i);
                 if (!count) markup += "<div class=\"dialog-hint\">No configs. Refresh to fetch them.</div>";
@@ -1531,13 +1545,13 @@ public:
         auto esc=[](const std::string& v){std::string o;for(char c:v){if(c=='&')o+="&amp;";else if(c=='<')o+="&lt;";else if(c=='>')o+="&gt;";else o+=c;}return o;};
         if(auto* draft=document->GetElementById("app-route-draft")) draft->SetClass("hidden", !state.draft_only);
         if(auto* controls=document->GetElementById("app-route-android"))controls->SetClass("hidden",!state.android_controls);
-        if(auto* e=document->GetElementById("app-route-tile"))e->SetInnerRML(state.tile?"Quick Settings tile: On":"Quick Settings tile: Off");
-        if(auto* e=document->GetElementById("app-route-widgets"))e->SetInnerRML(state.widgets?"Home-screen widgets: On":"Home-screen widgets: Off");
+        if(auto* e=document->GetElementById("app-route-tile"))e->SetInnerRML(state.tile?"<span>Quick Settings tile: On</span>":"<span>Quick Settings tile: Off</span>");
+        if(auto* e=document->GetElementById("app-route-widgets"))e->SetInnerRML(state.widgets?"<span>Home-screen widgets: On</span>":"<span>Home-screen widgets: Off</span>");
         if(auto* mode=dynamic_cast<Rml::ElementFormControl*>(document->GetElementById("app-route-mode")))if(app_route_last_mode!=state.mode){mode->SetValue(std::to_string(state.mode));app_route_last_mode=state.mode;}
         if(auto* message=document->GetElementById("app-route-message")){std::string text=state.loading?"Loading applications...":!state.loaded?"Loading saved policy...":!state.editable?"App routing enforcement is unavailable on this platform.":state.message;auto safe=esc(text);if(message->GetInnerRML()!=safe)message->SetInnerRML(safe);}
         auto* input=dynamic_cast<Rml::ElementFormControl*>(document->GetElementById("app-route-search"));std::string query=input?input->GetValue().c_str():"";for(char& c:query)if(c>='A'&&c<='Z')c+='a'-'A';
         std::string html;size_t shown=0;std::vector<std::string> ids(state.apps.size());
-        for(size_t i=0;i<state.apps.size();++i){const auto& app=state.apps[i];std::string key=app.search+"\n"+app.id;for(char& c:key)if(c>='A'&&c<='Z')c+='a'-'A';if(!query.empty()&&key.find(query)==std::string::npos)continue;if(shown++>=200)break;ids[i]=app.id;html+="<div class=\"ur-account\"><span>"+esc(app.label.empty()?app.id:app.label)+"</span><button data-app-toggle=\""+std::to_string(i)+"\""+(state.editable?"":" disabled=\"disabled\"")+">"+(app.selected?"Selected":"Select")+"</button></div>";}
+        for(size_t i=0;i<state.apps.size();++i){const auto& app=state.apps[i];std::string key=app.search+"\n"+app.id;for(char& c:key)if(c>='A'&&c<='Z')c+='a'-'A';if(!query.empty()&&key.find(query)==std::string::npos)continue;if(shown++>=200)break;ids[i]=app.id;html+="<div class=\"ur-account\"><span>"+esc(app.label.empty()?app.id:app.label)+"</span><button data-app-toggle=\""+std::to_string(i)+"\""+(state.editable?"":" disabled=\"disabled\"")+"><span>"+(app.selected?"Selected":"Select")+"</span></button></div>";}
         if(shown>200)html+="<span class=\"dialog-hint\">More results: refine your search.</span>";
         if(html.empty()&&!state.loading)html="<span class=\"dialog-hint\">No matching apps.</span>";
         if(auto* list=document->GetElementById("app-route-list"))if(list->GetInnerRML()!=html){list->SetInnerRML(html);app_route_rendered_ids=std::move(ids);}
@@ -1580,7 +1594,7 @@ public:
         if(auto* e=document->GetElementById("fx-resend"))e->SetClass("hidden",state.email_link||state.totp);
         if(auto* e=document->GetElementById("fx-verify-help"))e->SetInnerRML(state.email_link?"Open the confirmation link emailed by Mozilla, then continue.":state.totp?"Enter the code from your authenticator app.":state.unblock?"Enter the unblock code Mozilla emailed you.":"Enter the verification code Mozilla emailed you.");
         if(auto* accounts=document->GetElementById("fx-accounts")){
-            std::string html;std::vector<std::string> ids;for(size_t i=0;i<state.accounts.size();++i){const auto& a=state.accounts[i];ids.push_back(a.id);html+="<div class=\"ur-account\"><span>"+esc(a.email.empty()?a.id:a.email)+"</span><div class=\"dialog-hint\">Usage: "+esc(a.usage.empty()?"Unavailable":a.usage)+"</div> ";html+=a.id==state.selected?"<span>Selected</span> ":"<button data-fx-select=\""+std::to_string(i)+"\">Use</button> ";html+="<button data-fx-remove=\""+std::to_string(i)+"\">Remove</button></div>";}if(html.empty())html="<span class=\"dialog-hint\">No saved Firefox accounts.</span>";if(accounts->GetInnerRML()!=html){accounts->SetInnerRML(html);fx_rendered_ids=std::move(ids);}
+            std::string html;std::vector<std::string> ids;for(size_t i=0;i<state.accounts.size();++i){const auto& a=state.accounts[i];ids.push_back(a.id);html+="<div class=\"ur-account\"><span>"+esc(a.email.empty()?a.id:a.email)+"</span><div class=\"dialog-hint\">Usage: "+esc(a.usage.empty()?"Unavailable":a.usage)+"</div> ";html+=a.id==state.selected?"<span>Selected</span> ":"<button data-fx-select=\""+std::to_string(i)+"\"><span>Use</span></button> ";html+="<button data-fx-remove=\""+std::to_string(i)+"\"><span>Remove</span></button></div>";}if(html.empty())html="<span class=\"dialog-hint\">No saved Firefox accounts.</span>";if(accounts->GetInnerRML()!=html){accounts->SetInnerRML(html);fx_rendered_ids=std::move(ids);}
         }
         if(auto* location=dynamic_cast<Rml::ElementFormControlSelect*>(document->GetElementById("fx-location"))){std::string html;for(const auto& item:state.locations)html+="<option value=\""+esc(item.first)+"\">"+esc(RegionUi::display(item.first,item.second))+"</option>";if(!state.location.empty() && std::none_of(state.locations.begin(),state.locations.end(),[&](const auto& item){return item.first==state.location;}))html+="<option value=\""+esc(state.location)+"\">"+esc(state.location)+" (saved location)</option>";if(html.empty())html="<option value=\"\">Auto</option>";if(fx_location_html!=html){location->RemoveAll();location->SetInnerRML(html);fx_location_html=html;fx_last_location="\001";}if(fx_last_location!=state.location){location->SetValue(state.location);fx_last_location=state.location;}}
         auto* captcha=document->GetElementById("fx-captcha-overlay");if(state.captcha && state.captcha!=fx_dismissed_captcha){captcha->SetClass("hidden",false);if(auto* image=document->GetElementById("fx-captcha-image")){std::string html="<img src=\"fcae://firefox-captcha-"+std::to_string(state.captcha)+"\" />";if(image->GetInnerRML()!=html)image->SetInnerRML(html);}}else captcha->SetClass("hidden",true);
@@ -1607,9 +1621,9 @@ public:
             std::string html; std::vector<std::string> ids;
             for(size_t i=0;i<state.accounts.size();++i) {
                 const auto& account=state.accounts[i]; ids.push_back(account.id); bool selected=account.id==state.selected;
-                html+="<div class=\"ur-account\"><span>"+esc(account.email.empty()?"URnetwork account":account.email)+"</span><div class=\"dialog-hint\">Usage: "+esc(account.usage.empty()?"Unavailable":account.usage)+"</div> <button data-ur-usage=\""+std::to_string(i)+"\">Refresh usage</button> ";
-                if(!selected)html+="<button data-ur-select=\""+std::to_string(i)+"\">Use</button> "; else html+="<span>Selected</span> ";
-                html+="<button data-ur-remove=\""+std::to_string(i)+"\">Remove</button></div>";
+                html+="<div class=\"ur-account\"><span>"+esc(account.email.empty()?"URnetwork account":account.email)+"</span><div class=\"dialog-hint\">Usage: "+esc(account.usage.empty()?"Unavailable":account.usage)+"</div> <button data-ur-usage=\""+std::to_string(i)+"\"><span>Refresh usage</span></button> ";
+                if(!selected)html+="<button data-ur-select=\""+std::to_string(i)+"\"><span>Use</span></button> "; else html+="<span>Selected</span> ";
+                html+="<button data-ur-remove=\""+std::to_string(i)+"\"><span>Remove</span></button></div>";
             }
             if(html.empty())html="<span class=\"dialog-hint\">No accounts saved.</span>";
             if(accounts->GetInnerRML()!=html){accounts->SetInnerRML(html);ur_rendered_ids=std::move(ids);}
@@ -2046,6 +2060,18 @@ private:
         // hidden selects the old combo boxes did: set the value, then switch.
         if (event.GetType() == "click") {
             Rml::Element* target = event.GetTargetElement();
+            if (Rml::Element* motion = document->GetElementById("reduce-motion-toggle")) {
+                Rml::Element* hit = target;
+                while (hit && hit != motion) hit = hit->GetParentNode();
+                if (hit == motion) {
+                    g_reduce_motion = !g_reduce_motion;
+                    motion->SetClass("on", g_reduce_motion);
+                    document->SetClass("reduce-motion", g_reduce_motion);
+                    ui_request_redraw();
+                    event.StopPropagation();
+                    return;
+                }
+            }
             std::string tid;
             for (Rml::Element* hit = target; hit && tid.empty(); hit = hit->GetParentNode()) {
                 const std::string id = hit->GetId();
@@ -3381,6 +3407,8 @@ void UpdateSponsorCard(Rml::ElementDocument* document)
     const std::string count = campaign && info.campaign_count > 1
         ? std::to_string(info.campaign_count) + " sponsors" : "";
     text(document->GetElementById("sponsor-count"), count.c_str());
+    if (Rml::Element* count_element = document->GetElementById("sponsor-count"))
+        count_element->SetClass("hidden", count.empty());
     // The same two sentences the Dear ImGui card shows when it is hovered, so
     // the two layers explain the card the same way.
     g_state.sponsor_hint = info.campaign_count > 1
@@ -3456,7 +3484,7 @@ void BuildProtocolMenu(Rml::ElementDocument* document) {
             markup += "<span class=\"protocol-ping " + Rml::String(ms < 0 ? "failed" : "ok") + "\">"
                 + Rml::String(ms < 0 ? "-1 ms" : std::to_string(ms) + " ms") + "</span>";
         markup += "</div>";
-        markup += "<div class=\"protocol-test-row\"><button data-protocol-test=\"" + Rml::String(std::to_string(i)) + "\">Test</button></div>";
+        markup += "<div class=\"protocol-test-row\"><button data-protocol-test=\"" + Rml::String(std::to_string(i)) + "\"><span>Test</span></button></div>";
         markup += "</div>";
     };
     markup += Rml::String("<div class=\"protocol-config-card") + (current == -1 ? " selected" : "") + "\"><div class=\"menu-item" + (current == -1 ? " on" : "") + "\" role=\"radio\" aria-checked=\"" + (current == -1 ? "true" : "false") + "\" data-transport=\"-1\"><span class=\"protocol-name\">Auto</span></div></div>";
@@ -3476,7 +3504,7 @@ void BuildProtocolMenu(Rml::ElementDocument* document) {
         markup += EscapeRouteName(entry.name); markup += "</span>";
         markup += "<span class=\"protocol-group-count\">" + Rml::String(std::to_string(group_configs)) + (group_configs == 1 ? " config" : " configs") + "</span></button>";
         markup += "<div class=\"protocol-group-actions\"><button data-protocol-group-test=\"" + Rml::String(std::to_string(group)) + "\"" +
-            (group_configs == 0 ? " disabled=\"disabled\"" : "") + ">Test</button></div></div>";
+            (group_configs == 0 ? " disabled=\"disabled\"" : "") + "><span>Test</span></button></div></div>";
         if (open) for (size_t i = 0; i < g_app.core_configs.size(); ++i)
             if (g_app.core_configs[i].group == (int)group) row(kCoreTransportBase + (int)i);
         markup += "</div>";
@@ -3556,7 +3584,10 @@ void UpdateTransportLine(Rml::ElementDocument* document)
                 ? Rml::String(labels.names[(size_t)hop]) : Rml::String("?");
         }
     }
-    if (line && line->GetInnerRML() != chain) line->SetInnerRML(chain);
+    // #transport-line is an inline-flex pill; RmlUi sizes raw text directly
+    // inside a flex container to zero width, so the label lives in a span.
+    const Rml::String line_markup = "<span>" + chain + "</span>";
+    if (line && line->GetInnerRML() != line_markup) line->SetInnerRML(line_markup);
     if (route_chain && route_chain->GetInnerRML() != chain) route_chain->SetInnerRML(chain);
 }
 

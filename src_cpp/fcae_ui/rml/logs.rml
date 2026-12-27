@@ -46,12 +46,12 @@
 		</div>
 
 		<div id="log-chips">
-			<span class="fchip on">All</span>
-			<span class="fchip">Info</span>
-			<span class="fchip">Warn</span>
-			<span class="fchip">Error</span>
-			<span class="fchip">Network</span>
-			<span class="fchip">Core</span>
+			<span class="fchip on"><span>All</span></span>
+			<span class="fchip"><span>Info</span></span>
+			<span class="fchip"><span>Warn</span></span>
+			<span class="fchip"><span>Error</span></span>
+			<span class="fchip"><span>Network</span></span>
+			<span class="fchip"><span>Core</span></span>
 			<div class="spacer"></div>
 			<span class="chip-side-label">Auto-scroll</span>
 			<div class="toggle on" id="auto-scroll" title="Follow new log lines" tab-index="auto"><span class="toggle-track"><span class="knob"></span></span></div>
@@ -72,11 +72,11 @@
 					<div class="log-line latest"><span class="tag lvl-info">INFO</span><span class="log-text">waiting for a session</span></div>
 				</div>
 				<div id="log-footer">
-					<div id="log-status"><span class="caption" id="log-count">0 lines</span><span class="caption" id="log-follow">following</span><span class="log-meta">UTF-8 · LF</span></div>
+					<div id="log-status"><span class="caption" id="log-count">0 lines</span><span class="caption" id="log-follow"><span>following</span></span><span class="log-meta">UTF-8 · LF</span></div>
 					<span id="log-copied"></span>
 					<div class="spacer"></div>
 					<div id="log-actions">
-						<button class="tool-button compact" id="log-jump" title="Jump to latest log line" tab-index="auto">Latest</button>
+						<button class="tool-button compact" id="log-jump" title="Jump to latest log line" tab-index="auto"><span>Latest</span></button>
 					</div>
 				</div>
 			</div>
@@ -144,6 +144,8 @@
 					<div id="connection-error-title" class="dialog-title">Connection error</div>
 					<span class="dialog-sub">The connection encountered a problem.</span>
 				</div>
+				<div class="spacer"></div>
+				<div class="icon-button icon-close" id="connection-error-x" title="Close" tab-index="auto"></div>
 			</div>
 			<div class="dialog-body">
 				<div id="connection-error-intro">The connection encountered a problem.</div>
@@ -152,7 +154,7 @@
 			</div>
 			<div class="dialog-foot">
 				<div class="spacer"></div>
-				<button id="connection-error-close" class="tool-button btn btn-primary" tab-index="auto">Close</button>
+				<button id="connection-error-close" class="tool-button btn btn-primary" tab-index="auto"><span>Close</span></button>
 			</div>
 		</div>
 	</div>
@@ -166,16 +168,18 @@
 					<div id="update-dialog-title" class="dialog-title">Update</div>
 					<span class="dialog-sub">Release status of this copy of FCAE VPN.</span>
 				</div>
+				<div class="spacer"></div>
+				<div class="icon-button icon-close" id="update-dialog-x" title="Close" tab-index="auto"></div>
 			</div>
 			<div class="dialog-body">
 				<div id="update-dialog-detail"></div>
 				<div id="update-dialog-raw" class="hidden"></div>
 			</div>
 			<div id="update-dialog-buttons" class="dialog-foot">
-				<button id="update-dialog-open" class="tool-button btn btn-primary hidden" tab-index="auto">Open</button>
-				<button id="update-dialog-retry" class="tool-button btn btn-secondary hidden" tab-index="auto">Retry</button>
+				<button id="update-dialog-open" class="tool-button btn btn-primary hidden" tab-index="auto"><span>Open</span></button>
+				<button id="update-dialog-retry" class="tool-button btn btn-secondary hidden" tab-index="auto"><span>Retry</span></button>
 				<div class="spacer"></div>
-				<button id="update-dialog-close" class="tool-button btn btn-secondary" tab-index="auto">Close</button>
+				<button id="update-dialog-close" class="tool-button btn btn-secondary" tab-index="auto"><span>Close</span></button>
 			</div>
 		</div>
 	</div>

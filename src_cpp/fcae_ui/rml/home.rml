@@ -44,7 +44,7 @@
 					<button class="btn btn-secondary transport-action" id="protocol-button" tab-index="auto" title="Choose protocol">
 						<span class="tr-icon icon-stack" aria-hidden="true"></span>
 						<span class="transport-label">Protocol</span>
-						<span class="transport-inline" id="transport-line">Direct</span>
+						<span class="transport-inline" id="transport-line"><span>Direct</span></span>
 					</button>
 				</div>
 				<button class="btn btn-secondary transport-action" id="connection-info" tab-index="auto" title="Connection details">
@@ -99,11 +99,11 @@
 						<div id="tun-stop-shape"></div>
 						<span class="tun-stop-icon-tile" aria-hidden="true"><span class="tun-stop-icon"></span></span>
 						<span id="tun-stop-label">Stop tunnel</span>
-						<span class="tun-stop-key">TUN</span>
+						<span class="tun-stop-key"><span>TUN</span></span>
 					</div>
 
 					<div class="hero-text">
-						<div class="hero-state hidden" id="hero-state">DISCONNECTED</div>
+						<div class="hero-state hidden" id="hero-state"><span>DISCONNECTED</span></div>
 						<div class="hero-title" id="hero-title">Not connected</div>
 						<div class="hero-sub" id="hero-sub">Your traffic isn't protected yet. Connect in one tap.</div>
 					</div>
@@ -123,7 +123,7 @@
 						<div class="card-head">
 							<span class="caption head-title">ACTIVE ROUTE</span>
 							<div class="spacer"></div>
-							<span class="pill-mini auto-chip">AUTO</span>
+							<span class="pill-mini auto-chip"><span>AUTO</span></span>
 						</div>
 						<div class="route-main">
 							<div class="flag-tile">
@@ -149,11 +149,11 @@
 						</div>
 						<div class="card-divider"></div>
 						<div class="route-foot">
-							<span class="tag-chip tag-accent">VLESS</span>
-							<span class="tag-chip">Reality</span>
-							<span class="tag-chip">Port 443</span>
+							<span class="tag-chip tag-accent"><span>VLESS</span></span>
+							<span class="tag-chip"><span>Reality</span></span>
+							<span class="tag-chip"><span>Port 443</span></span>
 							<div class="spacer"></div>
-							<span class="switch-link route-switch">Switch route<span class="switch-chev icon-chevron-right"></span></span>
+							<span class="switch-link route-switch"><span>Switch route</span><span class="switch-chev icon-chevron-right"></span></span>
 						</div>
 					</div>
 
@@ -176,6 +176,10 @@
 						</div>
 						<div class="net-divider card-divider"></div>
 						<div class="stat-grid">
+							<div class="stat-tile stat-row row-ping">
+								<span class="stat-label">PING</span>
+								<span class="stat-value"><span class="value" id="rtt">-</span><span class="u unit" id="rtt-unit"></span></span>
+							</div>
 							<div class="stat-tile stat-row row-download">
 								<span class="stat-label">DOWNLOAD</span>
 								<span class="stat-value v-accent"><span class="v value" id="download-rate">-</span><span class="u unit" id="download-unit"></span></span>
@@ -183,10 +187,6 @@
 							<div class="stat-tile stat-row row-upload">
 								<span class="stat-label">UPLOAD</span>
 								<span class="stat-value v-violet"><span class="v value" id="upload-rate">-</span><span class="u unit" id="upload-unit"></span></span>
-							</div>
-							<div class="stat-tile stat-row row-ping">
-								<span class="stat-label">PING</span>
-								<span class="stat-value"><span class="value" id="rtt">-</span><span class="u unit" id="rtt-unit"></span></span>
 							</div>
 							<div class="stat-tile stat-row row-uptime">
 								<span class="stat-label">UPTIME</span>
@@ -207,7 +207,7 @@
 							<div class="spacer"></div>
 							<div class="sponsor-center">
 								<a href="#" class="sponsor-link" id="sponsor-cta" title="Become a sponsor">Sponsor us</a>
-								<span class="sponsor-count" id="sponsor-count"></span>
+								<span class="sponsor-count hidden" id="sponsor-count"></span>
 							</div>
 							<span class="sponsor-cta-chev icon-chevron-right" aria-hidden="true"></span>
 						</div>
@@ -304,6 +304,8 @@
 					<div id="connection-error-title" class="dialog-title">Connection error</div>
 					<span class="dialog-sub">The connection encountered a problem.</span>
 				</div>
+				<div class="spacer"></div>
+				<div class="icon-button icon-close" id="connection-error-x" title="Close" tab-index="auto"></div>
 			</div>
 			<div class="dialog-body">
 				<div id="connection-error-intro">The connection encountered a problem.</div>
@@ -312,7 +314,7 @@
 			</div>
 			<div class="dialog-foot">
 				<div class="spacer"></div>
-				<button id="connection-error-close" class="tool-button btn btn-primary" tab-index="auto">Close</button>
+				<button id="connection-error-close" class="tool-button btn btn-primary" tab-index="auto"><span>Close</span></button>
 			</div>
 		</div>
 	</div>
@@ -327,16 +329,18 @@
 					<div id="update-dialog-title" class="dialog-title">Update</div>
 					<span class="dialog-sub">Release status of this copy of FCAE VPN.</span>
 				</div>
+				<div class="spacer"></div>
+				<div class="icon-button icon-close" id="update-dialog-x" title="Close" tab-index="auto"></div>
 			</div>
 			<div class="dialog-body">
 				<div id="update-dialog-detail"></div>
 				<div id="update-dialog-raw" class="hidden"></div>
 			</div>
 			<div id="update-dialog-buttons" class="dialog-foot">
-				<button id="update-dialog-open" class="tool-button btn btn-primary hidden" tab-index="auto">Open</button>
-				<button id="update-dialog-retry" class="tool-button btn btn-secondary hidden" tab-index="auto">Retry</button>
+				<button id="update-dialog-open" class="tool-button btn btn-primary hidden" tab-index="auto"><span>Open</span></button>
+				<button id="update-dialog-retry" class="tool-button btn btn-secondary hidden" tab-index="auto"><span>Retry</span></button>
 				<div class="spacer"></div>
-				<button id="update-dialog-close" class="tool-button btn btn-secondary" tab-index="auto">Close</button>
+				<button id="update-dialog-close" class="tool-button btn btn-secondary" tab-index="auto"><span>Close</span></button>
 			</div>
 		</div>
 	</div>

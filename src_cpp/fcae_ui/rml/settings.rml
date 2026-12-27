@@ -63,7 +63,7 @@
 				<div role="button" class="subnav-item" id="subnav-2" tab-index="auto"><span class="subnav-accent"></span><span class="subnav-icon icon-stack"></span><span class="subnav-label">Transport</span><span class="subnav-chev icon-chevron-right"></span></div>
 				<div role="button" class="subnav-item" id="subnav-3" tab-index="auto"><span class="subnav-accent"></span><span class="subnav-icon icon-route"></span><span class="subnav-label">Routing</span><span class="subnav-chev icon-chevron-right"></span></div>
 				<span class="sidebar-caption second">Core &amp; system</span>
-				<div role="button" class="subnav-item" id="subnav-4" tab-index="auto"><span class="subnav-accent"></span><span class="subnav-icon icon-cpu"></span><span class="subnav-label">Core</span><span class="subnav-badge">v1.6</span></div>
+				<div role="button" class="subnav-item" id="subnav-4" tab-index="auto"><span class="subnav-accent"></span><span class="subnav-icon icon-cpu"></span><span class="subnav-label">Core</span><span class="subnav-badge"><span>v1.6</span></span></div>
 				<div role="button" class="subnav-item" id="subnav-5" tab-index="auto"><span class="subnav-accent"></span><span class="subnav-icon icon-terminal"></span><span class="subnav-label">Diagnostics</span><span class="subnav-chev icon-chevron-right"></span></div>
 				<div role="button" class="subnav-item" id="subnav-6" tab-index="auto"><span class="subnav-accent"></span><span class="subnav-icon icon-help"></span><span class="subnav-label">About</span><span class="subnav-chev icon-chevron-right"></span></div>
 			</div>
@@ -83,7 +83,7 @@
 					<div class="s-cols app-cols">
 						<div class="app-main">
 
-							<div class="card s-card glass">
+							<div class="card s-card glass art-card">
 								<div class="s-head">
 									<span class="s-icon tile-cyan"><span class="s-glyph icon-palette"></span></span>
 									<div class="s-head-copy">
@@ -97,8 +97,8 @@
 									<div class="bg-preview">
 										<div id="bg-preview-art" class="bg-preview-art"></div>
 										<div id="bg-preview-scrim" class="bg-preview-scrim"></div>
-										<span class="mini-chip bg-preview-tag">CURRENT</span>
-										<span class="mini-chip bg-res">1920 × 1080</span>
+										<span class="mini-chip bg-preview-tag"><span>CURRENT</span></span>
+										<span class="mini-chip bg-res"><span>1920 × 1080</span></span>
 										<div class="bg-preview-copy">
 											<span class="bg-preview-name">Aurora Peaks</span>
 											<span class="bg-preview-desc">Mountain artwork · default preset</span>
@@ -115,18 +115,15 @@
 								</div>
 							</div>
 
-							<div class="card s-card glass" data-hint="Darkens the wallpaper and changes how opaque the glass panels are. The wallpaper stays visible around the interface.">
-								<div class="s-head">
-									<span class="s-icon tile-violet"><span class="s-glyph icon-moon"></span></span>
-									<div class="s-head-copy">
-										<span class="s-title">Tone &amp; transparency</span>
-										<span class="s-sub">How much artwork shows through the glass.</span>
-									</div>
+							<div class="card s-card glass tone-card" data-hint="Darkens the wallpaper and changes how opaque the glass panels are. The wallpaper stays visible around the interface.">
+								<div class="tone-head">
+									<span class="caption tone-head-title">Tone &amp; transparency</span>
 									<div class="spacer"></div>
 									<span class="live-pill"><span class="live-dot"></span><span>LIVE</span></span>
 								</div>
 								<div class="tone-row">
 									<div class="tone-top">
+										<span class="tone-ico icon-moon"></span>
 										<span class="tone-label">Image darkness</span>
 										<div class="spacer"></div>
 										<span class="tone-val slider-mirror">40%</span>
@@ -136,6 +133,7 @@
 								</div>
 								<div class="tone-row">
 									<div class="tone-top">
+										<span class="tone-ico icon-stack"></span>
 										<span class="tone-label">UI surface opacity</span>
 										<div class="spacer"></div>
 										<span class="tone-val slider-mirror">40%</span>
@@ -145,7 +143,7 @@
 								</div>
 							</div>
 
-							<div class="card s-card glass">
+							<div class="card s-card glass aurora-card">
 								<div class="s-head">
 									<span class="s-icon tile-violet"><span class="s-glyph icon-sun"></span></span>
 									<div class="s-head-copy">
@@ -153,7 +151,7 @@
 										<span class="s-sub">Slow drifting glow behind the glass.</span>
 									</div>
 									<div class="spacer"></div>
-									<span class="mini-chip">INSTANT</span>
+									<span class="mini-chip"><span>INSTANT</span></span>
 									<div class="toggle on" id="purple-wash" data-hint="The animated blue aurora glow. Turn it off for a quieter surface." data-set="purple_wash"><span class="toggle-track"><span class="knob"></span></span></div>
 								</div>
 								<div class="aurora-strip">
@@ -180,19 +178,19 @@
 										<span class="mini-logo"></span>
 										<span class="mini-name">FCAE VPN</span>
 										<div class="spacer"></div>
-										<span class="mini-update"><span class="dot"></span>Update</span>
+										<span class="mini-update"><span class="dot"></span><span>Update</span></span>
 									</div>
 									<div class="mini-hero">
 										<div class="mini-ring"></div>
 										<div class="mini-disc"><span class="mini-power"></span><span class="mini-connect">CONNECT</span></div>
-										<span class="mini-state"><span class="dot"></span>READY</span>
+										<span class="mini-state"><span class="dot"></span><span>READY</span></span>
 										<span class="mini-title">Not connected</span>
 										<span class="mini-sub">One tap to shield your traffic</span>
 									</div>
 									<div class="mini-side">
 										<div class="mini-card mini-route">
 											<span class="mini-cap">ROUTE</span>
-											<div class="mini-route-row"><span class="mini-flag">NL</span><span class="mini-route-name">Amsterdam</span></div>
+											<div class="mini-route-row"><span class="mini-flag"><span>NL</span></span><span class="mini-route-name">Amsterdam</span></div>
 											<span class="mini-route-sub">VLESS · 42 ms</span>
 											<span class="mini-ping">42 ms</span>
 										</div>
@@ -222,7 +220,7 @@
 							<div class="card s-card glass access-card" id="card-access">
 								<span class="access-title">Motion &amp; access</span>
 								<span class="access-sub">Respect system preferences.</span>
-								<div class="access-row"><span class="access-ico icon-pulse"></span><span class="access-label">Reduce motion</span><div class="spacer"></div><div class="toggle"><span class="toggle-track"><span class="knob"></span></span></div></div>
+								<div class="access-row"><span class="access-ico icon-pulse"></span><span class="access-label">Reduce motion</span><div class="spacer"></div><div class="toggle access-toggle" id="reduce-motion-toggle" data-hint="Stops the orbit and aurora loops and collapses motion to short fades."><span class="toggle-track"><span class="knob"></span></span></div></div>
 								<div class="access-row"><span class="access-ico icon-globe"></span><span class="access-label">High-contrast outlines</span><div class="spacer"></div><div class="toggle"><span class="toggle-track"><span class="knob"></span></span></div></div>
 								<span class="note">Pauses aurora drift and orbit spin.</span>
 							</div>
@@ -234,7 +232,7 @@
 				<div id="settings-1" class="setting-group hidden">
 					<div class="s-cols conn-cols">
 						<div class="conn-left">
-							<div class="card s-card glass">
+							<div class="card s-card glass outbound-card" id="card-outbound">
 								<div class="s-head">
 									<span class="s-icon tile-cyan"><span class="s-glyph icon-globe"></span></span>
 									<div class="s-head-copy">
@@ -251,7 +249,7 @@
 								<div class="row toggle-row"><div class="row-copy"><span class="label">LAN sharing</span><span class="row-sub">Lets other devices on your network use this session's proxies.</span></div><div class="toggle" data-hint="Lets other devices on your network use this session's proxies." data-set="lan_sharing"><span class="toggle-track"><span class="knob"></span></span></div></div>
 							</div>
 
-							<div class="card s-card glass">
+							<div class="card s-card glass proxy-card" id="card-proxy">
 								<div class="s-head">
 									<span class="s-icon tile-indigo"><span class="s-glyph icon-link"></span></span>
 									<div class="s-head-copy">
@@ -259,11 +257,11 @@
 										<span class="s-sub">Optional extra hop before the selected protocol.</span>
 									</div>
 									<div class="spacer"></div>
-									<span class="mini-chip">OPTIONAL</span>
+									<span class="mini-chip"><span>OPTIONAL</span></span>
 								</div>
 								<div class="proxy-row">
 									<input type="text" class="text-field wide proxy-input mono" data-set="upstream_proxy" placeholder="socks5://host:port" />
-									<span class="valid-pill" id="proxy-valid"><span class="valid-dot"></span>VALID</span>
+									<span class="valid-pill" id="proxy-valid"><span class="valid-dot"></span><span>VALID</span></span>
 								</div>
 								<div class="proxy-notes">
 									<span class="note" data-hint="Left empty, traffic leaves through the selected protocol only.">Leave empty to connect straight through the selected protocol.</span>
@@ -275,7 +273,7 @@
 						</div>
 
 						<div class="conn-right">
-							<div class="card s-card glass">
+							<div class="card s-card glass updates-card" id="card-updates">
 								<div class="s-head">
 									<span class="s-icon tile-amber"><span class="s-glyph icon-refresh"></span></span>
 									<div class="s-head-copy">
@@ -293,7 +291,7 @@
 								</div>
 							</div>
 
-							<div class="card s-card glass">
+							<div class="card s-card glass startup-card" id="card-startup">
 								<div class="s-head">
 									<span class="s-icon tile-violet"><span class="s-glyph icon-sliders"></span></span>
 									<div class="s-head-copy">
@@ -324,7 +322,7 @@
 				<div id="settings-2" class="setting-group hidden">
 					<div class="s-cols s-cols-asym">
 						<div class="s-stack">
-							<div class="card s-card glass">
+							<div class="card s-card glass tun-card" id="card-tun">
 								<div class="s-head">
 									<span class="s-icon tile-cyan"><span class="s-glyph icon-stack"></span></span>
 									<div class="s-head-copy">
@@ -343,7 +341,7 @@
 								<div class="row toggle-row"><div class="row-copy"><span class="label">Exclude private IPs</span><span class="row-sub">Keeps LAN traffic off the tunnel.</span></div><div class="toggle" data-hint="Keeps traffic to your own network -- printers, routers, other machines at home -- off the tunnel." data-set="tun_exclude_private"><span class="toggle-track"><span class="knob"></span></span></div></div>
 							</div>
 
-							<div class="card s-card glass">
+							<div class="card s-card glass dns-card" id="card-dns">
 								<div class="s-head">
 									<span class="s-icon tile-mint"><span class="s-glyph icon-shield-check"></span></span>
 									<div class="s-head-copy">
@@ -370,7 +368,7 @@
 						</div>
 
 						<div class="s-stack">
-							<div class="card s-card glass">
+							<div class="card s-card glass mtu-card" id="card-mtu">
 								<div class="s-head">
 									<span class="s-icon tile-blue"><span class="s-glyph icon-sliders"></span></span>
 									<div class="s-head-copy">
@@ -409,7 +407,7 @@
 										<span class="s-sub">Measure before you connect.</span>
 									</div>
 									<div class="spacer"></div>
-									<span class="mini-chip">IDLE</span>
+									<span class="mini-chip"><span>IDLE</span></span>
 								</div>
 								<span class="note">Runs the same probe as Test All in the protocol dialog.</span>
 								<div class="test-actions">
@@ -446,8 +444,8 @@
 										<span class="s-sub">Choose destinations and apps that skip the tunnel.</span>
 									</div>
 								</div>
-								<div class="row"><div class="row-copy"><span class="label">Destination split tunneling</span><span class="row-sub">Send matching destinations outside the tunnel.</span></div><button class="tool-button" id="destination-open" tab-index="auto">Add destination</button></div>
-								<div class="row"><div class="row-copy"><span class="label">Per-app split tunneling</span><span class="row-sub">Choose which apps use the tunnel.</span></div><button class="tool-button" id="app-route-open" tab-index="auto">Select apps</button></div>
+								<div class="row"><div class="row-copy"><span class="label">Destination split tunneling</span><span class="row-sub">Send matching destinations outside the tunnel.</span></div><button class="tool-button" id="destination-open" tab-index="auto"><span>Add destination</span></button></div>
+								<div class="row"><div class="row-copy"><span class="label">Per-app split tunneling</span><span class="row-sub">Choose which apps use the tunnel.</span></div><button class="tool-button" id="app-route-open" tab-index="auto"><span>Select apps</span></button></div>
 								<span class="note">Destination rules are matched before per-app rules; both open in their own dialog.</span>
 							</div>
 						</div>
@@ -462,10 +460,10 @@
 									</div>
 								</div>
 								<span class="eval-cap">First match wins for each connection.</span>
-								<div class="eval-step"><span class="eval-num mint">1</span><span class="eval-label">Inline rules</span><span class="eval-tag plain">direct / proxy / block</span></div>
-								<div class="eval-step"><span class="eval-num violet">2</span><span class="eval-label">Destination rules</span><span class="eval-tag pill violet">EXCLUDE</span></div>
-								<div class="eval-step"><span class="eval-num cyan">3</span><span class="eval-label">Per-app rules</span><span class="eval-tag pill cyan">BYPASS</span></div>
-								<div class="eval-step"><span class="eval-num sky">4</span><span class="eval-label">Default route</span><span class="eval-tag pill sky">TUNNEL</span></div>
+								<div class="eval-step"><span class="eval-num mint"><span>1</span></span><span class="eval-label">Inline rules</span><span class="eval-tag plain"><span>direct / proxy / block</span></span></div>
+								<div class="eval-step"><span class="eval-num violet"><span>2</span></span><span class="eval-label">Destination rules</span><span class="eval-tag pill violet"><span>EXCLUDE</span></span></div>
+								<div class="eval-step"><span class="eval-num cyan"><span>3</span></span><span class="eval-label">Per-app rules</span><span class="eval-tag pill cyan"><span>BYPASS</span></span></div>
+								<div class="eval-step"><span class="eval-num sky"><span>4</span></span><span class="eval-label">Default route</span><span class="eval-tag pill sky"><span>TUNNEL</span></span></div>
 							</div>
 						</div>
 					</div>
@@ -484,11 +482,11 @@
 							<option value="4">URnetwork</option>
 						</select>
 						<div class="core-provider-nav">
-							<div role="button" class="core-provider selected" id="core-provider-0" tab-index="auto">Aether</div>
-							<div role="button" class="core-provider" id="core-provider-1" tab-index="auto">Psiphon</div>
-							<div role="button" class="core-provider" id="core-provider-2" tab-index="auto">Xray · sing-box · Mihomo</div>
-							<div role="button" class="core-provider" id="core-provider-3" tab-index="auto">Firefox</div>
-							<div role="button" class="core-provider" id="core-provider-4" tab-index="auto">URnetwork</div>
+							<div role="button" class="core-provider selected" id="core-provider-0" tab-index="auto"><span>Aether</span></div>
+							<div role="button" class="core-provider" id="core-provider-1" tab-index="auto"><span>Psiphon</span></div>
+							<div role="button" class="core-provider" id="core-provider-2" tab-index="auto"><span>Xray · sing-box · Mihomo</span></div>
+							<div role="button" class="core-provider" id="core-provider-3" tab-index="auto"><span>Firefox</span></div>
+							<div role="button" class="core-provider" id="core-provider-4" tab-index="auto"><span>URnetwork</span></div>
 						</div>
 					</div>
 
@@ -504,12 +502,12 @@
 									<option value="4">Obfuscation</option>
 									<option value="5">Scanner</option>
 								</select>
-								<button class="achip selected" id="achip-0" tab-index="auto">Aether</button>
-								<button class="achip" id="achip-1" tab-index="auto">Routes</button>
-								<button class="achip" id="achip-2" tab-index="auto">Tor</button>
-								<button class="achip" id="achip-3" tab-index="auto">Zero Trust</button>
-								<button class="achip" id="achip-4" tab-index="auto">Obfuscation</button>
-								<button class="achip" id="achip-5" tab-index="auto">Scanner</button>
+								<button class="achip selected" id="achip-0" tab-index="auto"><span>Aether</span></button>
+								<button class="achip" id="achip-1" tab-index="auto"><span>Routes</span></button>
+								<button class="achip" id="achip-2" tab-index="auto"><span>Tor</span></button>
+								<button class="achip" id="achip-3" tab-index="auto"><span>Zero Trust</span></button>
+								<button class="achip" id="achip-4" tab-index="auto"><span>Obfuscation</span></button>
+								<button class="achip" id="achip-5" tab-index="auto"><span>Scanner</span></button>
 							</div>
 						</div>
 
@@ -525,7 +523,7 @@
 												<span class="s-sub">WARP / MASQUE transport and handshake.</span>
 											</div>
 											<div class="spacer"></div>
-											<span class="mini-chip accent">AETHER</span>
+											<span class="mini-chip accent"><span>AETHER</span></span>
 										</div>
 										<div class="row"><div class="row-copy"><span class="label">Performance profile</span><span class="row-sub">Auto balances CPU and throughput.</span></div><select class="text-field wide conn-select" data-set="sys_profile" aria-label="Performance profile"><option value="0">Auto</option><option value="1">Low</option><option value="2">Medium</option><option value="3">High</option></select></div>
 										<div class="row"><div class="row-copy"><span class="label">Engine log level</span><span class="row-sub">Info · routes &amp; handshakes</span></div><select class="text-field wide conn-select" data-set="engine_log" aria-label="Engine log level"><option value="0">Off</option><option value="1">Error</option><option value="2">Warn</option><option value="3">Info</option><option value="4">Debug</option><option value="5">Trace</option></select></div>
@@ -725,7 +723,7 @@
 										<span class="s-sub">Transport and region selection for the Psiphon core.</span>
 									</div>
 									<div class="spacer"></div>
-									<span class="mini-chip accent">PSIPHON</span>
+									<span class="mini-chip accent"><span>PSIPHON</span></span>
 								</div>
 								<div class="row"><span class="label">Transport</span><select class="text-field wide" data-set="psiphon_transport" aria-label="Psiphon transport"><option value="0">Auto</option><option value="1">SSH</option><option value="2">OSSH</option><option value="3">TLS-OSSH</option><option value="4">SHADOWSOCKS-OSSH</option><option value="5">QUIC-OSSH</option><option value="6">UNFRONTED-MEEK</option><option value="7">UNFRONTED-MEEK-HTTPS</option><option value="8">UNFRONTED-MEEK-TICKET</option><option value="9">FRONTED-MEEK</option><option value="10">FRONTED-MEEK-HTTP</option><option value="11">FRONTED-MEEK-QUIC</option><option value="12">CONJURE</option><option value="13">INPROXY-SSH</option><option value="14">INPROXY-OSSH</option><option value="15">INPROXY-TLS-OSSH</option><option value="16">INPROXY-SHADOWSOCKS</option><option value="17">INPROXY-QUIC-OSSH</option><option value="18">INPROXY-UNFRONTED-MEEK</option><option value="19">INPROXY-UNFRONTED-HTTPS</option><option value="20">INPROXY-UNFRONTED-TICKET</option><option value="21">INPROXY-FRONTED-MEEK</option><option value="22">INPROXY-FRONTED-HTTP</option><option value="23">INPROXY-FRONTED-QUIC</option></select></div>
 								<div class="row"><span class="label">Available region</span><select id="psiphon-regions" class="text-field wide" data-set="psiphon_region" aria-label="Available Psiphon region"><option value="">Auto</option></select></div>
@@ -760,7 +758,7 @@
 							</div>
 							<div class="row">
 								<span class="label">Saved configs, listeners and subscription groups</span>
-								<button class="tool-button primary" id="core-config-open" tab-index="auto">Saved configs</button>
+								<button class="tool-button primary" id="core-config-open" tab-index="auto"><span>Saved configs</span></button>
 							</div>
 							<span class="note">Open the config library to add share links or native configs, import subscription URLs, test configs, and set local listeners and the core log level.</span>
 						</div>
@@ -777,9 +775,9 @@
 										<span class="s-sub">Accounts, location and relay URL.</span>
 									</div>
 									<div class="spacer"></div>
-									<button class="tool-button" id="fx-open" title="Firefox IP Protection settings" tab-index="auto">Firefox settings</button>
+									<button class="tool-button" id="fx-open" title="Firefox IP Protection settings" tab-index="auto"><span>Firefox settings</span></button>
 								</div>
-								<div class="row"><span class="label">Firefox relay URL</span><input type="text" class="text-field wide" id="firefox-relay-url" placeholder="Optional HTTP or HTTPS URL" /><button class="tool-button" id="firefox-relay-save" tab-index="auto">Save</button></div>
+								<div class="row"><span class="label">Firefox relay URL</span><input type="text" class="text-field wide" id="firefox-relay-url" placeholder="Optional HTTP or HTTPS URL" /><button class="tool-button" id="firefox-relay-save" tab-index="auto"><span>Save</span></button></div>
 								<span id="firefox-relay-message" class="note"></span>
 								<div class="row"><span class="label">Firefox server override</span><input type="text" class="text-field wide" data-set="firefox_server" placeholder="Optional proxy host:port" /></div>
 								<div class="row"><span class="label">Firefox transport</span><select class="text-field wide" data-set="firefox_transport" aria-label="Firefox transport"><option value="0">Auto</option><option value="1">HTTP/2</option><option value="2">HTTP/1.1</option><option value="3">HTTP/3</option></select></div>
@@ -811,7 +809,7 @@
 										<span class="s-sub">Accounts and location for the URnetwork core.</span>
 									</div>
 									<div class="spacer"></div>
-									<button class="tool-button" id="ur-open" tab-index="auto">URnetwork settings</button>
+									<button class="tool-button" id="ur-open" tab-index="auto"><span>URnetwork settings</span></button>
 								</div>
 								<div class="row"><span class="label">URnetwork log level</span><select class="text-field wide" data-set="urnetwork_log" aria-label="URnetwork log level"><option value="0">Silent</option><option value="1">Error</option><option value="2">Warning</option><option value="3">Info</option><option value="4">Debug</option></select></div>
 								<span class="note">Choose a region, transport and account in the URnetwork dialog. Local listeners can also be enabled below.</span>
@@ -925,7 +923,7 @@
 									<div class="about-brand-copy">
 										<span class="about-name">FCAE VPN</span>
 										<span class="about-theme">Aurora Orbit · RmlUi</span>
-										<span class="mini-chip accent about-ver">v1.6.0 · STABLE</span>
+										<span class="mini-chip accent about-ver"><span>v1.6.0 · STABLE</span></span>
 										<span class="about-desc">A privacy-first multi-protocol VPN client with a Rust core and a fully redesigned RmlUi interface.</span>
 									</div>
 								</div>
@@ -981,12 +979,12 @@
 										<span class="s-sub">Sponsors keep development independent.</span>
 									</div>
 									<div class="spacer"></div>
-									<span class="mini-chip">SPONSOR</span>
+									<span class="mini-chip"><span>SPONSOR</span></span>
 								</div>
 								<div class="support-strip">
 									<span class="support-title">Your brand here</span>
 									<span class="support-sub">Reach privacy-minded users on every connect.</span>
-									<span class="support-cta">Sponsor us <span class="icon-chevron-right"></span></span>
+									<span class="support-cta"><span>Sponsor us</span><span class="icon-chevron-right"></span></span>
 								</div>
 								<span class="note">Sponsor cards can carry their own image, colour, audio and click-through link.</span>
 							</div>
@@ -994,7 +992,7 @@
 							<div class="card s-card glass built-card">
 								<span class="caption">Built with</span>
 								<div class="built-pills">
-									<span class="mini-chip plain">RmlUi</span><span class="mini-chip plain">Rust</span><span class="mini-chip plain">Dear ImGui</span><span class="mini-chip plain">OpenSSL</span>
+									<span class="mini-chip plain"><span>RmlUi</span></span><span class="mini-chip plain"><span>Rust</span></span><span class="mini-chip plain"><span>Dear ImGui</span></span><span class="mini-chip plain"><span>OpenSSL</span></span>
 								</div>
 							</div>
 						</div>
@@ -1038,12 +1036,12 @@
 		</div>
 		<div class="account-body dialog-body" id="destination-body">
 			<div class="card glass tight">
-				<div class="row"><span class="label">Mode</span><select class="text-field wide" id="destination-mode"><option value="0">Off</option><option value="1">Include only</option><option value="2">Exclude matches</option></select><button class="tool-button" id="destination-mode-save" tab-index="auto">Apply mode</button></div>
+				<div class="row"><span class="label">Mode</span><select class="text-field wide" id="destination-mode"><option value="0">Off</option><option value="1">Include only</option><option value="2">Exclude matches</option></select><button class="tool-button" id="destination-mode-save" tab-index="auto"><span>Apply mode</span></button></div>
 				<div class="row"><span class="label">Rule type</span><select class="text-field wide" id="destination-kind"><option value="ip">IP / CIDR</option><option value="domain">Domain / wildcard</option><option value="port">Port only</option></select></div>
 				<div class="row" id="destination-target-row"><span class="label">Target</span><input class="text-field wide" type="text" id="destination-target" placeholder="IP address, CIDR, or domain" /></div>
 				<div class="row"><span class="label">Ports</span><input class="text-field wide" type="text" id="destination-ports" placeholder="Empty for all ports; e.g. 443,8000-8080" /></div>
 				<div class="row"><span class="label">Protocol</span><select class="text-field wide" id="destination-protocol"><option value="both">TCP + UDP</option><option value="tcp">TCP</option><option value="udp">UDP</option></select></div>
-				<div class="row"><button class="tool-button primary" id="destination-save" tab-index="auto">Add rule</button><button class="tool-button hidden" id="destination-cancel" tab-index="auto">Cancel edit</button><span class="note" id="destination-message"></span></div>
+				<div class="row"><button class="tool-button primary" id="destination-save" tab-index="auto"><span>Add rule</span></button><button class="tool-button hidden" id="destination-cancel" tab-index="auto"><span>Cancel edit</span></button><span class="note" id="destination-message"></span></div>
 				<div class="dialog-list" id="destination-rules"></div>
 			</div>
 		</div>
@@ -1067,15 +1065,15 @@
 			<div class="core-editor-label">Split tunneling</div>
 			<div id="app-route-draft" class="dialog-hint hidden">App-selection draft only. This does not enforce routing on iOS.</div>
 			<select id="app-route-mode" class="text-field wide"><option value="0">Off</option><option value="1">Only selected apps</option><option value="2">Bypass selected apps</option></select>
-			<div class="ur-actions"><button class="tool-button" id="app-route-apply" tab-index="auto">Apply mode</button><button class="tool-button" id="app-route-refresh" tab-index="auto">Refresh apps</button></div>
+			<div class="ur-actions"><button class="tool-button" id="app-route-apply" tab-index="auto"><span>Apply mode</span></button><button class="tool-button" id="app-route-refresh" tab-index="auto"><span>Refresh apps</span></button></div>
 			<div id="app-route-message" class="dialog-hint"></div>
-			<div id="app-route-android" class="ur-actions hidden"><button class="tool-button" id="app-route-tile" tab-index="auto">Quick Settings tile</button><button class="tool-button" id="app-route-widgets" tab-index="auto">Home-screen widgets</button></div>
+			<div id="app-route-android" class="ur-actions hidden"><button class="tool-button" id="app-route-tile" tab-index="auto"><span>Quick Settings tile</span></button><button class="tool-button" id="app-route-widgets" tab-index="auto"><span>Home-screen widgets</span></button></div>
 			<div class="core-editor-label">Search applications</div>
 			<input id="app-route-search" type="text" class="text-field wide" placeholder="Search applications" />
 			<div id="app-route-manual" class="hidden">
 				<div class="core-editor-label">Add application identifier</div>
 				<input id="app-route-id" type="text" class="text-field wide" />
-				<div class="ur-actions"><button class="tool-button" id="app-route-add" tab-index="auto">Add application</button></div>
+				<div class="ur-actions"><button class="tool-button" id="app-route-add" tab-index="auto"><span>Add application</span></button></div>
 			</div>
 			<div id="app-route-list" class="dialog-list"></div>
 		</div>
@@ -1098,10 +1096,10 @@
 		<div class="account-body dialog-body">
 			<div class="core-editor-label">Location</div>
 			<select id="fx-location" class="text-field wide"></select>
-			<div class="ur-actions"><button class="tool-button" id="fx-location-save" tab-index="auto">Save location</button></div>
+			<div class="ur-actions"><button class="tool-button" id="fx-location-save" tab-index="auto"><span>Save location</span></button></div>
 			<div class="core-editor-label">Accounts</div>
 			<div id="fx-accounts" class="dialog-list"></div>
-			<div class="ur-actions"><button class="tool-button" id="fx-add" tab-index="auto">Add new account</button><button class="tool-button" id="fx-signup" tab-index="auto">Create account</button><button class="tool-button" id="fx-continue" tab-index="auto">Continue verification</button><button class="tool-button" id="fx-captcha-continue" tab-index="auto">Continue CAPTCHA</button></div>
+			<div class="ur-actions"><button class="tool-button" id="fx-add" tab-index="auto"><span>Add new account</span></button><button class="tool-button" id="fx-signup" tab-index="auto"><span>Create account</span></button><button class="tool-button" id="fx-continue" tab-index="auto"><span>Continue verification</span></button><button class="tool-button" id="fx-captcha-continue" tab-index="auto"><span>Continue CAPTCHA</span></button></div>
 			<div id="fx-status" class="dialog-hint"></div>
 		</div>
 	</div>
@@ -1124,7 +1122,7 @@
 			<input id="fx-email" type="text" class="text-field wide" />
 			<div class="core-editor-label">Password</div>
 			<input id="fx-password" type="password" class="text-field wide" />
-			<div class="ur-actions"><button class="tool-button primary" id="fx-login" tab-index="auto">Sign in</button></div>
+			<div class="ur-actions"><button class="tool-button primary" id="fx-login" tab-index="auto"><span>Sign in</span></button></div>
 			<div id="fx-login-status" class="dialog-hint"></div>
 		</div>
 	</div>
@@ -1145,7 +1143,7 @@
 		<div class="account-body dialog-body">
 			<p id="fx-verify-help">Enter your verification code.</p>
 			<input id="fx-code" type="password" class="text-field wide" placeholder="Verification code" />
-			<div class="ur-actions"><button class="tool-button primary" id="fx-verify" tab-index="auto">Verify / Continue</button><button class="tool-button" id="fx-resend" tab-index="auto">Resend code</button><button class="tool-button" id="fx-cancel-verification" tab-index="auto">Cancel sign-in</button></div>
+			<div class="ur-actions"><button class="tool-button primary" id="fx-verify" tab-index="auto"><span>Verify / Continue</span></button><button class="tool-button" id="fx-resend" tab-index="auto"><span>Resend code</span></button><button class="tool-button" id="fx-cancel-verification" tab-index="auto"><span>Cancel sign-in</span></button></div>
 			<div id="fx-verify-status" class="dialog-hint"></div>
 		</div>
 	</div>
@@ -1167,7 +1165,7 @@
 			<div id="fx-captcha-image"></div>
 			<div class="core-editor-label">CAPTCHA answer</div>
 			<input id="fx-captcha-answer" type="text" class="text-field wide" />
-			<div class="ur-actions"><button class="tool-button primary" id="fx-captcha-submit" tab-index="auto">Submit answer</button></div>
+			<div class="ur-actions"><button class="tool-button primary" id="fx-captcha-submit" tab-index="auto"><span>Submit answer</span></button></div>
 			<div id="fx-captcha-status" class="dialog-hint"></div>
 		</div>
 	</div>
@@ -1197,10 +1195,10 @@
 				<option value="dns">DNS</option>
 				<option value="dnspump">DNS pump</option>
 			</select>
-			<div class="ur-actions"><button class="tool-button" id="ur-save" tab-index="auto">Save settings</button><button class="tool-button" id="ur-refresh" tab-index="auto">Refresh locations</button></div>
+			<div class="ur-actions"><button class="tool-button" id="ur-save" tab-index="auto"><span>Save settings</span></button><button class="tool-button" id="ur-refresh" tab-index="auto"><span>Refresh locations</span></button></div>
 			<div class="core-editor-label">Accounts</div>
 			<div id="ur-accounts" class="dialog-list"></div>
-			<div class="ur-actions"><button class="tool-button" id="ur-add" tab-index="auto">Add new account</button><button class="tool-button" id="ur-signup" tab-index="auto">Create account</button><button class="tool-button" id="ur-continue" tab-index="auto">Continue verification</button></div>
+			<div class="ur-actions"><button class="tool-button" id="ur-add" tab-index="auto"><span>Add new account</span></button><button class="tool-button" id="ur-signup" tab-index="auto"><span>Create account</span></button><button class="tool-button" id="ur-continue" tab-index="auto"><span>Continue verification</span></button></div>
 			<div id="ur-status" class="dialog-hint"></div>
 		</div>
 	</div>
@@ -1223,10 +1221,10 @@
 			<input class="text-field wide" id="ur-email" type="text" placeholder="Email" />
 			<div class="core-editor-label">Password (optional)</div>
 			<input class="text-field wide" id="ur-password" type="password" placeholder="Leave empty to receive a code" />
-			<div class="ur-actions"><button class="tool-button primary" id="ur-login" tab-index="auto">Sign in / Email code</button></div>
+			<div class="ur-actions"><button class="tool-button primary" id="ur-login" tab-index="auto"><span>Sign in / Email code</span></button></div>
 			<div class="core-editor-label">Authorization code</div>
 			<input class="text-field wide" id="ur-auth-code" type="password" placeholder="Code or authorization link" />
-			<div class="ur-actions"><button class="tool-button" id="ur-code-login" title="Sign in with authorization code" tab-index="auto">Use code</button></div>
+			<div class="ur-actions"><button class="tool-button" id="ur-code-login" title="Sign in with authorization code" tab-index="auto"><span>Use code</span></button></div>
 			<div id="ur-login-status" class="dialog-hint"></div>
 		</div>
 	</div>
@@ -1247,7 +1245,7 @@
 		<div class="account-body dialog-body">
 			<p>Enter the code sent to your email.</p>
 			<input class="text-field wide" id="ur-code" type="password" placeholder="Verification code" />
-			<div class="ur-actions"><button class="tool-button primary" id="ur-verify" tab-index="auto">Verify</button><button class="tool-button" id="ur-resend" tab-index="auto">Resend code</button></div>
+			<div class="ur-actions"><button class="tool-button primary" id="ur-verify" tab-index="auto"><span>Verify</span></button><button class="tool-button" id="ur-resend" tab-index="auto"><span>Resend code</span></button></div>
 			<div id="ur-verify-status" class="dialog-hint"></div>
 		</div>
 	</div>
@@ -1267,8 +1265,8 @@
 			<div class="icon-button icon-close" id="core-config-close" title="Close" tab-index="auto"></div>
 		</div>
 		<div class="core-tabs">
-			<button class="seg-item selected" id="core-tab-saved" tab-index="auto">Saved configs</button>
-			<button class="seg-item" id="core-tab-listeners" tab-index="auto">Listeners</button>
+			<button class="seg-item selected" id="core-tab-saved" tab-index="auto"><span>Saved configs</span></button>
+			<button class="seg-item" id="core-tab-listeners" tab-index="auto"><span>Listeners</span></button>
 		</div>
 		<div id="core-library-page" class="core-page">
 			<div id="core-config-list"></div>
@@ -1294,7 +1292,7 @@
 			<div class="core-editor-label">Share link or native config</div>
 			<textarea id="core-editor-text" class="text-field"></textarea>
 			<div id="core-editor-error" class="dialog-hint validation-error"></div>
-			<div class="core-config-actions"><button class="tool-button primary" id="core-editor-save" tab-index="auto">Save</button><button class="tool-button" id="core-editor-cancel" tab-index="auto">Cancel</button></div>
+			<div class="core-config-actions"><button class="tool-button primary" id="core-editor-save" tab-index="auto"><span>Save</span></button><button class="tool-button" id="core-editor-cancel" tab-index="auto"><span>Cancel</span></button></div>
 		</div>
 		<div id="core-import-page" class="core-page hidden">
 			<div class="core-editor-label">Subscription URL</div>
@@ -1303,18 +1301,18 @@
 			<input type="text" id="core-import-name" class="text-field wide" placeholder="Named after the subscription when empty" />
 			<div id="core-import-error" class="dialog-hint validation-error"></div>
 			<div class="dialog-hint">Import a subscription or refresh an existing URL.</div>
-			<div class="core-config-actions"><button class="tool-button primary" id="core-import-submit" tab-index="auto">Import</button><button class="tool-button" id="core-group-save" tab-index="auto">Save</button><button class="tool-button danger" id="core-group-remove" tab-index="auto">Remove group</button><button class="tool-button" id="core-import-cancel" tab-index="auto">Cancel</button></div>
+			<div class="core-config-actions"><button class="tool-button primary" id="core-import-submit" tab-index="auto"><span>Import</span></button><button class="tool-button" id="core-group-save" tab-index="auto"><span>Save</span></button><button class="tool-button danger" id="core-group-remove" tab-index="auto"><span>Remove group</span></button><button class="tool-button" id="core-import-cancel" tab-index="auto"><span>Cancel</span></button></div>
 			<div id="core-group-confirm" class="hidden">
 				<div class="dialog-hint">Remove this group and all its configs?</div>
-				<div class="core-config-actions"><button class="tool-button danger" id="core-group-confirm-remove" tab-index="auto">Remove group and configs</button><button class="tool-button" id="core-group-confirm-cancel" tab-index="auto">Cancel</button></div>
+				<div class="core-config-actions"><button class="tool-button danger" id="core-group-confirm-remove" tab-index="auto"><span>Remove group and configs</span></button><button class="tool-button" id="core-group-confirm-cancel" tab-index="auto"><span>Cancel</span></button></div>
 			</div>
 		</div>
 		<div id="core-test-status" class="dialog-hint hidden"></div>
 		<div class="core-dialog-footer dialog-foot">
-			<button class="tool-button core-library-action" id="core-test-all" tab-index="auto">Test All</button>
-			<button class="tool-button core-library-action" id="core-add" tab-index="auto">+ Add config</button>
-			<button class="tool-button core-library-action" id="core-paste" tab-index="auto">+ Paste</button>
-			<button class="tool-button core-library-action" id="core-import" tab-index="auto">+ Import URL</button>
+			<button class="tool-button core-library-action" id="core-test-all" tab-index="auto"><span>Test All</span></button>
+			<button class="tool-button core-library-action" id="core-add" tab-index="auto"><span>+ Add config</span></button>
+			<button class="tool-button core-library-action" id="core-paste" tab-index="auto"><span>+ Paste</span></button>
+			<button class="tool-button core-library-action" id="core-import" tab-index="auto"><span>+ Import URL</span></button>
 		</div>
 	</div>
 </div>
@@ -1329,6 +1327,8 @@
 				<span id="connection-error-title" class="dialog-title">Connection error</span>
 				<span class="dialog-sub">The connection encountered a problem.</span>
 			</div>
+				<div class="spacer"></div>
+				<div class="icon-button icon-close" id="connection-error-x" title="Close" tab-index="auto"></div>
 		</div>
 		<div class="dialog-body">
 			<div id="connection-error-intro">The connection encountered a problem.</div>
@@ -1337,7 +1337,7 @@
 		</div>
 		<div class="dialog-foot">
 			<div class="spacer"></div>
-			<button id="connection-error-close" class="tool-button primary" tab-index="auto">Close</button>
+			<button id="connection-error-close" class="tool-button primary" tab-index="auto"><span>Close</span></button>
 		</div>
 	</div>
 </div>
@@ -1352,16 +1352,18 @@
 				<span id="update-dialog-title" class="dialog-title">Update</span>
 				<span class="dialog-sub">Release status of this copy of FCAE VPN.</span>
 			</div>
+				<div class="spacer"></div>
+				<div class="icon-button icon-close" id="update-dialog-x" title="Close" tab-index="auto"></div>
 		</div>
 		<div class="dialog-body">
 			<div id="update-dialog-detail"></div>
 			<div id="update-dialog-raw" class="hidden"></div>
 		</div>
 		<div id="update-dialog-buttons" class="dialog-foot">
-			<button id="update-dialog-open" class="tool-button primary hidden" tab-index="auto">Open</button>
-			<button id="update-dialog-retry" class="tool-button secondary hidden" tab-index="auto">Retry</button>
+			<button id="update-dialog-open" class="tool-button primary hidden" tab-index="auto"><span>Open</span></button>
+			<button id="update-dialog-retry" class="tool-button secondary hidden" tab-index="auto"><span>Retry</span></button>
 			<div class="spacer"></div>
-			<button id="update-dialog-close" class="tool-button" tab-index="auto">Close</button>
+			<button id="update-dialog-close" class="tool-button" tab-index="auto"><span>Close</span></button>
 		</div>
 	</div>
 </div>
