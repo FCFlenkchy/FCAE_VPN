@@ -844,12 +844,13 @@ public:
         glBindTexture(GL_TEXTURE_2D, id);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, dimensions.x, dimensions.y, 0,
                      GL_RGBA, GL_UNSIGNED_BYTE, source.data());
-        // A full mip chain: the pages' icons are baked at 112px and drawn as
-        // small as 14dp, and without mip levels that downscale samples every
-        // eighth texel and shimmers. Text is drawn 1:1, where mip 0 wins and
-        // nothing changes.
-        glGenerateMipmap(GL_TEXTURE_2D);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        // Plain bilinear, no mip chain: GenerateTexture serves RmlUi's font
+        // atlas as well as the page artwork, and mip-filtering an atlas bleeds
+        // each glyph's ink across its cell -- at a 0.4 blend that is a grey
+        // block behind every letter. A 2x downscale of the disc reads smooth
+        // under bilinear anyway; the chain belongs to the headless host, which
+        // knows which textures are artwork.
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);

@@ -83,8 +83,8 @@
 						<div class="orbit-arc a" aria-hidden="true"></div>
 						<div class="orbit-arc b" aria-hidden="true"></div>
 						<div class="orbit-arc inner" aria-hidden="true"></div>
-						<span class="satellite s1" aria-hidden="true"></span>
-						<span class="satellite s2" aria-hidden="true"></span>
+						<div class="orbit-dot o1" aria-hidden="true"><span class="satellite s1"></span></div>
+						<div class="orbit-dot o2" aria-hidden="true"><span class="satellite s2"></span></div>
 						<div class="progress-arc hidden" aria-hidden="true"></div>
 						<div class="portal-ring-rim" aria-hidden="true"></div>
 						<div id="connect-hex" class="portal-disc go" tab-index="auto" title="Connect">
