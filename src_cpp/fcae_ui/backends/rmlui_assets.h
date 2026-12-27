@@ -4,6 +4,7 @@
 // to its own API's texture type. Animated sponsor slots remain backend-owned.
 #include "fcae_logo.h"
 #include "fcae_ui/rml/fcae_icons.h"
+#include "fcae_ui/rml/fcae_portal.h"
 #include "fcae.h"
 #include "ui_render.h"
 #include "mountain_png.h"
@@ -107,7 +108,11 @@ inline bool load(const std::string& source, Image& out) {
         {"fcae://icon/moon",fcae_icons::kMoon}, {"fcae://icon/sun",fcae_icons::kSun},
         {"fcae://icon/plus",fcae_icons::kPlus}, {"fcae://icon/check",fcae_icons::kCheck},
         {"fcae://icon/terminal",fcae_icons::kTerminal}, {"fcae://icon/palette",fcae_icons::kPalette},
-        {"fcae://icon/wrench",fcae_icons::kWrench}, {"fcae://icon/shield-check",fcae_icons::kShieldCheck}
+        {"fcae://icon/wrench",fcae_icons::kWrench}, {"fcae://icon/shield-check",fcae_icons::kShieldCheck},
+        {"fcae://icon/star",fcae_icons::kStar}, {"fcae://icon/lock",fcae_icons::kLock},
+        {"fcae://icon/clock",fcae_icons::kClock}, {"fcae://icon/square",fcae_icons::kSquare},
+        {"fcae://icon/bell",fcae_icons::kBell}, {"fcae://icon/sparkles",fcae_icons::kSparkles},
+        {"fcae://icon/download",fcae_icons::kDownload}, {"fcae://icon/upload",fcae_icons::kUpload}
     };
     for (const auto& icon: icons) if (source.find(icon.path)!=std::string::npos) {
         rgba=icon.pixels; w=h=fcae_icons::kSize; break;
@@ -116,6 +121,13 @@ inline bool load(const std::string& source, Image& out) {
         rgba=fcae_icons::kChart; w=fcae_icons::kChartW; h=fcae_icons::kChartH;
     } else if (source.find("fcae://orb/disc")!=std::string::npos) {
         rgba=fcae_icons::kOrbDisc; w=fcae_icons::kOrbDiscW; h=fcae_icons::kOrbDiscH;
+    } else if (source.find("fcae://portal/")!=std::string::npos) {
+        if (source.find("glow-idle")!=std::string::npos) { rgba=fcae_portal::kGlowIdle; w=fcae_portal::kGlowIdleW; h=fcae_portal::kGlowIdleH; }
+        else if (source.find("glow-busy")!=std::string::npos) { rgba=fcae_portal::kGlowBusy; w=fcae_portal::kGlowBusyW; h=fcae_portal::kGlowBusyH; }
+        else if (source.find("glow-connected")!=std::string::npos) { rgba=fcae_portal::kGlowConnected; w=fcae_portal::kGlowConnectedW; h=fcae_portal::kGlowConnectedH; }
+        else if (source.find("disc-idle")!=std::string::npos) { rgba=fcae_portal::kDiscIdle; w=fcae_portal::kDiscIdleW; h=fcae_portal::kDiscIdleH; }
+        else if (source.find("disc-busy")!=std::string::npos) { rgba=fcae_portal::kDiscBusy; w=fcae_portal::kDiscBusyW; h=fcae_portal::kDiscBusyH; }
+        else if (source.find("disc-connected")!=std::string::npos) { rgba=fcae_portal::kDiscConnected; w=fcae_portal::kDiscConnectedW; h=fcae_portal::kDiscConnectedH; }
     }
     if (source.find("fcae://background/custom-")!=std::string::npos &&
         !ui_background_custom_pixels(rgba,w,h,generation)) return false;

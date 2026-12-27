@@ -177,18 +177,22 @@
 						<div class="net-divider card-divider"></div>
 						<div class="stat-grid">
 							<div class="stat-tile stat-row row-ping">
+								<span class="stat-ico icon-pulse"></span>
 								<span class="stat-label">PING</span>
 								<span class="stat-value"><span class="value" id="rtt">-</span><span class="u unit" id="rtt-unit"></span></span>
 							</div>
 							<div class="stat-tile stat-row row-download">
+								<span class="stat-ico icon-download"></span>
 								<span class="stat-label">DOWNLOAD</span>
 								<span class="stat-value v-accent"><span class="v value" id="download-rate">-</span><span class="u unit" id="download-unit"></span></span>
 							</div>
 							<div class="stat-tile stat-row row-upload">
+								<span class="stat-ico icon-upload"></span>
 								<span class="stat-label">UPLOAD</span>
 								<span class="stat-value v-violet"><span class="v value" id="upload-rate">-</span><span class="u unit" id="upload-unit"></span></span>
 							</div>
 							<div class="stat-tile stat-row row-uptime">
+								<span class="stat-ico icon-clock"></span>
 								<span class="stat-label">UPTIME</span>
 								<span class="stat-value"><span id="connection-uptime">-</span></span>
 							</div>
@@ -291,6 +295,12 @@
 				<div class="icon-button icon-close" id="info-close" title="Close" tab-index="auto"></div>
 			</div>
 			<div id="info-body" class="dialog-body"></div>
+			<div id="info-foot" class="dialog-foot">
+				<div class="spacer"></div>
+				<button class="tool-button" id="info-copy" tab-index="auto"><span>Copy details</span></button>
+				<button class="tool-button" id="info-logs" tab-index="auto"><span>Open logs</span></button>
+				<button class="tool-button btn btn-primary" id="info-close-footer" tab-index="auto"><span>Close</span></button>
+			</div>
 		</div>
 	</div>
 

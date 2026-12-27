@@ -1349,10 +1349,10 @@ select selectbox option:checked {
 	width: 212dp;
 	height: 212dp;
 	border-radius: 106dp;
-	background: #0b2347;
-	decorator: vertical-gradient( #143862 #050f22 );
-	border-width: 2dp;
-	border-color: rgba(56, 189, 248, 68%);
+	background: transparent;
+	decorator: image( fcae://portal/disc-idle );
+	border-width: 0;
+	border-color: transparent;
 	box-shadow: 0 0 42dp rgba(56, 189, 248, 42%), 0 18dp 36dp rgba(2, 8, 18, 62%);
 	cursor: pointer;
 	z-index: 3;
@@ -1364,20 +1364,20 @@ select selectbox option:checked {
 }
 
 #connect-hex.go {
-	decorator: vertical-gradient( #143862 #050f22 );
-	border-color: rgba(56, 189, 248, 72%);
+	decorator: image( fcae://portal/disc-idle );
+	border-color: transparent;
 	box-shadow: 0 0 42dp rgba(56, 189, 248, 42%), 0 18dp 36dp rgba(2, 8, 18, 62%);
 }
 
 #connect-hex.start, #connect-hex.working {
-	decorator: vertical-gradient( #3b3a5e #081327 );
-	border-color: rgba(251, 191, 36, 76%);
+	decorator: image( fcae://portal/disc-busy );
+	border-color: transparent;
 	box-shadow: 0 0 48dp rgba(251, 191, 36, 44%), 0 18dp 36dp rgba(2, 8, 18, 62%);
 }
 
 #connect-hex.stop, #connect-hex.connected, #connect-hex.on {
-	decorator: vertical-gradient( #125a63 #051729 );
-	border-color: rgba(52, 211, 153, 82%);
+	decorator: image( fcae://portal/disc-connected );
+	border-color: transparent;
 	box-shadow: 0 0 52dp rgba(52, 211, 153, 46%), 0 18dp 36dp rgba(2, 8, 18, 62%);
 }
 
@@ -4892,16 +4892,16 @@ input.text-field.port {
 .tr-icon.icon-info { width: 16dp; height: 16dp; decorator: image( fcae://icon/help ); }
 .micro-icon { display: block; width: 15dp; height: 15dp; margin-right: 10dp; flex: none; }
 .micro-icon.mic-shield { decorator: image( fcae://icon/shield ); }
-.micro-icon.mic-lock { decorator: image( fcae://icon/shield-check ); }
+.micro-icon.mic-lock { decorator: image( fcae://icon/lock ); }
 .micro-icon.mic-zap { decorator: image( fcae://icon/lightning ); }
-.sponsor-star { display: block; width: 22dp; height: 22dp; decorator: image( fcae://icon/lightning ); }
+.sponsor-star { display: block; width: 22dp; height: 22dp; decorator: image( fcae://icon/star ); }
 #connect-hex.go #hex-shape, #connect-hex.stop #hex-shape, #connect-hex.start #hex-shape, #connect-hex.danger #hex-shape { decorator: none; opacity: 1; border-width: 1.2dp; }
 #sponsor-card, .sponsor-card { position: relative; }
 #sponsor-audio { position: absolute; right: 20dp; top: 50dp; }
 .badge-glyph { display: block; width: 20dp; height: 20dp; }
 .badge-glyph.check-glyph { decorator: image( fcae://icon/check ); }
 .spinner-ring { display: block; width: 22dp; height: 22dp; border-radius: 11dp; border-width: 2dp; border-color: rgba(255,255,255,18%); border-top-color: #fbbf24; animation: orbit-spin 0.9s linear infinite; }
-.route-chip-ico { display: block; width: 14dp; height: 14dp; margin-right: 6dp; flex: none; decorator: image( fcae://icon/lightning ); }
+.route-chip-ico { display: block; width: 14dp; height: 14dp; margin-right: 6dp; flex: none; decorator: image( fcae://icon/sparkles ); }
 .btn-icon { display: block; width: 16dp; height: 16dp; margin-right: 8dp; flex: none; }
 .btn-icon.icon-refresh { decorator: image( fcae://icon/refresh ); }
 .btn-icon.icon-pulse { decorator: image( fcae://icon/pulse ); }
@@ -5313,7 +5313,9 @@ input.text-field.port {
 	.transport-inline { margin-left: auto; padding: 0; height: auto; background: transparent; border-width: 0; font-size: 11.5dp; font-weight: 600; letter-spacing: 0; color: #a8b8ce; }
 
 	.portal { width: 352dp; height: 352dp; margin: 10dp 0 0 0; }
-	.portal-glow { position: absolute; left: 50%; top: 50%; width: 276dp; height: 276dp; margin-left: -138dp; margin-top: -138dp; border-radius: 138dp; background: rgba(56,189,248,12%); pointer-events: none; z-index: 0; }
+	.portal-glow { position: absolute; left: 50%; top: 50%; width: 276dp; height: 276dp; margin-left: -138dp; margin-top: -138dp; border-radius: 138dp; background: transparent; decorator: image( fcae://portal/glow-idle ); pointer-events: none; z-index: 0; }
+	.portal.busy .portal-glow { decorator: image( fcae://portal/glow-busy ); }
+	.portal.on .portal-glow { decorator: image( fcae://portal/glow-connected ); }
 	.orbit-ring.outer { width: 340dp; height: 340dp; margin-left: -170dp; margin-top: -170dp; border-width: 1.5dp; border-color: rgba(255,255,255,8%); }
 	.orbit-ring.dashed { width: 308dp; height: 308dp; margin-left: -154dp; margin-top: -154dp; border-width: 1.5dp; }
 	.orbit-ring.mid { width: 260dp; height: 260dp; margin-left: -130dp; margin-top: -130dp; border-width: 1.5dp; border-color: rgba(159,232,255,11%); }
@@ -5324,13 +5326,13 @@ input.text-field.port {
 	#connect-hex .hex-shape, #hex-shape { decorator: none; border-width: 1.2dp; border-color: rgba(255,255,255,12%); top: 14dp; left: 14dp; width: 188dp; height: 188dp; border-radius: 94dp; opacity: 1; }
 	.power-glyph, .hex-power { width: 62dp; height: 62dp; }
 	#connect-label { font-size: 11.5dp; letter-spacing: 2.4dp; }
-	.satellite.s1 { left: 286dp; top: 60dp; width: 10dp; height: 10dp; border-radius: 5dp; background: #f0fcff; }
-	.satellite.s2 { left: 12dp; top: 161dp; width: 7dp; height: 7dp; border-radius: 4dp; background: #f0fcff; }
+	.satellite.s1 { left: 186dp; top: 86dp; width: 10dp; height: 10dp; border-radius: 5dp; background: #f0fcff; }
+	.satellite.s2 { left: 13dp; top: 161dp; width: 7dp; height: 7dp; border-radius: 4dp; background: #f0fcff; }
 	.check-badge { right: auto; bottom: auto; left: 238dp; top: 238dp; width: 40dp; height: 40dp; border-radius: 20dp; }
 	.spinner-badge { right: auto; bottom: auto; left: 240dp; top: 240dp; width: 36dp; height: 36dp; border-radius: 18dp; display: flex; flex-direction: row; align-items: center; justify-content: center; }
 	#tun-stop { width: 190dp; height: 34dp; justify-content: flex-start; padding: 0 12dp 0 7dp; margin-top: 8dp; }
 	.tun-stop-icon-tile { display: flex; flex-direction: row; align-items: center; justify-content: center; width: 24dp; height: 24dp; margin-right: 8dp; border-radius: 12dp; background: rgba(251,191,36,16%); border-width: 1dp; border-color: rgba(251,191,36,34%); flex: none; }
-	.tun-stop-icon { display: block; width: 10dp; height: 10dp; decorator: image( fcae://icon/close ); }
+	.tun-stop-icon { display: block; width: 10dp; height: 10dp; decorator: image( fcae://icon/square ); }
 	#tun-stop-label { font-size: 12.5dp; font-weight: 750; color: #fde68a; letter-spacing: 0; }
 	#tun-stop-key { display: inline-flex; flex-direction: row; align-items: center; justify-content: center; margin-left: auto; height: 20dp; padding: 0 8dp; border-radius: 10dp; background: rgba(251,191,36,8%); border-width: 1dp; border-color: rgba(251,191,36,24%); font-size: 8dp; font-weight: 800; letter-spacing: 0.6dp; color: #fbbf24; }
 	.hero-title { margin-top: 8dp; line-height: 42dp; }
@@ -5526,14 +5528,16 @@ input.text-field.port {
 	.portal .orbit-arc.a, .portal .orbit-arc.b { width: 240dp; height: 240dp; margin-left: -120dp; margin-top: -120dp; }
 	.portal .orbit-arc.inner { width: 164dp; height: 164dp; margin-left: -82dp; margin-top: -82dp; }
 	.portal .progress-arc { width: 264dp; height: 264dp; margin-left: -132dp; margin-top: -132dp; border-width: 3.8dp; }
-	.portal-glow { left: 50%; top: 50%; width: 208dp; height: 208dp; margin-left: -104dp; margin-top: -104dp; border-radius: 104dp; background: rgba(56,189,248,12%); }
+	.portal-glow { left: 50%; top: 50%; width: 208dp; height: 208dp; margin-left: -104dp; margin-top: -104dp; border-radius: 104dp; decorator: image( fcae://portal/glow-idle ); }
+	.portal.busy .portal-glow { decorator: image( fcae://portal/glow-busy ); }
+	.portal.on .portal-glow { decorator: image( fcae://portal/glow-connected ); }
 	.portal-ring-rim { width: 184dp; height: 184dp; margin-left: -92dp; margin-top: -92dp; }
 	.portal #connect-hex, .portal .portal-disc { width: 168dp; height: 168dp; border-radius: 84dp; border-width: 2dp; }
 	.portal #hex-shape { top: 12dp; left: 12dp; width: 144dp; height: 144dp; border-radius: 72dp; }
 	.portal .power-glyph, .portal .hex-power { width: 48dp; height: 48dp; }
 	.portal #connect-label { font-size: 9.5dp; letter-spacing: 2dp; }
-	.portal .satellite.s1 { left: 214dp; top: 45dp; width: 8dp; height: 8dp; border-radius: 4dp; }
-	.portal .satellite.s2 { left: 9dp; top: 137dp; width: 6dp; height: 6dp; border-radius: 3dp; }
+	.portal .satellite.s1 { left: 215dp; top: 211dp; width: 8dp; height: 8dp; border-radius: 4dp; }
+	.portal .satellite.s2 { left: 9dp; top: 120dp; width: 6dp; height: 6dp; border-radius: 3dp; }
 	.portal .check-badge { left: 164dp; top: 164dp; width: 32dp; height: 32dp; border-radius: 16dp; }
 	.portal .spinner-badge { left: 167dp; top: 167dp; width: 30dp; height: 30dp; border-radius: 15dp; }
 	#tun-stop { width: 152dp; height: 30dp; padding: 0 10dp 0 5dp; margin-top: 6dp; }
@@ -6622,6 +6626,32 @@ NOTES
 	.dialog-body .row > .tool-button { flex: 0 0 auto; width: auto; }
 	.dialog-body .row { align-items: center; gap: 12dp; }
 }
+
+/* Stat tile leading glyphs (design: download / upload / activity / clock). */
+.stat-ico { display: block; width: 14dp; height: 14dp; flex: none; margin-right: 8dp; }
+.stat-ico.icon-download { decorator: image( fcae://icon/download ); }
+.stat-ico.icon-upload { decorator: image( fcae://icon/upload ); }
+.stat-ico.icon-pulse { decorator: image( fcae://icon/pulse ); }
+.stat-ico.icon-clock { decorator: image( fcae://icon/clock ); }
+
+/* Connection info dialog (design Sheet_Connection_Info): mint status strip and
+   the KV panel of session facts, above the live listener rows. */
+.info-strip { display: flex; flex-direction: row; align-items: center; gap: 12dp; min-height: 60dp;
+	padding: 12dp 18dp; border-radius: 18dp; border-width: 1dp; width: 100%; flex: none;
+	background: rgba(52, 211, 153, 7%); border-color: rgba(52, 211, 153, 26%); }
+.info-strip.idle { background: rgba(56, 189, 248, 7%); border-color: rgba(56, 189, 248, 26%); }
+.info-strip-dot { display: block; width: 9dp; height: 9dp; border-radius: 5dp; background: #34d399; flex: none; }
+.info-strip.idle .info-strip-dot { background: #38bdf8; }
+.info-strip-copy { display: flex; flex-direction: column; gap: 2dp; min-width: 0; }
+.info-strip-title { font-size: 14dp; font-weight: 750; color: #f4f8ff; }
+.info-strip-sub { font-family: FCAECode; font-size: 10.5dp; color: #a8b8ce; }
+.info-kv-panel { display: flex; flex-direction: column; gap: 0dp; padding: 6dp 16dp; border-radius: 18dp;
+	background: rgba(255, 255, 255, 2.5%); border-width: 1dp; border-color: rgba(255, 255, 255, 8%); width: 100%; flex: none; }
+.info-kv { display: flex; flex-direction: row; align-items: center; min-height: 26dp;
+	border-bottom-width: 1dp; border-bottom-color: rgba(255, 255, 255, 5%); }
+.info-kv:last-child { border-bottom-width: 0; }
+.info-kv-key { flex: 0 0 96dp; width: 96dp; font-size: 10.5dp; font-weight: 600; color: #6b7e99; }
+.info-kv-val { flex: 1 1 auto; min-width: 0; font-family: FCAECode; font-size: 10.5dp; color: #f4f8ff; }
 
 /* Final hidden rule: must beat every display rule above. */
 .hidden.hidden,

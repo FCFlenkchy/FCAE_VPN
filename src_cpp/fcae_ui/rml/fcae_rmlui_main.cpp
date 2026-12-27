@@ -121,6 +121,9 @@ double g_hex_cy = 0.0;
 float g_hex_down_x = 0.0f;
 float g_hex_down_y = 0.0f;
 
+// The connection facts as plain text, kept for "Copy details" in the dialog.
+std::string g_info_copy_text;
+
 // Motion & access (Settings -> Appearance): halts orbit/aurora loops and
 // collapses transitions to 120 ms fades. Session-scoped, re-applied on every
 // page change because each page is a fresh document body.
@@ -1881,6 +1884,15 @@ private:
         info_close = document->GetElementById("info-close");
         if (info_close)
             info_close->AddEventListener("click", this);
+        info_copy_button = document->GetElementById("info-copy");
+        if (info_copy_button)
+            info_copy_button->AddEventListener("click", this);
+        info_logs_button = document->GetElementById("info-logs");
+        if (info_logs_button)
+            info_logs_button->AddEventListener("click", this);
+        info_close_footer = document->GetElementById("info-close-footer");
+        if (info_close_footer)
+            info_close_footer->AddEventListener("click", this);
         // The scrim closes the dialog too: a panel that covers the page and
         // cannot be dismissed by pressing beside it is a trap on a small window.
         info_overlay = document->GetElementById("info-overlay");
@@ -2359,7 +2371,8 @@ private:
         if (info_button || info_overlay)
         {
             Rml::Element* hit = clicked;
-            while (hit && hit != info_button && hit != info_close && hit != info_overlay)
+            while (hit && hit != info_button && hit != info_close && hit != info_copy_button &&
+                   hit != info_logs_button && hit != info_close_footer && hit != info_overlay)
                 hit = hit->GetParentNode();
             if (hit)
             {
@@ -2369,7 +2382,21 @@ private:
                     if (walk->GetId() == "info-dialog") { on_dialog = true; break; }
                 if (hit == info_button)
                     info_open = true;
-                else if (hit == info_close)
+                else if (hit == info_copy_button)
+                {
+                    if (!g_info_copy_text.empty())
+                        fcae_rmlui::CopyToClipboard(g_info_copy_text.c_str());
+                    ui_request_redraw();
+                    return;
+                }
+                else if (hit == info_logs_button)
+                {
+                    info_open = false;
+                    UpdateConnectionInfo(document, false);
+                    fcae_rmlui::ShowPage(2);
+                    return;
+                }
+                else if (hit == info_close || hit == info_close_footer)
                     info_open = false;
                 else if (!on_dialog)
                     info_open = false;
@@ -2635,6 +2662,9 @@ private:
     // page change and does not live in AppState.
     Rml::Element* info_button = nullptr;
     Rml::Element* info_close = nullptr;
+    Rml::Element* info_copy_button = nullptr;
+    Rml::Element* info_logs_button = nullptr;
+    Rml::Element* info_close_footer = nullptr;
     Rml::Element* info_overlay = nullptr;
     bool info_open = false;
     std::vector<Rml::Element*> sponsor_controls;
@@ -3917,6 +3947,8 @@ void UpdateScrim(Rml::ElementDocument* document)
 // The same facts the Dear ImGui popup prints, from the same sources: the
 // telemetry block for what is running, and the settings' listener ports for
 // Live core listeners are preferred over configured fallback ports.
+void FormatDuration(unsigned long long seconds, char* out, size_t cap);
+
 void UpdateConnectionInfo(Rml::ElementDocument* document, bool open)
 {
     if (Rml::Element* overlay = document->GetElementById("info-overlay"))
@@ -3960,6 +3992,50 @@ void UpdateConnectionInfo(Rml::ElementDocument* document, bool open)
         return "<span class=\"line\">" + escape(text) + "</span>";
     };
     Rml::String markup;
+
+    // Design (Dialog_Connection_Info / Sheet_Connection_Info): a mint status
+    // strip on top, then a KV panel of the session facts, then the live
+    // listeners. The strip and the panel are also what "Copy details" puts on
+    // the clipboard, so the text is kept alongside the markup.
+    g_info_copy_text.clear();
+    {
+        char duration[48] = "--";
+        FormatDuration(telemetry.uptime_secs, duration, sizeof duration);
+        char sent[48] = "--", recv[48] = "--";
+        if (connected)
+        {
+            telemetry_format_quantity(sent, sizeof sent, telemetry.total_tx, false);
+            telemetry_format_quantity(recv, sizeof recv, telemetry.total_rx, false);
+        }
+        TransportLabels labels;
+        transport_labels(labels, false);
+        const int current = current_transport();
+        const std::string route = (current >= 0 && (size_t)current < labels.names.size())
+            ? labels.names[(size_t)current] : std::string("Auto");
+        const char* status = connected ? "Connected" : "Disconnected";
+        markup += "<div class=\"info-strip" + std::string(connected ? " ok" : " idle") + "\">"
+                  "<span class=\"info-strip-dot\"></span>"
+                  "<span class=\"info-strip-copy\">"
+                  "<span class=\"info-strip-title\">" + std::string(status) + "</span>"
+                  "<span class=\"info-strip-sub\">" + escape(route) + " \xc2\xb7 " + escape(duration) + "</span>"
+                  "</span></div>";
+        markup += "<div class=\"info-kv-panel\">";
+        auto kv = [&](const char* key, const std::string& value) {
+            markup += "<div class=\"info-kv\"><span class=\"info-kv-key\">" + escape(key) +
+                      "</span><span class=\"info-kv-val\">" + escape(value) + "</span></div>";
+            g_info_copy_text += std::string(key) + ": " + value + "\n";
+        };
+        kv("Status", connected ? "Connected" : "Disconnected");
+        kv("Route", route);
+        kv("Uptime", duration);
+        kv("Peer", telemetry.connected_peer[0] ? telemetry.connected_peer : "\xe2\x80\x94");
+        kv("Local IP", telemetry.lan_ip[0] ? telemetry.lan_ip : "\xe2\x80\x94");
+        kv("Reconnects", std::to_string(telemetry.reconnect_count));
+        kv("Sent", sent);
+        kv("Received", recv);
+        markup += "</div>";
+    }
+
     if (connected)
     {
         const bool share = telemetry.lan_enabled && telemetry.lan_ip[0]
@@ -4140,22 +4216,20 @@ void UpdateHome(Rml::ElementDocument* document)
         }
     }
 
-    // The page-sub under "Overview": the route this session is on, and whether
-    // there is one. Exit-country data does not reach this layer, so the third
-    // field is the session state rather than a location name.
-    if (Rml::Element* element = document->GetElementById("session-line"))
-    {
-        TransportLabels labels; transport_labels(labels, false);
-        const int current = current_transport();
-        const char* name = (current >= 0 && (size_t)current < labels.names.size())
-            ? labels.names[(size_t)current].c_str() : "Auto";
-        std::snprintf(text, sizeof(text), "Session \xc2\xb7 %s \xc2\xb7 %s", name,
-                      g_state.connected ? "Connected" : "Disconnected");
-        if (element->GetInnerRML() != text) element->SetInnerRML(text);
-    }
-
     if (Rml::Element* element = document->GetElementById("mode-value"))
         element->SetInnerRML(g_app.mode == 1 ? "TUN" : "PROXY");
+
+    // The route card's headline is the active route, not a placeholder: the
+    // same label the protocol editor lists, from the same source.
+    {
+        TransportLabels labels;
+        transport_labels(labels, false);
+        const int current = current_transport();
+        const Rml::String route_name = (current >= 0 && (size_t)current < labels.names.size())
+            ? labels.names[(size_t)current] : Rml::String("Auto-select");
+        if (Rml::Element* element = document->GetElementById("route-name"))
+            if (element->GetInnerRML() != route_name) element->SetInnerRML(route_name);
+    }
 
     // One formatter for both UIs, including values above GB. Keep the number
     // and unit separate here so the number can carry the larger type weight.
@@ -4195,47 +4269,6 @@ void UpdateHome(Rml::ElementDocument* document)
                 ? Rml::String("-- ms") : (Rml::String(text) + " ms");
             if (ping->GetInnerRML() != ping_copy) ping->SetInnerRML(ping_copy);
         }
-    }
-
-    // The session facts. Each is its own element rather than a sentence: they
-    // are a grid of values now, not a footer line.
-    auto fact = [&](const char* id, const char* value) {
-        if (Rml::Element* element = document->GetElementById(id))
-            element->SetInnerRML(value);
-    };
-
-    {
-        // The same string the disc carries, from the same formatter: a session
-        // that ran past an hour reads "1h 04m" in both places, not one and then
-        // the other.
-        char duration[48];
-        FormatDuration(telemetry.uptime_secs, duration, sizeof(duration));
-        fact("fact-uptime", duration);
-    }
-    fact("fact-peer", telemetry.connected_peer[0] ? telemetry.connected_peer : "\xe2\x80\x94");
-    fact("fact-lan", telemetry.lan_ip);
-    {
-        std::snprintf(text, sizeof(text), "%u", telemetry.reconnect_count);
-        fact("fact-reconnects", text);
-    }
-    auto bytes = [&](const char* id, uint64_t total) {
-        if (total >= 1024ull * 1024ull * 1024ull)
-            std::snprintf(text, sizeof(text), "%.2f GB", (double)total / (1024.0 * 1024.0 * 1024.0));
-        else
-            std::snprintf(text, sizeof(text), "%.2f MB", (double)total / (1024.0 * 1024.0));
-        fact(id, text);
-    };
-    bytes("fact-sent", telemetry.total_tx);
-    bytes("fact-recv", telemetry.total_rx);
-
-    // The last line of the session block: the operational facts an operator
-    // checks, in monospace because it is a machine statement, not prose.
-    if (Rml::Element* element = document->GetElementById("fact-status"))
-    {
-        std::snprintf(text, sizeof(text),
-                      "session \xc2\xb7 %s \xc2\xb7 mtu 1420 \xc2\xb7 engine %s",
-                      tun ? "tun0" : "proxy", FCAE_VERSION);
-        element->SetInnerRML(text);
     }
 
     UpdateActivity(document);
