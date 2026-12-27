@@ -6627,6 +6627,18 @@ NOTES
 	.dialog-body .row { align-items: center; gap: 12dp; }
 }
 
+/* High-contrast outlines (Settings -> Appearance): stronger hairlines and
+   brighter secondary text, without changing layout. */
+.high-contrast .card, .high-contrast .s-card, .high-contrast .glass, .high-contrast .panel { border-color: rgba(255,255,255,26%); }
+.high-contrast .caption, .high-contrast .head-title, .high-contrast .card-title { color: #a8b8ce; }
+.high-contrast .row-sub, .high-contrast .tone-sub, .high-contrast .s-sub, .high-contrast .note { color: #a8b8ce; }
+.high-contrast .text-field, .high-contrast input.text-field, .high-contrast select.text-field { border-color: rgba(255,255,255,22%); }
+.high-contrast .button-ghost, .high-contrast .btn, .high-contrast .tool-button { border-color: rgba(255,255,255,22%); }
+
+/* Portal bloom is optional (Settings -> Appearance -> Portal bloom). */
+.no-bloom .portal-glow { display: none; }
+.access-ico.icon-sparkles { decorator: image( fcae://icon/sparkles ); }
+
 /* Stat tile leading glyphs (design: download / upload / activity / clock). */
 .stat-ico { display: block; width: 14dp; height: 14dp; flex: none; margin-right: 8dp; }
 .stat-ico.icon-download { decorator: image( fcae://icon/download ); }

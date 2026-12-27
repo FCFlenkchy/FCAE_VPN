@@ -1319,6 +1319,8 @@ public:
 
         document->Show();
         document->SetClass("reduce-motion", g_reduce_motion);
+        document->SetClass("no-bloom", !g_app.portal_bloom);
+        document->SetClass("high-contrast", g_app.high_contrast);
         if (Rml::Element* motion = document->GetElementById("reduce-motion-toggle"))
         {
             motion->SetClass("on", g_reduce_motion);
@@ -4178,6 +4180,13 @@ void UpdateHome(Rml::ElementDocument* document)
             if (auto* element = document->GetElementById(ids[i]))
                 if (element->GetInnerRML() != values[i]) element->SetInnerRML(values[i]);
     }
+
+    // Bloom and high contrast are stored settings: keep the document classes
+    // in step with them.
+    if (document->IsClassSet("no-bloom") == g_app.portal_bloom)
+        document->SetClass("no-bloom", !g_app.portal_bloom);
+    if (document->IsClassSet("high-contrast") != g_app.high_contrast)
+        document->SetClass("high-contrast", g_app.high_contrast);
 
     // The hero headline under the portal mirrors the same state machine, so
     // the page never shows a stale phrase from an earlier session.

@@ -26,9 +26,12 @@ use crate::session::RouteSnapshot;
 /// `ip=` and `loc=` come back on lines of their own; nothing else in the
 /// response is read.
 const TRACE_URL: &str = "https://www.cloudflare.com/cdn-cgi/trace";
-/// A-only and AAAA-only echo hosts: the DNS answer forces the family.
-const IPV4_URL: &str = "https://ipv4.icanhazip.com";
-const IPV6_URL: &str = "https://ipv6.icanhazip.com";
+/// A-only and AAAA-only echo hosts, tried in order: the DNS answer forces the
+/// family, and a host that is unreachable or answers the wrong family falls
+/// through to the next one instead of leaving the row blank. A dual-stack
+/// network that only answers one of them still fills both rows it can.
+const IPV4_URLS: [&str; 2] = ["https://ipv4.icanhazip.com", "https://v4.api.ipify.org"];
+const IPV6_URLS: [&str; 2] = ["https://ipv6.icanhazip.com", "https://v6.api.ipify.org"];
 
 /// One lookup's answer: both public address families and where they resolve.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -127,6 +130,19 @@ async fn fetch_family(client: &reqwest::Client, url: &str, want_v6: bool) -> Str
     }
 }
 
+/// Try the family-forced hosts in order and keep the first valid answer: a
+/// single unreachable echo host no longer blanks a family the network does
+/// have. A network with no route for the family still yields an empty string.
+async fn fetch_family_any(client: &reqwest::Client, urls: &[&str], want_v6: bool) -> String {
+    for url in urls {
+        let answer = fetch_family(client, url, want_v6).await;
+        if !answer.is_empty() {
+            return answer;
+        }
+    }
+    String::new()
+}
+
 /// Pull `ip=` and `loc=` out of a trace body. A body without `ip=` is not an
 /// answer, so it fails rather than handing the card an empty string.
 fn parse_trace(body: &str) -> Result<(String, String), ExitIpError> {
@@ -154,8 +170,8 @@ fn looks_v6(addr: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Run all requests concurrently, reporting the trace result before waiting
-/// for an unavailable address family to time out.
+/// Run all requests concurrently, reporting each result as it lands so an
+/// unavailable family never delays the first paint.
 async fn fetch_lookup<F>(proxy: Option<ExitIpProxy>, publish: F) -> Result<ExitIp, ExitIpError>
 where
     F: Fn(&ExitIp),
@@ -163,8 +179,8 @@ where
     let client = client(proxy)?;
     collect_lookup(
         fetch_trace(&client),
-        fetch_family(&client, IPV4_URL, false),
-        fetch_family(&client, IPV6_URL, true),
+        fetch_family_any(&client, &IPV4_URLS, false),
+        fetch_family_any(&client, &IPV6_URLS, true),
         publish,
     )
     .await
@@ -184,34 +200,41 @@ where
 {
     tokio::pin!(trace_future, v4_future, v6_future);
 
+    let mut trace_done = false;
+    let mut v4_done = false;
+    let mut v6_done = false;
     let mut trace: Option<(String, String)> = None;
     let mut v4: Option<String> = None;
     let mut v6: Option<String> = None;
     let mut last_published: Option<ExitIp> = None;
     loop {
         tokio::select! {
-            result = &mut trace_future, if trace.is_none() => trace = Some(result?),
-            result = &mut v4_future, if v4.is_none() => v4 = Some(result),
-            result = &mut v6_future, if v6.is_none() => v6 = Some(result),
+            result = &mut trace_future, if !trace_done => { trace_done = true; trace = result.ok(); }
+            result = &mut v4_future, if !v4_done => { v4_done = true; v4 = Some(result); }
+            result = &mut v6_future, if !v6_done => { v6_done = true; v6 = Some(result); }
         }
-        if let Some((primary, country)) = &trace {
-            let (ip4, ip6) = if looks_v6(primary) {
-                (v4.clone().unwrap_or_default(), primary.clone())
-            } else {
-                (primary.clone(), v6.clone().unwrap_or_default())
-            };
-            let info = ExitIp {
-                ip4,
-                ip6,
-                country: country.clone(),
-            };
-            if last_published.as_ref() != Some(&info) {
-                publish(&info);
-                last_published = Some(info.clone());
+        // The trace is a convenience, not a requirement: a network with no
+        // route to Cloudflare still deserves the family echoes, and a network
+        // with no v6 route still deserves its v4 row. Build the card from
+        // whatever has landed and publish each improvement as it arrives.
+        let country = trace.as_ref().map(|(_, country)| country.clone()).unwrap_or_default();
+        let (ip4, ip6) = match trace.as_ref().map(|(ip, _)| ip) {
+            Some(primary) if looks_v6(primary) => (v4.clone().unwrap_or_default(), primary.clone()),
+            Some(primary) => (primary.clone(), v6.clone().unwrap_or_default()),
+            None => (v4.clone().unwrap_or_default(), v6.clone().unwrap_or_default()),
+        };
+        let info = ExitIp { ip4, ip6, country };
+        if last_published.as_ref() != Some(&info) {
+            publish(&info);
+            last_published = Some(info.clone());
+        }
+        if trace_done && v4_done && v6_done {
+            // Everything answered: an answer with neither family is a failure
+            // the retry backoff should see, not a successful empty card.
+            if info.ip4.is_empty() && info.ip6.is_empty() {
+                return Err(ExitIpError::Request);
             }
-            if v4.is_some() && v6.is_some() {
-                return Ok(info);
-            }
+            return Ok(info);
         }
     }
 }

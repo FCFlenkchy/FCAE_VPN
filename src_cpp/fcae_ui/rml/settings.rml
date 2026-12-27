@@ -221,7 +221,8 @@
 								<span class="access-title">Motion &amp; access</span>
 								<span class="access-sub">Respect system preferences.</span>
 								<div class="access-row"><span class="access-ico icon-pulse"></span><span class="access-label">Reduce motion</span><div class="spacer"></div><div class="toggle access-toggle" id="reduce-motion-toggle" data-hint="Stops the orbit and aurora loops and collapses motion to short fades."><span class="toggle-track"><span class="knob"></span></span></div></div>
-								<div class="access-row"><span class="access-ico icon-globe"></span><span class="access-label">High-contrast outlines</span><div class="spacer"></div><div class="toggle"><span class="toggle-track"><span class="knob"></span></span></div></div>
+								<div class="access-row"><span class="access-ico icon-sparkles"></span><span class="access-label">Portal bloom</span><div class="spacer"></div><div class="toggle on" id="portal-bloom-toggle" data-set="portal_bloom" data-hint="The radial glow behind the connect portal. Turn it off for a flatter surface."><span class="toggle-track"><span class="knob"></span></span></div></div>
+								<div class="access-row"><span class="access-ico icon-globe"></span><span class="access-label">High-contrast outlines</span><div class="spacer"></div><div class="toggle" id="high-contrast-toggle" data-set="high_contrast" data-hint="Stronger hairlines and brighter secondary text for low-vision or bright-room use."><span class="toggle-track"><span class="knob"></span></span></div></div>
 								<span class="note">Pauses aurora drift and orbit spin.</span>
 							</div>
 						</div>
