@@ -2761,6 +2761,15 @@ struct Binding {
     Rml::Element* element = nullptr;
     const fcae_settings::Entry* entry = nullptr;
     std::vector<int> values; // Kind::Int only: the number each segment means
+    // Resolved once when the document is bound, so a slider drag does not walk
+    // the subtree (and parse a selector) on every mouse move.
+    Rml::Element* fill = nullptr;
+    Rml::Element* readout = nullptr;
+    Rml::Element* mirror = nullptr;
+    // The value last written into the element. Refresh() skips a binding whose
+    // stored value has not moved, which is every binding but the one being
+    // dragged during a slider drag.
+    std::string last;
 };
 
 std::vector<Binding> g_bindings;
@@ -2808,6 +2817,13 @@ public:
             Binding binding;
             binding.element = element;
             binding.entry = entry;
+            if (element->IsClassSet("slider"))
+            {
+                binding.fill = element->QuerySelector(".slider-fill");
+                binding.readout = element->QuerySelector(".slider-value");
+                if (Rml::Element* row = element->GetParentNode())
+                    binding.mirror = row->QuerySelector(".slider-mirror");
+            }
 
             if (const Rml::String values = element->GetAttribute<Rml::String>("data-values", ""); !values.empty())
             {
@@ -2833,9 +2849,16 @@ public:
     // page always shows the stored value rather than what the markup guessed.
     static void Refresh()
     {
-        for (const Binding& binding : g_bindings)
+        for (Binding& binding : g_bindings)
         {
             const std::string value = fcae_settings::Read(*binding.entry);
+            // Only the binding whose value actually moved is written. During a
+            // slider drag this runs on every mouse move, and writing all 106
+            // bindings then (SetProperty on layout-forcing properties, a
+            // SetInnerRML reparse per readout) is what made the drag stutter.
+            if (value == binding.last)
+                continue;
+            binding.last = value;
 
             // A slider is an Int with a range, so it is recognised by its own
             // class rather than by a new Kind: the value it stores is an int
@@ -2852,12 +2875,10 @@ public:
                 // the box as an unresolved width of zero -- the fill is out of
                 // flow, so there was no parent width for the percentage to be a
                 // percentage of in layout order. Pixels do not need one.
-                Rml::ElementList parts;
-                binding.element->QuerySelectorAll(parts, ".slider-fill");
-                for (Rml::Element* part : parts)
+                if (binding.fill)
                 {
                     float span = 0.0f;
-                    if (Rml::Element* parent = part->GetParentNode())
+                    if (Rml::Element* parent = binding.fill->GetParentNode())
                         span = (float)parent->GetOffsetWidth();
                     // `span` is a measurement, so it is already in physical
                     // pixels and is written in px below; the fallback is a
@@ -2865,17 +2886,18 @@ public:
                     if (span <= 0.0f) span = 150.0f * g_pixel_ratio;
                     char width[32];
                     std::snprintf(width, sizeof(width), "%.1fpx", span * fraction);
-                    part->SetProperty("width", width);
+                    binding.fill->SetProperty("width", width);
                 }
                 const Rml::String readout_text = Rml::String(std::to_string(current))
                     + binding.element->GetAttribute<Rml::String>("data-unit", "%");
-                if (Rml::Element* readout = binding.element->QuerySelector(".slider-value"))
-                    readout->SetInnerRML(readout_text);
+                // Both readouts are written only when the text moved: each
+                // SetInnerRML replaces the child and re-lays out the row.
+                if (binding.readout && binding.readout->GetInnerRML() != readout_text)
+                    binding.readout->SetInnerRML(readout_text);
                 // The FigCraft rows show the value above the track: mirror it
                 // into the row's readout so both stay in step.
-                if (Rml::Element* row = binding.element->GetParentNode())
-                    if (Rml::Element* mirror = row->QuerySelector(".slider-mirror"))
-                        mirror->SetInnerRML(readout_text);
+                if (binding.mirror && binding.mirror->GetInnerRML() != readout_text)
+                    binding.mirror->SetInnerRML(readout_text);
                 continue;
             }
 
@@ -2966,8 +2988,10 @@ public:
                     fcae_settings::Write(*binding.entry, std::to_string(value));
                 }
                 Refresh();
-                if (Rml::Context* context = Rml::GetContext("fcae"))
-                    if (Rml::ElementDocument* page = context->GetDocument(0)) UpdateScrim(page);
+                // No UpdateScrim here: the per-frame check in Frame() already
+                // repaints the surfaces when the value moves, and this ran a
+                // selector walk over the whole settings document on every mouse
+                // move of the drag.
                 if (type == "click") ui_save_config();
                 return;
             }
@@ -3094,6 +3118,13 @@ void RefreshBindings() { SettingsBinder::Refresh(); }
 
 void RefreshBindingsIfChanged()
 {
+    // The signature is a string per stored value (106 of them), and nothing
+    // outside this layer moves a setting more than a few times a second. A
+    // four-times-a-second check is still prompt for a config reload and costs
+    // a quarter of the allocations; local edits call Refresh() directly.
+    static int tick = 0;
+    if (tick != 0 && (tick % 15) != 0) { ++tick; return; }
+    ++tick;
     static std::string last;
     std::string signature;
     for (const Binding& binding : g_bindings)
@@ -3110,9 +3141,16 @@ void RefreshBindingsIfChanged()
             UpdateScrim(document);
 }
 
+// Bumped every time a document is loaded. Per-page caches that memoise what
+// they wrote (the sponsor card, the element table) key on this as well as the
+// document pointer, because RmlUi can hand a freshly loaded page the address
+// the closed one just freed.
+static unsigned g_document_generation = 0;
+
 // What Pages::Show() calls once a document is live.
 void BindDocument(Rml::ElementDocument* document)
 {
+    ++g_document_generation;
     if (Rml::Element* version = document->GetElementById("app-version")) {
         Rml::String text = "v";
         text += fcae_display_version();
@@ -3305,11 +3343,12 @@ void UpdateHomeControls(Rml::ElementDocument* document)
         const bool running = !ui_tun_paused();
         // The word is read here, not from the page's cached copy, so a press
         // is answered in the frame it happens.
-        // The octagon is the session control: violet for CONNECT and
-        // DISCONNECT, red only for the error's RESET. The tunnel's merged
-        // START/STOP lives on the small hex beneath it and exists only while
-        // a tun session is up (the figcraft design).
+        // The disc is the session control: sky for CONNECT, amber while the
+        // handshake runs, mint for DISCONNECT, red only for the error's RESET
+        // (desktop.js:117/129/141). The tunnel's merged START/STOP lives on the
+        // small pill beneath it and exists only while a tun session is up.
         const Rml::String text = error ? "RESET"
+                                : working ? "CONNECTING"
                                 : g_state.connected ? "DISCONNECT"
                                 : "CONNECT";
         const Rml::String fill = error ? "danger" : "go";
@@ -3388,6 +3427,65 @@ void UpdateSponsorCard(Rml::ElementDocument* document)
     const UiSponsorSnapshot snapshot = ui_sponsor_snapshot();
     const FcaeSponsorInfo& info = snapshot.info;
     const bool campaign = info.available;
+
+    // Every write below is a pure function of the campaign snapshot, and the
+    // snapshot changes a few times a minute at most -- yet the writes are
+    // layout-forcing (height, font-size, line-height) and recolour the card's
+    // background, so doing them every frame re-runs the whole document's
+    // layout and rebuilds the background geometry 60 times a second. The
+    // inputs are therefore hashed into a signature and the frame is skipped
+    // entirely while nothing moved.
+    //
+    // The document pointer is part of the key: a freshly loaded page starts
+    // from the stylesheet's own values and has to be written again, and a
+    // reused address must not be mistaken for the same page.
+    static const Rml::ElementDocument* last_document = nullptr;
+    static unsigned last_generation = 0;
+    static std::string last_signature;
+    std::string signature;
+    signature.reserve(320);
+    signature += campaign ? '1' : '0';
+    signature += '|';
+    signature += std::to_string(info.message_scale);
+    signature += '|';
+    signature += std::to_string(info.card_color);
+    signature += '|';
+    signature += std::to_string(info.background_color_opacity);
+    signature += '|';
+    signature += std::to_string(info.title_scale);
+    signature += '|';
+    signature += std::to_string(info.title_color);
+    signature += '|';
+    signature += std::to_string(info.title_opacity);
+    signature += '|';
+    signature += std::to_string(info.message_color);
+    signature += '|';
+    signature += std::to_string(info.message_opacity);
+    signature += '|';
+    signature += std::to_string(info.campaign_count);
+    signature += '|';
+    signature += std::to_string(snapshot.background_generation);
+    signature += '|';
+    signature += std::to_string(info.background_opacity);
+    signature += '|';
+    signature += std::to_string(info.background_scale);
+    signature += '|';
+    signature += std::to_string(snapshot.foreground_generation);
+    signature += '|';
+    signature += std::to_string(info.icon_opacity);
+    signature += '|';
+    signature += std::to_string(info.icon_scale);
+    signature += '|';
+    signature += std::to_string(info.icon_x);
+    signature += '|';
+    signature += std::to_string(info.icon_y);
+    if (last_generation == g_document_generation && last_document == document &&
+        signature == last_signature)
+        return;
+    last_document = document;
+    last_generation = g_document_generation;
+    last_signature = std::move(signature);
+
     if (Rml::Element* body = document->GetElementById("sponsor-body")) {
         // A design length, like the stylesheet's: `dp`, so it grows with the
         // display's pixel ratio the way the card around it does. The fallback
@@ -3496,7 +3594,7 @@ static Rml::String EscapeRouteName(const std::string& value) {
 void BuildProtocolMenu(Rml::ElementDocument* document) {
     Rml::Element* list = document->GetElementById("protocol-list");
     if (!list) return;
-    TransportLabels labels; transport_labels(labels, false);
+    const TransportLabels& labels = transport_labels_cached(false);
     const int current = current_transport();
     Rml::String markup;
     auto row = [&](int i) {
@@ -3567,8 +3665,7 @@ void BuildChainList(Rml::ElementDocument* document)
     Rml::Element* list = document->GetElementById("chain-list");
     if (!list)
         return;
-    TransportLabels labels;
-    transport_labels(labels, false);
+    const TransportLabels& labels = transport_labels_cached(false);
     Rml::String markup;
     for (size_t i = 0; i < g_app.chain_transports.size(); i++)
     {
@@ -3593,8 +3690,7 @@ void UpdateTransportLine(Rml::ElementDocument* document)
     Rml::Element* route_chain = document->GetElementById("route-chain");
     if (!line && !route_chain)
         return;
-    TransportLabels labels;
-    transport_labels(labels, false);
+    const TransportLabels& labels = transport_labels_cached(false);
     // The two fields above this line already say the route and the mode, so the
     // line is only the chain -- introduced as such, which is what it is.
     // The command is the route and the mode; the line under it is introduced as
@@ -3968,6 +4064,18 @@ void UpdateConnectionInfo(Rml::ElementDocument* document, bool open)
     if (!body)
         return;
 
+    // The body is written as one SetInnerRML: parsing it destroys every row and
+    // re-lays out the dialog, which is far too expensive to do 60 times a
+    // second for values (uptime, bytes sent) that only have to look live. Six
+    // rebuilds a second read as live and cost a tenth of the work; the first
+    // frame the dialog opens always rebuilds, so it never appears stale.
+    static unsigned frame = 0;
+    static bool was_open = false;
+    if (open && !was_open) frame = 9;
+    was_open = open;
+    if (open && (++frame % 10) != 0)
+        return;
+
     FcaeTelemetry telemetry = {};
     telemetry.struct_size = sizeof(telemetry);
     telemetry.abi_version = FCAE_ABI_VERSION;
@@ -4009,8 +4117,7 @@ void UpdateConnectionInfo(Rml::ElementDocument* document, bool open)
             telemetry_format_quantity(sent, sizeof sent, telemetry.total_tx, false);
             telemetry_format_quantity(recv, sizeof recv, telemetry.total_rx, false);
         }
-        TransportLabels labels;
-        transport_labels(labels, false);
+        const TransportLabels& labels = transport_labels_cached(false);
         const int current = current_transport();
         const std::string route = (current >= 0 && (size_t)current < labels.names.size())
             ? labels.names[(size_t)current] : std::string("Auto");
@@ -4231,8 +4338,7 @@ void UpdateHome(Rml::ElementDocument* document)
     // The route card's headline is the active route, not a placeholder: the
     // same label the protocol editor lists, from the same source.
     {
-        TransportLabels labels;
-        transport_labels(labels, false);
+        const TransportLabels& labels = transport_labels_cached(false);
         const int current = current_transport();
         const Rml::String route_name = (current >= 0 && (size_t)current < labels.names.size())
             ? labels.names[(size_t)current] : Rml::String("Auto-select");
@@ -4492,7 +4598,10 @@ void UpdateLogs(Rml::ElementDocument* document, LogSelection* selection)
     // Side summary mirrors the buffer the console just received.
     auto set_text = [document](const char* id, const Rml::String& text) {
         if (Rml::Element* element = document->GetElementById(id))
-            element->SetInnerRML(text);
+            // Written only when it moved: each SetInnerRML replaces the child
+            // and re-lays out the row, and four of them run per log line.
+            if (element->GetInnerRML() != text)
+                element->SetInnerRML(text);
     };
     set_text("log-total", Rml::String(std::to_string(lines.size())));
     set_text("log-warnings", Rml::String(std::to_string(warnings)));
@@ -4883,21 +4992,35 @@ void Frame(double)
         if (ui_runtime_ready()) ui_sync_core_test_results();
         g_host.pages.SyncCoreTests();
         if (auto* overlay = document->GetElementById("transport-overlay")) {
-            static std::string previous;
-            std::string snapshot = fcae_core_test::busy() ? "busy" : "idle";
-            for (int i = 0; i < kCoreTransportBase; ++i) {
-                int64_t value = -2; ui_protocol_test_result(i, value); snapshot += ";" + std::to_string(value);
-            }
-            for (const auto& entry : g_app.core_configs) {
-                fcae_core_test::Result result;
-                snapshot += fcae_core_test::get({AppState::core_backend_id(entry.backend), entry.text}, result)
-                    ? (";" + std::to_string(result.ms)) : (";" + std::to_string(entry.last_test_ms));
-            }
-            if (!overlay->IsClassSet("hidden") && snapshot != previous)
-                if (auto* list = document->GetElementById("protocol-list")) {
-                    const float scroll = list->GetScrollTop(); BuildProtocolMenu(document); list->SetScrollTop(scroll);
+            // The protocol list only shows test numbers while the dialog is
+            // open (or while a batch is running, so the first open frame is
+            // already current). Polling the test cache 60 times a second with
+            // the dialog closed -- and writing the config when a number lands
+            // -- is work nobody can see, and the write is a synchronous file
+            // write in the middle of a frame.
+            const bool overlay_open = !overlay->IsClassSet("hidden");
+            if (overlay_open || fcae_core_test::busy()) {
+                static std::string previous;
+                std::string snapshot = fcae_core_test::busy() ? "busy" : "idle";
+                for (int i = 0; i < kCoreTransportBase; ++i) {
+                    int64_t value = -2; ui_protocol_test_result(i, value); snapshot += ";" + std::to_string(value);
                 }
-            previous = std::move(snapshot);
+                for (const auto& entry : g_app.core_configs) {
+                    fcae_core_test::Result result;
+                    snapshot += fcae_core_test::get({AppState::core_backend_id(entry.backend), entry.text}, result)
+                        ? (";" + std::to_string(result.ms)) : (";" + std::to_string(entry.last_test_ms));
+                }
+                if (overlay_open && snapshot != previous)
+                    if (auto* list = document->GetElementById("protocol-list")) {
+                        const float scroll = list->GetScrollTop(); BuildProtocolMenu(document); list->SetScrollTop(scroll);
+                    }
+                previous = std::move(snapshot);
+            } else {
+                // Closed and idle: forget the last snapshot so reopening the
+                // dialog rebuilds from whatever the engine holds now.
+                static std::string previous;
+                previous.clear();
+            }
         }
         ui_firefox_tick();
         g_host.pages.SyncFirefox();

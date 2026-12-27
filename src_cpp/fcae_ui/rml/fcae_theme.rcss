@@ -79,12 +79,18 @@ body {
 	width: 100%;
 	height: 100%;
 	z-index: -2;
+	/* lib.js:637 -- the design's vertical scrim: darkest at the floor, a touch
+	   lighter at the horizon, so the dock sits in a darker band and the middle
+	   of the window keeps the artwork. RmlUi's gradient shorthand takes one
+	   colour per comma-separated stop, so the three-stop version the design
+	   uses is expressed as the two ends. */
 	background: rgba(5, 11, 22, 78%);
+	decorator: vertical-gradient( rgba(4, 10, 22, 70%) rgba(4, 10, 22, 82%) );
 }
 
 #scrim.hidden { display: none; }
 
-#aurora-wash, #aurora-wash-alt {
+#aurora-wash, #aurora-wash-alt, #aurora-wash-low {
 	position: absolute;
 	pointer-events: none;
 	z-index: -1;
@@ -102,6 +108,9 @@ body {
 	animation: aurora-drift 16s sine-in-out infinite alternate;
 }
 
+/* lib.js:625-629 -- the design's three screen-blend blobs: cyan upper-left,
+   blue upper-right, violet low and to the right. The two above are the first
+   two; the third sits under the dock, where the design's violet blob is. */
 #aurora-wash-alt {
 	top: 10dp;
 	right: -12%;
@@ -109,9 +118,26 @@ body {
 	height: 480dp;
 	border-radius: 240dp;
 	opacity: 0.68;
-	decorator: vertical-gradient( rgba(139, 92, 246, 0%) rgba(99, 102, 241, 22%) );
+	decorator: vertical-gradient( rgba(59, 130, 246, 0%) rgba(59, 130, 246, 24%) );
 	transform: rotate(3deg);
 	animation: aurora-drift-alt 16s sine-in-out infinite alternate;
+}
+
+#aurora-wash-low {
+	bottom: -180dp;
+	left: 34%;
+	width: 74%;
+	height: 520dp;
+	border-radius: 260dp;
+	opacity: 0.6;
+	decorator: vertical-gradient( rgba(99, 102, 241, 22%) rgba(99, 102, 241, 0%) );
+	transform: rotate(-2deg);
+	animation: aurora-drift-low 18s sine-in-out infinite alternate;
+}
+
+@keyframes aurora-drift-low {
+	0%   { transform: translate(0dp, 0dp) rotate(-2deg); opacity: 0.5; }
+	100% { transform: translate(-20dp, -14dp) rotate(1deg); opacity: 0.68; }
 }
 
 #main {
@@ -168,6 +194,7 @@ body {
 
 .reduce-motion #aurora-wash,
 .reduce-motion #aurora-wash-alt,
+.reduce-motion #aurora-wash-low,
 .reduce-motion .orbit-ring,
 .reduce-motion .orbit-arc,
 .reduce-motion .hero-glow,
@@ -1115,14 +1142,20 @@ select selectbox option:checked {
 	z-index: 0;
 }
 
+/* desktop.js:166-167 -- the aura is a radial, not a flat disc: a flat circle
+   has a visible rim and reads as a pale coin behind the portal. The baked
+   glow is the design's own three-stop radial, stretched to the aura's 520dp
+   box, so it fades to nothing at the edge. */
 .hero-glow {
 	top: 50%;
 	left: 50%;
-	width: 340dp;
-	height: 340dp;
-	margin-left: -170dp;
-	margin-top: -170dp;
-	background: rgba(56, 189, 248, 16%);
+	width: 520dp;
+	height: 520dp;
+	margin-left: -260dp;
+	margin-top: -260dp;
+	background: transparent;
+	decorator: image( fcae://portal/glow-idle );
+	opacity: 0.85;
 	animation: pulse-glow 4s sine-in-out infinite alternate;
 }
 
@@ -1136,9 +1169,9 @@ select selectbox option:checked {
 	background: rgba(99, 102, 241, 14%);
 }
 
-#control.on .hero-glow, .hero-panel.on .hero-glow { background: rgba(52, 211, 153, 22%); }
-#control.busy .hero-glow, .hero-panel.busy .hero-glow { background: rgba(251, 191, 36, 20%); }
-#control.error .hero-glow, .hero-panel.error .hero-glow { background: rgba(251, 113, 133, 22%); }
+#control.on .hero-glow, .hero-panel.on .hero-glow, .portal.on .hero-glow { decorator: image( fcae://portal/glow-connected ); opacity: 1; }
+#control.busy .hero-glow, .hero-panel.busy .hero-glow, .portal.busy .hero-glow { decorator: image( fcae://portal/glow-busy ); }
+#control.error .hero-glow, .hero-panel.error .hero-glow, .portal.error .hero-glow { decorator: image( fcae://portal/glow-busy ); }
 
 /* Session state pill */
 #session-state, .state-pill, .hero-state {
@@ -1246,14 +1279,14 @@ select selectbox option:checked {
 }
 
 .orbit-ring.dashed {
+	/* 42 dashes with a 3.4 deg gap (desktop.js:171). RmlUi has no dashed border
+	   and no arc stroke, so the ring is baked; the element still turns. */
 	width: 264dp;
 	height: 264dp;
 	margin-left: -132dp;
 	margin-top: -132dp;
-	border-width: 1.3dp;
-	border-color: rgba(159, 232, 255, 20%);
-	border-top-color: rgba(34, 211, 238, 42%);
-	border-bottom-color: rgba(99, 102, 241, 34%);
+	border-width: 0;
+	decorator: image( fcae://portal/rings-dashed );
 	animation: orbit-spin 24s linear infinite;
 }
 
@@ -1281,8 +1314,8 @@ select selectbox option:checked {
 	height: 274dp;
 	margin-left: -137dp;
 	margin-top: -137dp;
+	border-width: 3.2dp;
 	border-top-color: #38bdf8;
-	border-right-color: rgba(34, 211, 238, 60%);
 	animation: orbit-spin 18s linear infinite;
 }
 
@@ -1291,6 +1324,7 @@ select selectbox option:checked {
 	height: 274dp;
 	margin-left: -137dp;
 	margin-top: -137dp;
+	border-width: 2.4dp;
 	border-bottom-color: #8b5cf6;
 	opacity: 0.78;
 	animation: orbit-spin-rev 26s linear infinite;
@@ -1301,16 +1335,16 @@ select selectbox option:checked {
 	height: 228dp;
 	margin-left: -114dp;
 	margin-top: -114dp;
-	border-width: 1.8dp;
+	border-width: 2dp;
 	border-left-color: #38bdf8;
 	opacity: 0.55;
 	animation: orbit-spin 20s linear infinite;
 }
 
-.portal.on .orbit-arc.a, .hero-panel.on .orbit-arc.a { border-top-color: #34d399; border-right-color: rgba(34, 211, 238, 70%); }
+.portal.on .orbit-arc.a, .hero-panel.on .orbit-arc.a { border-top-color: #34d399; }
 .portal.on .orbit-arc.b, .hero-panel.on .orbit-arc.b { border-bottom-color: #22d3ee; }
-.portal.busy .orbit-arc.a, .hero-panel.busy .orbit-arc.a { border-top-color: #fbbf24; border-right-color: rgba(251, 191, 36, 70%); animation: orbit-spin 2.2s linear infinite; }
-.portal.error .orbit-arc.a, .hero-panel.error .orbit-arc.a { border-top-color: #fb7185; border-right-color: rgba(251, 113, 133, 70%); }
+.portal.busy .orbit-arc.a, .hero-panel.busy .orbit-arc.a { border-top-color: #fbbf24; animation: orbit-spin 2.2s linear infinite; }
+.portal.error .orbit-arc.a, .hero-panel.error .orbit-arc.a { border-top-color: #fb7185; }
 
 .satellite {
 	position: absolute;
@@ -2269,7 +2303,9 @@ select selectbox option:checked {
 	flex: none;
 }
 
-.nav-label { color: inherit; font-size: 13dp; font-weight: 700; }
+.nav-label { color: #a8b8ce; font-size: 13dp; font-weight: 600; }
+.nav-button:hover .nav-label { color: #f4f8ff; }
+.nav-button.selected .nav-label { color: #ffffff; font-weight: 750; }
 
 /* ------------------------------------------------------------ settings -- */
 
@@ -3026,10 +3062,15 @@ select selectbox option:checked {
 	margin-top: -118dp;
 	border-radius: 999dp;
 	border-width: 1.2dp;
-	border-color: rgba(56, 189, 248, 34%);
+	border-color: rgba(56, 189, 248, 35%);
 	pointer-events: none;
 	z-index: 1;
 }
+
+/* desktop.js:205 -- the rim carries the state accent, not always sky. */
+.portal.busy .portal-ring-rim, .hero-panel.busy .portal-ring-rim { border-color: rgba(251, 191, 36, 35%); }
+.portal.on .portal-ring-rim, .hero-panel.on .portal-ring-rim { border-color: rgba(52, 211, 153, 35%); }
+.portal.error .portal-ring-rim, .hero-panel.error .portal-ring-rim { border-color: rgba(251, 113, 133, 35%); }
 
 /* Secondary TUN pause/resume pill internals. */
 .tun-stop-icon-tile {
@@ -3832,6 +3873,7 @@ input.text-field.port {
 }
 .icon-button.square { border-radius: 12dp; }
 .icon-button.icon-close.square { border-radius: 12dp; }
+
 
 #logs-content {
 	display: flex;
@@ -4909,6 +4951,11 @@ input.text-field.port {
 .btn-icon.icon-copy { decorator: image( fcae://icon/copy ); }
 .btn-icon.icon-check { decorator: image( fcae://icon/check ); }
 .btn-icon.icon-close { decorator: image( fcae://icon/close ); }
+.btn-icon.icon-trash { decorator: image( fcae://icon/trash ); }
+/* The clear button is a 44dp iconButton around a 17dp glyph (desktop.js:705);
+   a decorator on the button itself would paint over the whole square, so the
+   glyph lives in a sized child. */
+#log-clear .btn-icon { width: 17dp; height: 17dp; }
 .summary-ico { display: block; width: 13dp; height: 13dp; margin-right: 8dp; flex: none; }
 .summary-ico.icon-warning { decorator: image( fcae://icon/warning ); }
 .summary-ico.icon-check { decorator: image( fcae://icon/check ); }
@@ -4931,7 +4978,7 @@ input.text-field.port {
 .nav-icon-settings { decorator: image( fcae://icon/sliders ); }
 .nav-icon-logs { decorator: image( fcae://icon/terminal ); }
 .topbar-right { display: flex; flex-direction: row; align-items: center; gap: 12dp; }
-.nav-label { font-weight: inherit; }
+.nav-button .nav-label { font-weight: 600; }
 .subnav-accent { display: none; }
 .reset-icon { display: none; }
 
@@ -5258,9 +5305,14 @@ input.text-field.port {
 
 /* ---------------- desktop (>= 1100dp) frame, layout, components --- */
 @media (min-width: 1100dp) {
-	#main { padding: 0 100dp 96dp 100dp; }
-	#main.page-settings { padding: 0 100dp 96dp 100dp; }
-	#main > #title-bar { height: 96dp; min-height: 96dp; padding: 0 48dp; margin: 0 -100dp; }
+	/* The title bar is full-bleed by construction: as a flex child its `100%`
+	   is #main's *content* box, so a negative margin moved it left but never
+	   widened it -- on a 1440 window it stopped at x=1240 and left 200dp of
+	   empty space on the right. Anchored to #main's padding box instead, it
+	   spans the whole window while the pages keep their own inset. */
+	#main { position: relative; padding: 96dp 100dp 96dp 100dp; }
+	#main.page-settings { position: relative; padding: 96dp 100dp 96dp 100dp; }
+	#main > #title-bar { position: absolute; top: 0; left: 0; right: 0; height: 96dp; min-height: 96dp; padding: 0 48dp; margin: 0; }
 	#title-bar, .topbar { height: 96dp; min-height: 96dp; padding: 0; }
 	#brand-mark { width: 46dp; height: 46dp; margin-right: 10dp; }
 	#app-name { line-height: 24dp; }
@@ -5317,7 +5369,7 @@ input.text-field.port {
 	.portal.busy .portal-glow { decorator: image( fcae://portal/glow-busy ); }
 	.portal.on .portal-glow { decorator: image( fcae://portal/glow-connected ); }
 	.orbit-ring.outer { width: 340dp; height: 340dp; margin-left: -170dp; margin-top: -170dp; border-width: 1.5dp; border-color: rgba(255,255,255,8%); }
-	.orbit-ring.dashed { width: 308dp; height: 308dp; margin-left: -154dp; margin-top: -154dp; border-width: 1.5dp; }
+	.orbit-ring.dashed { width: 308dp; height: 308dp; margin-left: -154dp; margin-top: -154dp; border-width: 0; }
 	.orbit-ring.mid { width: 260dp; height: 260dp; margin-left: -130dp; margin-top: -130dp; border-width: 1.5dp; border-color: rgba(159,232,255,11%); }
 	.orbit-arc.a, .orbit-arc.b { width: 320dp; height: 320dp; margin-left: -160dp; margin-top: -160dp; }
 	.orbit-arc.inner { width: 232dp; height: 232dp; margin-left: -116dp; margin-top: -116dp; }
@@ -5326,7 +5378,7 @@ input.text-field.port {
 	#connect-hex .hex-shape, #hex-shape { decorator: none; border-width: 1.2dp; border-color: rgba(255,255,255,12%); top: 14dp; left: 14dp; width: 188dp; height: 188dp; border-radius: 94dp; opacity: 1; }
 	.power-glyph, .hex-power { width: 62dp; height: 62dp; }
 	#connect-label { font-size: 11.5dp; letter-spacing: 2.4dp; }
-	.satellite.s1 { left: 186dp; top: 86dp; width: 10dp; height: 10dp; border-radius: 5dp; background: #f0fcff; }
+	.satellite.s1 { left: 286dp; top: 282dp; width: 10dp; height: 10dp; border-radius: 5dp; background: #f0fcff; }
 	.satellite.s2 { left: 13dp; top: 161dp; width: 7dp; height: 7dp; border-radius: 4dp; background: #f0fcff; }
 	.check-badge { right: auto; bottom: auto; left: 238dp; top: 238dp; width: 40dp; height: 40dp; border-radius: 20dp; }
 	.spinner-badge { right: auto; bottom: auto; left: 240dp; top: 240dp; width: 36dp; height: 36dp; border-radius: 18dp; display: flex; flex-direction: row; align-items: center; justify-content: center; }
@@ -5523,12 +5575,13 @@ input.text-field.port {
 	/* Mobile home: ring scale from mobile.js (heroStage) */
 	.portal { width: 264dp; height: 264dp; margin: 6dp 0 0 0; }
 	.portal .orbit-ring.outer { width: 256dp; height: 256dp; margin-left: -128dp; margin-top: -128dp; border-width: 1.3dp; }
-	.portal .orbit-ring.dashed { width: 228dp; height: 228dp; margin-left: -114dp; margin-top: -114dp; border-width: 1.3dp; }
+	.portal .orbit-ring.dashed { width: 228dp; height: 228dp; margin-left: -114dp; margin-top: -114dp; border-width: 0; }
 	.portal .orbit-ring.mid { width: 192dp; height: 192dp; margin-left: -96dp; margin-top: -96dp; border-width: 1.3dp; }
 	.portal .orbit-arc.a, .portal .orbit-arc.b { width: 240dp; height: 240dp; margin-left: -120dp; margin-top: -120dp; }
 	.portal .orbit-arc.inner { width: 164dp; height: 164dp; margin-left: -82dp; margin-top: -82dp; }
 	.portal .progress-arc { width: 264dp; height: 264dp; margin-left: -132dp; margin-top: -132dp; border-width: 3.8dp; }
 	.portal-glow { left: 50%; top: 50%; width: 208dp; height: 208dp; margin-left: -104dp; margin-top: -104dp; border-radius: 104dp; decorator: image( fcae://portal/glow-idle ); }
+	.hero-glow { width: 380dp; height: 380dp; margin-left: -190dp; margin-top: -190dp; }
 	.portal.busy .portal-glow { decorator: image( fcae://portal/glow-busy ); }
 	.portal.on .portal-glow { decorator: image( fcae://portal/glow-connected ); }
 	.portal-ring-rim { width: 184dp; height: 184dp; margin-left: -92dp; margin-top: -92dp; }
@@ -6117,12 +6170,12 @@ button:active, .btn:active, .tool-button:active, .icon-button:active, .fchip:act
 #settings-0 .tone-head { display: flex; flex-direction: row; align-items: center; height: 26dp; width: 100%; flex: none; }
 #settings-0 .tone-head-title { font-size: 10.5dp; font-weight: 800; letter-spacing: 1.5dp; color: #6b7e99; }
 #settings-0 .tone-row { display: flex; flex-direction: column; gap: 0dp; height: 52dp; width: 100%; flex: none; }
-#settings-0 .tone-top { position: relative; display: flex; flex-direction: row; align-items: center; height: 20dp; width: 100%; padding-left: 20dp; gap: 0dp; }
+#settings-0 .tone-top { position: relative; display: flex; flex-direction: row; align-items: center; height: 20dp; width: 100%; padding-left: 24dp; gap: 0dp; }
 #settings-0 .tone-ico { position: absolute; left: 6dp; top: 3dp; display: block; width: 15dp; height: 15dp; }
 #settings-0 .tone-ico.icon-moon { decorator: image( fcae://icon/moon ); }
 #settings-0 .tone-ico.icon-stack { decorator: image( fcae://icon/stack ); }
 #settings-0 .tone-label { font-size: 13.5dp; line-height: 20dp; font-weight: 650; color: #f4f8ff; }
-#settings-0 .tone-sub { font-size: 11dp; line-height: 16dp; font-weight: 500; color: #6b7e99; padding-left: 20dp; }
+#settings-0 .tone-sub { font-size: 11dp; line-height: 16dp; font-weight: 500; color: #6b7e99; padding-left: 24dp; }
 #settings-0 .tone-row .slider { height: 16dp; margin-top: 0dp; }
 #settings-0 .tone-row .slider-track { margin-top: 5dp; height: 6dp; }
 #settings-0 .tone-row .slider-fill { height: 6dp; }
@@ -6190,8 +6243,8 @@ button:active, .btn:active, .tool-button:active, .icon-button:active, .fchip:act
    Insert immediately before the final .hidden rule in fcae_theme.rcss. */
 @media (min-width: 1100dp) and (max-height: 800dp) {
 	/* ---- shell, title bar, page heading, footer, dock ---- */
-	#main, #main.page-settings, #main.page-logs { padding: 0 44dp 74dp 44dp; }
-	#main > #title-bar { height: 66dp; min-height: 66dp; padding: 0 44dp; margin: 0 -44dp; }
+	#main, #main.page-settings, #main.page-logs { padding: 66dp 44dp 74dp 44dp; }
+	#main > #title-bar { height: 66dp; min-height: 66dp; padding: 0 44dp; margin: 0; }
 	#title-bar, .topbar { height: 66dp; min-height: 66dp; padding: 0; }
 	#brand-mark { width: 38dp; height: 38dp; margin-right: 10dp; }
 	#app-name { line-height: 22dp; }

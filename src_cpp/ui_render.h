@@ -76,6 +76,10 @@ struct TransportLabels
     std::vector<const char*> pointers;
 };
 void transport_labels(TransportLabels& labels, bool visual_order = true);
+/// The same list, memoised until a saved config changes. Read-only callers
+/// (the RmlUi page) should use this: building the list costs allocations and
+/// RTL shaping, and the page asks for it several times a frame.
+const TransportLabels& transport_labels_cached(bool visual_order = true);
 bool transport_is_core(int transport);
 int current_transport();
 void apply_transport(int transport);

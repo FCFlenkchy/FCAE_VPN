@@ -1032,6 +1032,23 @@ void ui_save_config() {
 static void ui_auto_route_tick();
 
 void ui_sync_core_test_results() {
+    // A number only moves while a batch holds the lease, or in the few frames
+    // after it releases it (the engine stores every result before the end
+    // report). Polling 12+N cache entries 60 times a second outside that
+    // window is work whose answer cannot have changed -- and the `changed`
+    // branch below writes the config file synchronously, in the middle of a
+    // frame, which is exactly the hitch a "Test all" run used to cause.
+    static int settle = 0;
+    static int tick = 0;
+    const bool busy = fcae_core_test::busy();
+    if (busy) { settle = 3; tick = 0; }
+    else if (settle > 0) --settle;
+    // A slow periodic pass keeps the numbers honest even when a batch finished
+    // while no frame was being drawn (an occluded window), which is the one
+    // case the busy/settle pair cannot see.
+    else if (++tick < 30) return;
+    else tick = 0;
+
     bool changed = false;
     for (int i=0; i<kCoreTransportBase; ++i) {
         int64_t ms = -2;
@@ -4229,6 +4246,30 @@ void transport_labels(TransportLabels& labels, bool visual_order) {
     labels.pointers.clear();
     labels.pointers.reserve(labels.names.size());
     for (const std::string& name : labels.names) labels.pointers.push_back(name.c_str());
+}
+
+// The same list, built once and reused until a saved config is renamed, added
+// or removed. The RmlUi page asks for it several times a frame (the route
+// label, the transport line, the info dialog), and building it means two heap
+// allocations, a dozen string copies and, for the visual order, one RTL
+// shaping pass per saved config -- per ask. Callers that only read must not
+// keep the reference across a frame in which configs can change.
+const TransportLabels& transport_labels_cached(bool visual_order) {
+    static TransportLabels cache[2];
+    static std::string signature[2];
+    const int slot = visual_order ? 1 : 0;
+    std::string next;
+    next.reserve(16 + g_app.core_configs.size() * 24);
+    next += std::to_string(g_app.core_configs.size());
+    for (const auto& config : g_app.core_configs) {
+        next += '\x1f';
+        next += config.name;
+    }
+    if (next != signature[slot]) {
+        signature[slot] = std::move(next);
+        transport_labels(cache[slot], visual_order);
+    }
+    return cache[slot];
 }
 
 bool transport_is_core(int transport) {

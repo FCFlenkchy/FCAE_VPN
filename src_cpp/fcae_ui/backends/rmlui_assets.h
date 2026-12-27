@@ -107,7 +107,7 @@ inline bool load(const std::string& source, Image& out) {
         {"fcae://icon/sliders",fcae_icons::kSliders}, {"fcae://icon/tree",fcae_icons::kTree},
         {"fcae://icon/moon",fcae_icons::kMoon}, {"fcae://icon/sun",fcae_icons::kSun},
         {"fcae://icon/plus",fcae_icons::kPlus}, {"fcae://icon/check",fcae_icons::kCheck},
-        {"fcae://icon/terminal",fcae_icons::kTerminal}, {"fcae://icon/palette",fcae_icons::kPalette},
+        {"fcae://icon/terminal",fcae_icons::kTerminal}, {"fcae://icon/trash",fcae_icons::kTrash}, {"fcae://icon/palette",fcae_icons::kPalette},
         {"fcae://icon/wrench",fcae_icons::kWrench}, {"fcae://icon/shield-check",fcae_icons::kShieldCheck},
         {"fcae://icon/star",fcae_icons::kStar}, {"fcae://icon/lock",fcae_icons::kLock},
         {"fcae://icon/clock",fcae_icons::kClock}, {"fcae://icon/square",fcae_icons::kSquare},
@@ -128,6 +128,7 @@ inline bool load(const std::string& source, Image& out) {
         else if (source.find("disc-idle")!=std::string::npos) { rgba=fcae_portal::kDiscIdle; w=fcae_portal::kDiscIdleW; h=fcae_portal::kDiscIdleH; }
         else if (source.find("disc-busy")!=std::string::npos) { rgba=fcae_portal::kDiscBusy; w=fcae_portal::kDiscBusyW; h=fcae_portal::kDiscBusyH; }
         else if (source.find("disc-connected")!=std::string::npos) { rgba=fcae_portal::kDiscConnected; w=fcae_portal::kDiscConnectedW; h=fcae_portal::kDiscConnectedH; }
+        else if (source.find("rings-dashed")!=std::string::npos) { rgba=fcae_portal::kRingsDashed; w=fcae_portal::kRingsDashedW; h=fcae_portal::kRingsDashedH; }
     }
     if (source.find("fcae://background/custom-")!=std::string::npos &&
         !ui_background_custom_pixels(rgba,w,h,generation)) return false;

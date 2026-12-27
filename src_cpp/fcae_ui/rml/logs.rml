@@ -7,6 +7,7 @@
 <div id="scrim"></div>
 <div id="aurora-wash"></div>
 <div id="aurora-wash-alt"></div>
+<div id="aurora-wash-low"></div>
 
 <div id="main" class="page-logs">
 
@@ -41,7 +42,7 @@
 			<div class="logs-tools">
 				<div class="search-box"><span class="search-icon icon-search"></span><span class="search-ph">Filter logs</span></div>
 				<button class="tool-button with-icon" id="log-copy" title="Copy all log lines" tab-index="auto"><span class="btn-icon icon-copy"></span><span>Copy</span></button>
-				<div class="icon-button icon-close square" id="log-clear" title="Clear logs" tab-index="auto"></div>
+				<div class="icon-button square" id="log-clear" title="Clear logs" tab-index="auto"><span class="btn-icon icon-trash"></span></div>
 			</div>
 		</div>
 

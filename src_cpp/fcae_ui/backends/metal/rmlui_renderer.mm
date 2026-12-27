@@ -594,7 +594,12 @@ public:
     // host's own pass, which has been waiting open since Begin.
     void End(){
         for(auto& L:layers) CloseLayer(L);
-        if(layers_size>0 && layers[0].cb) [layers[0].cb waitUntilCompleted];
+        // No waitUntilCompleted here: the layer command buffers are committed
+        // above and the host's own buffer is committed by the caller after
+        // Frame() returns, so a serial queue runs them in that order and the
+        // layer is complete before the host samples it. Blocking the CPU on
+        // the GPU every frame was a stall the moment the GPU fell behind --
+        // the one thing that made the layer feel not-smooth on macOS.
         if(host_enc && layers_size>0 && layers[0].color){
             [host_enc setRenderPipelineState:pipeline]; active_pipeline=pipeline;
             [host_enc setScissorRect:FullScissor()];
