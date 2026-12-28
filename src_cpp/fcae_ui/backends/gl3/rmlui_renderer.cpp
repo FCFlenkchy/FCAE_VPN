@@ -230,6 +230,16 @@ GLuint Compile(GLenum type, const char* source, const char* what) {
     return shader;
 }
 
+// Multisampling for the layer targets. RmlUi tessellates every rounded corner
+// and ring into triangles, and a single-sample target shows their stair-steps
+// -- the DX11 renderer resolves two samples for the same reason. FCAE_RMLUI_MSAA
+// =0 builds the single-sample path every earlier version used; a driver without
+// multisampled renderbuffers falls back to it at runtime instead of drawing
+// nothing.
+#ifndef FCAE_RMLUI_MSAA
+#define FCAE_RMLUI_MSAA 2
+#endif
+
 class RendererGL : public Rml::RenderInterface {
 public:
     bool Initialise() {
@@ -330,8 +340,7 @@ public:
             layers_size = 0;
         } else {
             layers_size = 1;
-            glBindFramebuffer(GL_FRAMEBUFFER, layer_targets[0].fbo);
-            glViewport(0, 0, framebuffer_width, framebuffer_height);
+            BindLayerDraw(layer_targets[0]);
             // Transparent, so pixels no element covers keep whatever the host
             // cleared the window to -- the same result as drawing nothing
             // there, which is what the direct path produced. The stencil goes
@@ -366,6 +375,7 @@ public:
 
     void EndFrame() {
         if (layers_size > 0) {
+            ResolveLayer(layer_targets[0]);
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
             glViewport(host_viewport[0], host_viewport[1], host_viewport[2], host_viewport[3]);
             glDisable(GL_SCISSOR_TEST);
@@ -622,8 +632,7 @@ public:
             }
         }
         layers_size += 1;
-        glBindFramebuffer(GL_FRAMEBUFFER, layer_targets[(size_t)layers_size - 1].fbo);
-        glViewport(0, 0, framebuffer_width, framebuffer_height);
+        BindLayerDraw(layer_targets[(size_t)layers_size - 1]);
         // Only the colour buffer: the stencil is shared and its contents are
         // still in force for the draws that follow.
         ClearLayerColor();
@@ -632,9 +641,11 @@ public:
 
     void PopLayer() override {
         if (layers_size <= 1) return;
+        // The layer being left is read back as a texture by whoever composited
+        // it, so it resolves on the way out rather than at the end of the frame.
+        ResolveLayer(layer_targets[(size_t)layers_size - 1]);
         layers_size -= 1;
-        glBindFramebuffer(GL_FRAMEBUFFER, layer_targets[(size_t)layers_size - 1].fbo);
-        glViewport(0, 0, framebuffer_width, framebuffer_height);
+        BindLayerDraw(layer_targets[(size_t)layers_size - 1]);
     }
 
     void CompositeLayers(Rml::LayerHandle source_handle, Rml::LayerHandle destination_handle,
@@ -643,6 +654,12 @@ public:
         if (!EnsureLayerTargets()) return;
         if ((size_t)source_handle >= (size_t)layers_size || (size_t)destination_handle >= (size_t)layers_size)
             return;
+
+        // Whatever the source layer drew lives in its multisampled target until
+        // it is resolved; the blit and the texture read below both want the
+        // single-sample one.
+        if ((size_t)source_handle < layer_targets.size())
+            ResolveLayer(layer_targets[(size_t)source_handle]);
 
         GLint scissor_box[4] = {0, 0, 0, 0};
         const GLboolean scissor_was_on = glIsEnabled(GL_SCISSOR_TEST);
@@ -671,8 +688,7 @@ public:
             source_texture = post_targets[0].color;
         }
 
-        glBindFramebuffer(GL_FRAMEBUFFER, layer_targets[(size_t)destination_handle].fbo);
-        glViewport(0, 0, framebuffer_width, framebuffer_height);
+        BindLayerDraw(layer_targets[(size_t)destination_handle]);
         // The scissor applies to the composition itself, not to the filtering
         // that preceded it.
         if (scissor_was_on == GL_TRUE) {
@@ -690,8 +706,7 @@ public:
             glEnable(GL_SCISSOR_TEST);
             glScissor(scissor_box[0], scissor_box[1], scissor_box[2], scissor_box[3]);
         }
-        glBindFramebuffer(GL_FRAMEBUFFER, layer_targets[(size_t)layers_size - 1].fbo);
-        glViewport(0, 0, framebuffer_width, framebuffer_height);
+        BindLayerDraw(layer_targets[(size_t)layers_size - 1]);
     }
 
     Rml::TextureHandle SaveLayerAsTexture() override {
@@ -720,6 +735,10 @@ public:
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
 
+        // The picture is in the layer's multisampled target until it resolves,
+        // and this blit reads the single-sample texture.
+        ResolveLayer(layer_targets[(size_t)layers_size - 1]);
+
         // Copy the scissor region out of the top layer, flipped, because
         // RmlUi addresses textures with the image's top-left at (0, 0) while a
         // framebuffer's rows start at the bottom.
@@ -730,8 +749,10 @@ public:
             0, height, 0, 0,                                          // dst, flipped
             GL_COLOR_BUFFER_BIT, GL_NEAREST);
 
-        glBindFramebuffer(GL_FRAMEBUFFER, layer_targets[(size_t)layers_size - 1].fbo);
         glDeleteFramebuffers(1, &framebuffer);
+        // Hand the stack back its draw target: the temporary texture framebuffer
+        // is gone, and the layer RmlUi returns to is the multisampled one.
+        BindLayerDraw(layer_targets[(size_t)layers_size - 1]);
 
         if (stencil_was_on == GL_TRUE) glEnable(GL_STENCIL_TEST);
         if (scissor_was_on == GL_TRUE) {
@@ -924,7 +945,17 @@ private:
 
     // Layer stack: window-sized colour targets that share one stencil
     // renderbuffer, plus a postprocess pair the blur ping-pongs between.
-    struct LayerTarget { GLuint fbo = 0; GLuint color = 0; };
+    // `fbo`/`color` are the single-sample resolve target the compositor and the
+    // shadow callback read; `draw`/`msaa_color` are what RmlUi draws into when
+    // the driver supports multisampled renderbuffers. `dirty` says the draw
+    // target holds pixels the resolve target has not yet.
+    struct LayerTarget {
+        GLuint fbo = 0;
+        GLuint color = 0;
+        GLuint draw = 0;
+        GLuint msaa_color = 0;
+        bool dirty = false;
+    };
     std::vector<LayerTarget> layer_targets;
     std::vector<LayerTarget> post_targets;
     GLuint shared_stencil = 0;
@@ -1012,6 +1043,8 @@ private:
     static void DestroyLayerTarget(LayerTarget& target) {
         if (target.color) glDeleteTextures(1, &target.color);
         if (target.fbo) glDeleteFramebuffers(1, &target.fbo);
+        if (target.draw) glDeleteFramebuffers(1, &target.draw);
+        if (target.msaa_color) glDeleteRenderbuffers(1, &target.msaa_color);
         target = {};
     }
 
@@ -1025,7 +1058,8 @@ private:
         layers_size = 0;
     }
 
-    static bool CreateLayerTarget(LayerTarget& target, int width, int height, GLuint stencil_buffer) {
+    static bool CreateLayerTarget(LayerTarget& target, int width, int height, GLuint stencil_buffer,
+                                  bool multisample = true) {
         glGenTextures(1, &target.color);
         glBindTexture(GL_TEXTURE_2D, target.color);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
@@ -1036,7 +1070,10 @@ private:
         glGenFramebuffers(1, &target.fbo);
         glBindFramebuffer(GL_FRAMEBUFFER, target.fbo);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target.color, 0);
-        if (stencil_buffer) {
+        // The stencil rides on the draw target only: a single-sample stencil
+        // cannot sit beside a multisampled colour buffer, and the resolve target
+        // never needs one because clip masks are scratch, not composited.
+        if (stencil_buffer && FCAE_RMLUI_MSAA <= 0) {
             glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER,
                                       stencil_buffer);
         }
@@ -1044,9 +1081,68 @@ private:
         if (!complete) {
             std::fprintf(stderr, "fcae_rmlui: layer framebuffer incomplete\n");
             DestroyLayerTarget(target);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            return false;
         }
+
+#if FCAE_RMLUI_MSAA > 0
+        // The postprocess pair only ever reads and writes resolved textures, so
+        // it never needs a multisampled target of its own.
+        if (multisample) {
+            glGenRenderbuffers(1, &target.msaa_color);
+            glBindRenderbuffer(GL_RENDERBUFFER, target.msaa_color);
+            glRenderbufferStorageMultisample(GL_RENDERBUFFER, FCAE_RMLUI_MSAA, GL_RGBA8, width, height);
+            glGenFramebuffers(1, &target.draw);
+            glBindFramebuffer(GL_FRAMEBUFFER, target.draw);
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER,
+                                      target.msaa_color);
+            if (stencil_buffer) {
+                glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER,
+                                          stencil_buffer);
+            }
+            if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+                // No multisampled renderbuffers on this driver: keep the aliased
+                // single-sample path rather than losing the layer.
+                std::fprintf(stderr, "fcae_rmlui: multisample layer incomplete, using single-sample\n");
+                glDeleteFramebuffers(1, &target.draw);
+                target.draw = 0;
+                glDeleteRenderbuffers(1, &target.msaa_color);
+                target.msaa_color = 0;
+            }
+        }
+#endif
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glBindRenderbuffer(GL_RENDERBUFFER, 0);
         return complete;
+    }
+
+    // Bind whatever this layer draws into, and remember that it now holds pixels
+    // the resolve target has not seen.
+    void BindLayerDraw(LayerTarget& target) {
+        glBindFramebuffer(GL_FRAMEBUFFER, target.draw ? target.draw : target.fbo);
+        glViewport(0, 0, framebuffer_width, framebuffer_height);
+        target.dirty = true;
+    }
+
+    // Resolve a drawn layer into the texture the compositor and the shadow
+    // callback read. Colour only: the stencil is clip-mask scratch and is never
+    // composited. The scissor is off for the blit because a scissor region would
+    // resolve only part of the layer.
+    void ResolveLayer(LayerTarget& target) {
+        if (!target.draw || !target.dirty)
+            return;
+        target.dirty = false;
+        const GLboolean scissor_was_on = glIsEnabled(GL_SCISSOR_TEST);
+        if (scissor_was_on)
+            glDisable(GL_SCISSOR_TEST);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, target.draw);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, target.fbo);
+        glBlitFramebuffer(0, 0, framebuffer_width, framebuffer_height,
+                          0, 0, framebuffer_width, framebuffer_height,
+                          GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        glBindFramebuffer(GL_FRAMEBUFFER, target.draw);
+        if (scissor_was_on)
+            glEnable(GL_SCISSOR_TEST);
     }
 
     bool EnsureLayerTargets() {
@@ -1054,8 +1150,15 @@ private:
         if (layer_targets.empty()) {
             glGenRenderbuffers(1, &shared_stencil);
             glBindRenderbuffer(GL_RENDERBUFFER, shared_stencil);
+#if FCAE_RMLUI_MSAA > 0
+            // One stencil for the whole stack, as before, but multisampled so it
+            // can sit beside the multisampled colour buffers.
+            glRenderbufferStorageMultisample(GL_RENDERBUFFER, FCAE_RMLUI_MSAA, GL_DEPTH24_STENCIL8,
+                                             framebuffer_width, framebuffer_height);
+#else
             glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, framebuffer_width,
                                   framebuffer_height);
+#endif
             glBindRenderbuffer(GL_RENDERBUFFER, 0);
             // All or nothing: a half-built stack must not look initialized on
             // the next call, or composites would index targets that were never
@@ -1066,7 +1169,7 @@ private:
                 return false;
             }
             for (int i = 0; i < 2; ++i) {
-                if (!CreateLayerTarget(post_targets.emplace_back(), framebuffer_width, framebuffer_height, 0)) {
+                if (!CreateLayerTarget(post_targets.emplace_back(), framebuffer_width, framebuffer_height, 0, false)) {
                     DestroyLayerTargets();
                     return false;
                 }

@@ -1138,6 +1138,22 @@ int main(int argc, char** argv)
     const int height = std::atoi(argv[4]);
     const char* font_dir = argv[5];
 
+    // Supersampling for the preview. This harness rasterises one sample per
+    // pixel, so a 1x picture shows the stair-steps a GPU's multisampled targets
+    // hide: the portal's rings and every rounded corner. FCAE_SSAA=2 (or 3)
+    // renders the page at that many samples per pixel and box-filters the
+    // picture back down, which is roughly what the application shows once its
+    // own layers resolve.
+    int ssaa = 1;
+    if (const char* value = std::getenv("FCAE_SSAA"))
+    {
+        ssaa = std::atoi(value);
+        if (ssaa < 1) ssaa = 1;
+        if (ssaa > 4) ssaa = 4;
+    }
+    const int sample_w = width * ssaa;
+    const int sample_h = height * ssaa;
+
     HostSystemInterface system_interface;
     HostFileInterface file_interface;
     HostRenderInterface render_interface;
@@ -1180,15 +1196,18 @@ int main(int argc, char** argv)
         Rml::LoadFontFace(text_face, true, Rml::Style::FontWeight::Normal);
     }
 
-    Rml::Context* context = Rml::CreateContext("main", Rml::Vector2i(width, height));
+    Rml::Context* context = Rml::CreateContext("main", Rml::Vector2i(sample_w, sample_h));
     if (!context)
     {
         std::fprintf(stderr, "CreateContext failed\n");
         return 1;
     }
+    // The context is sized in physical pixels; the ratio puts the document back
+    // into the requested dp box, so the layout is identical at any sample count.
+    context->SetDensityIndependentPixelRatio((float)ssaa);
     // The snapshot and filter paths need the page's size while RmlUi is still
     // submitting, before the first Rasterise sees a bitmap.
-    render_interface.SetPageSize(width, height);
+    render_interface.SetPageSize(sample_w, sample_h);
 
     Rml::ElementDocument* doc = context->LoadDocument(document);
     if (!doc)
@@ -1218,7 +1237,7 @@ int main(int argc, char** argv)
 
     soft::Bitmap bm;
     // RmlUi draws onto a transparent target; the page paints its own background.
-    bm.Init(width, height, 0.0f, 0.0f, 0.0f);
+    bm.Init(sample_w, sample_h, 0.0f, 0.0f, 0.0f);
 
     // An optional pointer gesture: --drag x0,y0,x1,y1. Fed through RmlUi's own
     // input path, which is the same one a platform frontend uses, so what the
@@ -1250,7 +1269,7 @@ int main(int argc, char** argv)
     // scroll/nav state settle. Only the last frame is kept.
     for (int i = 0; i < 4; i++)
     {
-        bm.Init(width, height, 0.0f, 0.0f, 0.0f);
+        bm.Init(sample_w, sample_h, 0.0f, 0.0f, 0.0f);
         context->Update();
         // The application places the dock's selection capsule from the
         // buttons' boxes in Frame(); this harness does not run Frame(), so it
@@ -1290,7 +1309,7 @@ int main(int argc, char** argv)
 
     if (has_click)
     {
-        context->ProcessMouseMove((int)click_xy[0], (int)click_xy[1], 0);
+        context->ProcessMouseMove((int)(click_xy[0] * ssaa), (int)(click_xy[1] * ssaa), 0);
         context->Update();
         context->ProcessMouseButtonDown(0, 0);
         context->ProcessMouseButtonUp(0, 0);
@@ -1299,7 +1318,7 @@ int main(int argc, char** argv)
             context->Update();
             context->Render();
         }
-        bm.Init(width, height, 0.0f, 0.0f, 0.0f);
+        bm.Init(sample_w, sample_h, 0.0f, 0.0f, 0.0f);
         context->Update();
         context->Render();
         render_interface.Rasterise(bm);
@@ -1307,19 +1326,19 @@ int main(int argc, char** argv)
 
     if (has_drag)
     {
-        context->ProcessMouseMove((int)drag[0], (int)drag[1], 0);
+        context->ProcessMouseMove((int)(drag[0] * ssaa), (int)(drag[1] * ssaa), 0);
         context->Update();
         context->ProcessMouseButtonDown(0, 0);
         for (int step = 1; step <= 6; step++)
         {
             const float k = (float)step / 6.0f;
-            context->ProcessMouseMove((int)(drag[0] + (drag[2] - drag[0]) * k),
-                                      (int)(drag[1] + (drag[3] - drag[1]) * k), 0);
+            context->ProcessMouseMove((int)((drag[0] + (drag[2] - drag[0]) * k) * ssaa),
+                                      (int)((drag[1] + (drag[3] - drag[1]) * k) * ssaa), 0);
             context->Update();
         }
         // Deliberately not released: the frame that is kept still shows the
         // selection, and the release is what copies it.
-        bm.Init(width, height, 0.0f, 0.0f, 0.0f);
+        bm.Init(sample_w, sample_h, 0.0f, 0.0f, 0.0f);
         context->Update();
         context->Render();
         render_interface.Rasterise(bm);
@@ -1363,7 +1382,32 @@ int main(int argc, char** argv)
         }
     }
 
-    if (!bm.WritePPMPremultipliedOnBlack(out_path))
+    // Box-filter the supersampled picture down to the requested size. RmlUi
+    // hands the harness premultiplied colour, and averaging premultiplied
+    // samples is the correct filter for it.
+    const soft::Bitmap* picture = &bm;
+    soft::Bitmap filtered;
+    if (ssaa > 1)
+    {
+        filtered.Init(width, height, 0.0f, 0.0f, 0.0f);
+        const float inv = 1.0f / (float)(ssaa * ssaa);
+        for (int y = 0; y < height; y++)
+            for (int x = 0; x < width; x++)
+            {
+                float r = 0.0f, g = 0.0f, b = 0.0f, a = 0.0f;
+                for (int sy = 0; sy < ssaa; sy++)
+                    for (int sx = 0; sx < ssaa; sx++)
+                    {
+                        const float* src = &bm.px[((size_t)(y * ssaa + sy) * sample_w + (x * ssaa + sx)) * 4];
+                        r += src[0]; g += src[1]; b += src[2]; a += src[3];
+                    }
+                float* dst = &filtered.px[((size_t)y * width + x) * 4];
+                dst[0] = r * inv; dst[1] = g * inv; dst[2] = b * inv; dst[3] = a * inv;
+            }
+        picture = &filtered;
+    }
+
+    if (!picture->WritePPMPremultipliedOnBlack(out_path))
     {
         std::fprintf(stderr, "failed to write %s\n", out_path);
         return 1;
