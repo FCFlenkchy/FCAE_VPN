@@ -42,6 +42,7 @@ extern "C" void fcae_ui_diagnostic(uint32_t event, uint32_t value);
 
 #include <algorithm>
 #include <chrono>
+#include <ctime>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -609,6 +610,32 @@ public:
     }
 };
 
+/// A producer that tags its lines writes `[tag] message`; the tag is a
+/// source, not part of the message. Split it off for display only: the
+/// stored text stays untouched, so copy/export and the ImGui page see the
+/// original line. No `[tag]` prefix means no source, ever -- the column
+/// is omitted rather than filled with a guess.
+inline void LogSplitSource(const std::string& text, std::string& source, std::string& display)
+{
+    source.clear();
+    display = text;
+    if (text.size() < 3 || text.front() != '[')
+        return;
+    const size_t close = text.find(']', 1);
+    if (close == std::string::npos || close < 2 || close > 32)
+        return;
+    for (size_t i = 1; i < close; ++i) {
+        const char c = text[i];
+        if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_' || c == '.'))
+            return;
+    }
+    source = text.substr(1, close - 1);
+    size_t start = close + 1;
+    if (start < text.size() && text[start] == ' ')
+        ++start;
+    display = text.substr(start);
+}
+
 // Text selection in the RmlUi log, so the reader can take a line and keep it.
 //
 // RmlUi selects text only inside a form control: an <input> or a <textarea>.
@@ -628,8 +655,21 @@ class LogSelection : public Rml::EventListener
 {
 public:
     /// The rows as last written by UpdateLogs(), so a selection can be turned
-    /// back into text without walking the document.
-    void SetLines(const std::vector<std::pair<int, std::string>>* lines) { rows = lines; }
+    /// back into text without walking the document. The selection reads the
+    /// displayed message -- the source prefix stripped -- because that is what
+    /// the caret measures against; the stored text stays the source for
+    /// everything else.
+    void SetLines(const std::vector<LogLine>* lines) { rows = lines; }
+
+    /// The message as displayed for row `index` (source prefix stripped).
+    std::string DisplayText(int index) const
+    {
+        if (!rows || index < 0 || index >= (int)rows->size())
+            return std::string();
+        std::string source, display;
+        LogSplitSource((*rows)[(size_t)index].text, source, display);
+        return display;
+    }
 
     void Collect(Rml::Element* panel)
     {
@@ -730,7 +770,7 @@ private:
             // so the gesture that takes it is the one they already make. Held
             // for half a second it also leaves the row selected, so it stays
             // marked after the release.
-            const std::string& line = (*rows)[(size_t)anchor_row].second;
+            const std::string line = DisplayText(anchor_row);
             if (!line.empty()) {
                 fcae_rmlui::CopyToClipboard(line.c_str());
                 g_app.note_copy("Line copied");
@@ -807,7 +847,7 @@ private:
             - row->GetAbsoluteOffset(Rml::BoxArea::Border).x;
         const int index = IndexOf(row);
         if (!rows || index < 0 || index >= (int)rows->size()) return left;
-        const std::string& content = (*rows)[(size_t)index].second;
+        const std::string content = DisplayText(index);
         const size_t upto = ByteFloor(content, column);
         return left + (float)Rml::ElementUtilities::GetStringWidth(
             text, Rml::StringView(content.c_str(), content.c_str() + upto));
@@ -899,7 +939,7 @@ private:
         std::string picked;
         for (int row = std::max(0, first); row <= last && row < (int)rows->size(); row++)
         {
-            const std::string& line = (*rows)[(size_t)row].second;
+            const std::string line = DisplayText(row);
             const size_t from = (row == first) ? ByteFloor(line, first_col) : 0;
             const size_t to = (row == last) ? ByteFloor(line, last_col) : line.size();
             if (to > from)
@@ -973,7 +1013,7 @@ private:
             - row->GetAbsoluteOffset(Rml::BoxArea::Border).x;
         const int index = IndexOf(row);
         if (!rows || index < 0 || index >= (int)rows->size()) return 0;
-        const std::string& content = (*rows)[(size_t)index].second;
+        const std::string content = DisplayText(index);
         const float local = x - left;
         if (local <= 0.0f)
             return 0;
@@ -1002,7 +1042,7 @@ private:
     float press_x = 0, press_y = 0;
     bool moved = false;
     Rml::Element* panel = nullptr;
-    const std::vector<std::pair<int, std::string>>* rows = nullptr;
+    const std::vector<LogLine>* rows = nullptr;
 };
 
 // Clear and copy, the two actions the toolbar offers on the log buffer.
@@ -1037,36 +1077,12 @@ public:
             return;
         }
         Rml::Element* target = event.GetTargetElement();
-        // The sheet's backdrop is the one part of the overlay that dismisses
-        // it. Every press inside the dialog bubbles through the same overlay,
-        // so checking the target itself keeps content presses from closing it.
-        if (target && target->GetId() == "log-settings-overlay")
-        {
-            if (Rml::Element* overlay = ById(document, "log-settings-overlay"))
-                overlay->SetClass("hidden", true);
-            event.StopPropagation();
-            ui_request_redraw();
-            return;
-        }
         Rml::Element* button = target;
         while (button && button->GetId() != "log-clear" && button->GetId() != "log-copy"
-               && button->GetId() != "auto-scroll" && button->GetId() != "log-settings-open"
-               && button->GetId() != "log-settings-close" && button->GetId() != "log-settings-done")
+               && button->GetId() != "auto-scroll")
             button = button->GetParentNode();
         if (!button)
             return;
-        // The log settings live behind the gear in the toolbar: the sheet opens
-        // over the console and closes on its button or on a press outside it,
-        // the same gesture contract as every other dialog on these pages.
-        if (button->GetId() == "log-settings-open" || button->GetId() == "log-settings-close"
-            || button->GetId() == "log-settings-done")
-        {
-            if (Rml::Element* overlay = ById(document, "log-settings-overlay"))
-                overlay->SetClass("hidden", button->GetId() != "log-settings-open");
-            event.StopPropagation();
-            ui_request_redraw();
-            return;
-        }
         if (button->GetId() == "auto-scroll")
         {
             g_app.auto_scroll = !g_app.auto_scroll;
@@ -1664,7 +1680,7 @@ public:
             // put its page-local overlays back to their closed state so a tab
             // never comes back with a stale dialog over it.
             log_selection.Collect(nullptr);
-            for (const char* id : {"log-settings-overlay", "transport-overlay", "info-overlay",
+            for (const char* id : {"transport-overlay", "info-overlay",
                                    "destination-overlay", "app-route-overlay", "core-config-overlay",
                                    "fx-captcha-overlay", "fx-verify-overlay", "fx-login-overlay", "fx-overlay",
                                    "ur-verify-overlay", "ur-login-overlay", "ur-overlay"})
@@ -2147,9 +2163,7 @@ private:
         if (Rml::Element* panel = ById(document, "log-panel"))
             panel->AddEventListener("click", &log_action);
         log_actions.clear();
-        for (const char* id : { "log-clear", "log-copy", "auto-scroll",
-                                "log-settings-open", "log-settings-close", "log-settings-overlay",
-                                "log-settings-done" })
+        for (const char* id : { "log-clear", "log-copy", "auto-scroll" })
             if (Rml::Element* button = ById(document, id))
             {
                 button->AddEventListener("click", &log_action);
@@ -3100,7 +3114,7 @@ public:
                                "fx-captcha-overlay", "fx-verify-overlay", "fx-login-overlay", "fx-overlay",
                                "ur-verify-overlay", "ur-login-overlay", "ur-overlay",
                                "app-route-overlay", "core-config-overlay", "destination-overlay",
-                               "transport-overlay", "info-overlay", "log-settings-overlay"})
+                               "transport-overlay", "info-overlay"})
             if (Rml::Element* element = ById(document, id))
                 if (!element->IsClassSet("hidden")) return true;
         return false;
@@ -3128,7 +3142,6 @@ public:
             {"destination-overlay", "destination-close"},
             {"transport-overlay", "transport-close"},
             {"info-overlay", "info-close"},
-            {"log-settings-overlay", "log-settings-close"},
         };
         for (const auto& entry : table)
         {
@@ -5248,8 +5261,8 @@ void UpdateLogs(Rml::ElementDocument* document, LogSelection* selection)
     // The engine keeps the ring buffer and AppState serialises access to it,
     // so the same snapshot the Dear ImGui page renders is what lands here.
     static uint64_t revision = ~0ull;
-    static std::vector<std::pair<int, std::string>> lines;
-    g_app.sync_logs(revision, lines);
+    static std::vector<LogLine> lines;
+    g_app.sync_log_lines(revision, lines);
 
     // Rebuild only when something changed; the panel is otherwise static.
     //
@@ -5278,7 +5291,7 @@ void UpdateLogs(Rml::ElementDocument* document, LogSelection* selection)
         const size_t lookback = std::min<size_t>(std::min<size_t>(previous_lines, 16), lines.size());
         for (size_t k = 1; k <= lookback; ++k)
         {
-            if (lines[lines.size() - k].second == previous_tail)
+            if (lines[lines.size() - k].text == previous_tail)
             {
                 appended = k - 1;
                 break;
@@ -5317,6 +5330,57 @@ void UpdateLogs(Rml::ElementDocument* document, LogSelection* selection)
     static size_t pool_head = 0;      // DOM index of the visually first row
     static float pool_row_height = 0; // row height the offsets were built for
     bool pooled = false;
+
+    // HH:MM:SS.mmm in local time, from the arrival stamp captured in add_log().
+    auto format_time = [](uint64_t ts_ms, char* out, size_t out_size) {
+        const std::time_t sec = static_cast<std::time_t>(ts_ms / 1000);
+        const unsigned ms = static_cast<unsigned>(ts_ms % 1000);
+        std::tm tmv{};
+#if defined(_WIN32)
+        localtime_s(&tmv, &sec);
+#else
+        localtime_r(&sec, &tmv);
+#endif
+        std::snprintf(out, out_size, "%02d:%02d:%02d.%03u",
+                      tmv.tm_hour, tmv.tm_min, tmv.tm_sec, ms);
+    };
+
+    // A producer that tags its lines writes `[tag] message`; the tag is a
+    // source, not part of the message. Split it off for display only: the
+    // stored text stays untouched, so copy/export and the ImGui page see the
+    // original line. No `[tag]` prefix means no source, ever -- the column
+    // is omitted rather than filled with a guess.
+    auto split_source = [](const std::string& text, std::string& source, std::string& display) {
+        source.clear();
+        display = text;
+        if (text.size() < 3 || text.front() != '[')
+            return;
+        const size_t close = text.find(']', 1);
+        if (close == std::string::npos || close < 2 || close > 32)
+            return;
+        for (size_t i = 1; i < close; ++i) {
+            const char c = text[i];
+            if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_' || c == '.'))
+                return;
+        }
+        source = text.substr(1, close - 1);
+        size_t start = close + 1;
+        if (start < text.size() && text[start] == ' ')
+            ++start;
+        display = text.substr(start);
+    };
+
+    auto child_by_class = [](Rml::Element* row, const char* cls) -> Rml::Element* {
+        if (!row)
+            return nullptr;
+        for (int i = 0; i < row->GetNumChildren(); ++i) {
+            if (Rml::Element* child = row->GetChild(i)) {
+                if (child->GetClassNames().find(cls) != Rml::String::npos)
+                    return child;
+            }
+        }
+        return nullptr;
+    };
     if (incremental && evicted > 0 && evicted == appended && appended <= lines.size() / 2)
     {
         // All conditions are cheap reads of state the last update left
@@ -5327,11 +5391,18 @@ void UpdateLogs(Rml::ElementDocument* document, LogSelection* selection)
         Rml::Element* first = count > 0 ? panel->GetChild(0) : nullptr;
         Rml::Element* last = count > 0 ? panel->GetChild(count - 1) : nullptr;
         const float height = first ? first->GetBox().GetSize(Rml::BoxArea::Border).y : 0.0f;
+        // Rows carry time + level + message, plus a source span only when the
+        // stored text had a `[tag]` prefix, so 3 or 4 children. The first and
+        // last spans pin the shape; the recycle below locates the rest by
+        // class and falls back if a recycled row's source presence differs.
         pooled = pool_document == document && pool_panel == panel && (size_t)count == previous_lines
             && first && last && height > 0.0f
             && last->GetBox().GetSize(Rml::BoxArea::Border).y == height
             && (pool_row_height == 0.0f || pool_row_height == height)
-            && first->GetNumChildren() == 2 && last->GetNumChildren() == 2
+            && first->GetNumChildren() >= 3 && first->GetNumChildren() <= 4
+            && last->GetNumChildren() >= 3 && last->GetNumChildren() <= 4
+            && child_by_class(first, "log-time") && child_by_class(first, "log-text")
+            && child_by_class(last, "log-time") && child_by_class(last, "log-text")
             && pool_head < (size_t)count;
         if (pooled)
             pool_row_height = height;
@@ -5379,20 +5450,32 @@ void UpdateLogs(Rml::ElementDocument* document, LogSelection* selection)
         const auto& entry = lines[i];
         const bool latest = (i + 1 == lines.size());
         const size_t age = lines.size() - 1 - i;
-        const char* tag = entry.first == 1 ? "WARN" : entry.first == 2 ? "ERR" : "INFO";
-        const char* lvl = entry.first == 1 ? "warn" : entry.first == 2 ? "err" : "info";
+        const char* tag = entry.level == 1 ? "WARN" : entry.level == 2 ? "ERR" : "INFO";
+        const char* lvl = entry.level == 1 ? "warn" : entry.level == 2 ? "err" : "info";
+        char time_text[16];
+        format_time(entry.ts_ms, time_text, sizeof(time_text));
+        std::string source, display;
+        split_source(entry.text, source, display);
         Rml::String row = "<div class=\"log-line";
         if (latest) row += " latest";
         // Rows that arrived while the page was open rise in with the wash;
         // redrawing existing rows never replays their entrance.
         if (appended > 0 && age < 4)
             row += " new-" + std::to_string(age);
-        row += "\"><span class=\"tag lvl-";
+        row += "\"><span class=\"log-time\">";
+        row += time_text;
+        row += "</span><span class=\"tag lvl-";
         row += lvl;
         row += "\">";
         row += tag;
-        row += "</span><span class=\"log-text\">";
-        row += escape_log(entry.second);
+        row += "</span>";
+        if (!source.empty()) {
+            row += "<span class=\"log-src\">";
+            row += escape_log(source);
+            row += "</span>";
+        }
+        row += "<span class=\"log-text\">";
+        row += escape_log(display);
         row += "</span></div>";
         return row;
     };
@@ -5408,13 +5491,34 @@ void UpdateLogs(Rml::ElementDocument* document, LogSelection* selection)
         for (size_t k = 0; k < appended; ++k)
         {
             Rml::Element* row = panel->GetChild((int)((pool_head + k) % count));
-            Rml::Element* tag_span = row ? row->GetChild(0) : nullptr;
-            Rml::Element* text_span = row ? row->GetChild(1) : nullptr;
+            // Rows always carry [time, tag, (source), text] in that order: the
+            // gate above checked the shape of the first and last row, and only
+            // row_markup ever builds them, so the spans are read by position
+            // instead of by class name (a class scan allocates a string per
+            // child, and this runs for every recycled row of every line).
+            const int kids = row ? row->GetNumChildren() : 0;
+            Rml::Element* time_span = kids >= 3 ? row->GetChild(0) : nullptr;
+            Rml::Element* tag_span = kids >= 3 ? row->GetChild(1) : nullptr;
+            Rml::Element* src_span = kids == 4 ? row->GetChild(2) : nullptr;
+            Rml::Element* text_span = kids >= 3 ? row->GetChild(kids - 1) : nullptr;
+            auto* time_text = time_span ? dynamic_cast<Rml::ElementText*>(time_span->GetFirstChild()) : nullptr;
             auto* tag_text = tag_span ? dynamic_cast<Rml::ElementText*>(tag_span->GetFirstChild()) : nullptr;
+            auto* src_text = src_span ? dynamic_cast<Rml::ElementText*>(src_span->GetFirstChild()) : nullptr;
             auto* body_text = text_span ? dynamic_cast<Rml::ElementText*>(text_span->GetFirstChild()) : nullptr;
             const size_t i = lines.size() - appended + k;
             const auto& entry = lines[i];
-            const char* tag = entry.first == 1 ? "WARN" : entry.first == 2 ? "ERR" : "INFO";
+            const char* tag = entry.level == 1 ? "WARN" : entry.level == 2 ? "ERR" : "INFO";
+            std::string source, display;
+            split_source(entry.text, source, display);
+            // A recycled row can only take a line with the same source
+            // presence: adding or dropping the source span would dirty
+            // layout, so such a line takes the full rebuild below instead.
+            if (!time_span || !tag_span || !text_span || !body_text
+                || (!source.empty()) != (src_span != nullptr))
+            {
+                all_fast = false;
+                break;
+            }
             // The level colours are written as inline properties, not as the
             // lvl-* classes: a class change dirties the panel's child
             // definitions and re-matches the whole theme against all two
@@ -5423,11 +5527,39 @@ void UpdateLogs(Rml::ElementDocument* document, LogSelection* selection)
             {
                 static const char* const k_bg[] = { "rgba(56,189,248,16%)", "rgba(251,191,36,16%)", "rgba(251,113,133,16%)" };
                 static const char* const k_fg[] = { "#38bdf8", "#fbbf21", "#fb7185" };
-                const int lvl = entry.first == 2 ? 2 : entry.first;
+                const int lvl = entry.level == 2 ? 2 : entry.level;
                 tag_span->SetProperty("background-color", k_bg[lvl]);
                 tag_span->SetProperty("color", k_fg[lvl]);
             }
-            if (!fast_text(tag_text, row, tag) || !fast_text(body_text, row, entry.second))
+            char time_buf[16];
+            format_time(entry.ts_ms, time_buf, sizeof(time_buf));
+            // The source column sits before the message. A layout-free write
+            // never moves the message (nothing re-flows), so the only risk is
+            // the new tag overflowing the column's laid-out box and touching
+            // the message. Compare measured widths, not lengths: with the
+            // theme's fixed-width column, tags of different lengths that fit
+            // the box still recycle in place; a tag wider than the box (or a
+            // column with no laid-out width to clip it, before the theme's
+            // width lands) takes the rebuild that re-flows the row. A column
+            // the theme hides (mobile) has no laid-out width and cannot touch
+            // anything, so any source text is safe there.
+            const float src_box = src_span ? src_span->GetBox().GetSize(Rml::BoxArea::Border).x : 0.0f;
+            const bool src_laid_out = src_box > 0.5f;
+            bool src_ok = true;
+            if (src_span && src_laid_out && !source.empty())
+            {
+                const float src_w = (float)Rml::ElementUtilities::GetStringWidth(
+                    src_text, Rml::StringView(source.data(), source.data() + source.size()));
+                src_ok = src_w <= src_box - 0.5f;
+            }
+            if (!src_ok)
+            {
+                all_fast = false;
+                break;
+            }
+            const bool wrote_src = source.empty() ? true : fast_text(src_text, row, source);
+            if (!fast_text(time_text, row, time_buf) || !fast_text(tag_text, row, tag)
+                || !wrote_src || !fast_text(body_text, row, display))
             {
                 all_fast = false;
                 break;
@@ -5467,11 +5599,11 @@ void UpdateLogs(Rml::ElementDocument* document, LogSelection* selection)
             // a property on the row's text node. The 2.5dp left border of
             // the class-based marker is border-left-width, which forces
             // layout, so the pooled marker carries the tint and the colour.
-            auto set_latest = [](Rml::Element* row, bool on) {
+            auto set_latest = [&](Rml::Element* row, bool on) {
                 if (!row)
                     return;
                 row->SetProperty("decorator", on ? "vertical-gradient( rgba(34,211,238,9%) rgba(34,211,238,9%) )" : "");
-                if (Rml::Element* text_span = row->GetChild(1))
+                if (Rml::Element* text_span = row->GetChild(row->GetNumChildren() - 1))
                 {
                     if (auto* text = dynamic_cast<Rml::ElementText*>(text_span->GetFirstChild()))
                     {
@@ -5541,7 +5673,7 @@ void UpdateLogs(Rml::ElementDocument* document, LogSelection* selection)
     rendered_revision = revision;
     rendered_document = document;
     rendered_lines = lines.size();
-    rendered_tail = lines.empty() ? std::string() : lines.back().second;
+    rendered_tail = lines.empty() ? std::string() : lines.back().text;
 
     // Side summary mirrors the buffer the console just received.
     size_t warnings = 0;
@@ -5549,9 +5681,9 @@ void UpdateLogs(Rml::ElementDocument* document, LogSelection* selection)
     size_t bytes = 0;
     for (const auto& entry : lines)
     {
-        if (entry.first == 1) ++warnings;
-        else if (entry.first == 2) ++errors;
-        bytes += entry.second.size();
+        if (entry.level == 1) ++warnings;
+        else if (entry.level == 2) ++errors;
+        bytes += entry.text.size();
     }
     auto set_text = [document](const char* id, const Rml::String& text) {
         if (Rml::Element* element = ById(document, id))
@@ -5570,7 +5702,10 @@ void UpdateLogs(Rml::ElementDocument* document, LogSelection* selection)
     set_text("log-size", size_text);
 
     // The selection needs the same rows the panel was just given: a press is
-    // turned back into text through them, not by walking the document.
+    // turned back into text through them, not by walking the document. It
+    // measures the displayed message (source prefix stripped), because that
+    // is what the .log-text span shows; the stored lines remain the source
+    // for copy-all and the summary.
     if (selection)
     {
         selection->SetLines(&lines);

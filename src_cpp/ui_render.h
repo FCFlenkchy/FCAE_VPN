@@ -70,6 +70,17 @@ inline bool start(const std::vector<Config>& jobs, uint32_t workers) {
 // The protocol list Home shows, and the choice behind it. Declared here -- and
 // defined in ui_render.cpp -- because the RmlUi page draws the same list: the
 // two layers must name a session the same way, so they read one list, not two.
+/// One entry in the log ring: the level the producer asked for, the text
+/// exactly as pushed (prefixes and all), and the wall-clock time it arrived.
+/// Producers supply neither a timestamp nor a source, so both are derived
+/// later: the time from `ts_ms`, the source only when the text itself carries
+/// a `[tag]` prefix.
+struct LogLine {
+    int level = 0;
+    std::string text;
+    uint64_t ts_ms = 0; // milliseconds since the Unix epoch, captured in add_log()
+};
+
 struct TransportLabels
 {
     std::vector<std::string> names;
@@ -469,7 +480,7 @@ struct AppState {
     double last_telem_t = 0.0;
 
     mutable std::mutex logs_mutex;
-    std::deque<std::pair<int, std::string>> logs;
+    std::deque<LogLine> logs;
     int  max_logs    = 200;
     bool auto_scroll = true;
     bool purple_wash = true; // the violet aurora wash along the page edges
@@ -530,12 +541,15 @@ struct AppState {
         if (!msg) return;
         std::string s(msg);
         if (s.rfind("[psiphon] {", 0) != 0 && s.size() > 256) s.resize(256);
+        const uint64_t ts_ms = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count());
         std::lock_guard<std::mutex> lock(logs_mutex);
         logs_bytes += s.size();
-        logs.emplace_back(level, std::move(s));
+        logs.push_back(LogLine{level, std::move(s), ts_ms});
         ++logs_revision;
         while ((int)logs.size() > max_logs || (logs_bytes > 2 * 1024 * 1024 && logs.size() > 1)) {
-            logs_bytes -= logs.front().second.size();
+            logs_bytes -= logs.front().text.size();
             logs.pop_front();
         }
     }
@@ -545,7 +559,7 @@ struct AppState {
         std::string out;
         out.reserve(logs.size() * 64);
         for (const auto& e : logs) {
-            out += e.second;
+            out += e.text;
             out.push_back('\n');
         }
         return out;
@@ -560,7 +574,20 @@ struct AppState {
 
     // Capture content and revision together, including same-size replacements.
     /// Refresh `out` only when the log changed since `revision`.
+    /// The pair shape is kept for callers that predate LogLine (the Dear ImGui
+    /// page and its tests): they see exactly the same level and text as before.
     void sync_logs(uint64_t& revision, std::vector<std::pair<int, std::string>>& out) const {
+        std::lock_guard<std::mutex> lock(logs_mutex);
+        if (revision == logs_revision) return;
+        revision = logs_revision;
+        out.clear();
+        out.reserve(logs.size());
+        for (const auto& e : logs)
+            out.emplace_back(e.level, e.text);
+    }
+
+    /// The same snapshot with the arrival time kept, for the RmlUi log page.
+    void sync_log_lines(uint64_t& revision, std::vector<LogLine>& out) const {
         std::lock_guard<std::mutex> lock(logs_mutex);
         if (revision == logs_revision) return;
         revision = logs_revision;

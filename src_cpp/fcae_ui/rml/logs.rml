@@ -39,26 +39,17 @@
 				<div class="page-title">Logs</div>
 				<div class="page-sub">Live session output from the tunnel, core and network layers.</div>
 			</div>
-			<div class="spacer"></div>
-			<div class="logs-tools">
-				<div class="search-box"><span class="search-icon icon-search"></span><span class="search-ph">Filter logs</span></div>
-				<div class="icon-button square" id="log-settings-open" title="Log settings" tab-index="auto"><span class="btn-icon icon-sliders"></span></div>
-				<button class="tool-button with-icon" id="log-copy" title="Copy all log lines" tab-index="auto"><span class="btn-icon icon-copy"></span><span>Copy</span></button>
-				<div class="icon-button square" id="log-clear" title="Clear logs" tab-index="auto"><span class="btn-icon icon-trash"></span></div>
-			</div>
 		</div>
 
-		<div id="log-chips">
-			<span class="fchip on"><span>All</span></span>
-			<span class="fchip"><span>Info</span></span>
-			<span class="fchip"><span>Warn</span></span>
-			<span class="fchip"><span>Error</span></span>
-			<span class="fchip"><span>Network</span></span>
-			<span class="fchip"><span>Core</span></span>
+		<div id="log-toolbar">
+			<span class="log-toolbar-label">Auto scroll</span>
+			<div class="toggle mini on" id="auto-scroll" title="Follow new log lines" tab-index="auto"><span class="toggle-track"><span class="knob"></span></span></div>
+			<div class="spacer"></div>
+			<span id="log-copied"></span>
 		</div>
 
 		<div id="logs-content">
-			<!-- Console: monospaced rows with level tags, rebuilt by the host. -->
+			<!-- Console: monospaced rows with time, level tag, source and message, rebuilt by the host. -->
 			<div class="console-card">
 				<div class="console-head">
 					<div class="win-dots"><span class="win-dot rose"></span><span class="win-dot amber"></span><span class="win-dot mint"></span></div>
@@ -67,15 +58,16 @@
 					<span class="live-pill"><span class="live-dot"></span><span>LIVE</span></span>
 				</div>
 				<div id="log-panel">
-					<div class="log-line"><span class="tag lvl-info">INFO</span><span class="log-text">config loaded: FCAE_VPN.cfg</span></div>
-					<div class="log-line"><span class="tag lvl-info">INFO</span><span class="log-text">settings and profile ready</span></div>
-					<div class="log-line latest"><span class="tag lvl-info">INFO</span><span class="log-text">waiting for a session</span></div>
+					<div class="log-line"><span class="log-time">12:04:28.114</span><span class="tag lvl-info">INFO</span><span class="log-src">config</span><span class="log-text">config loaded: FCAE_VPN.cfg</span></div>
+					<div class="log-line"><span class="log-time">12:04:28.131</span><span class="tag lvl-info">INFO</span><span class="log-src">app</span><span class="log-text">settings and profile ready</span></div>
+					<div class="log-line latest"><span class="log-time">12:04:28.142</span><span class="tag lvl-info">INFO</span><span class="log-text">waiting for a session</span></div>
 				</div>
 				<div id="log-footer">
-					<div id="log-status"><span class="caption" id="log-count">0 lines</span><span class="caption" id="log-follow"><span>following</span></span><span class="log-meta">UTF-8 · LF</span></div>
-					<span id="log-copied"></span>
+					<div id="log-status"><span class="caption" id="log-count">0 lines</span><span class="caption" id="log-follow"><span>following</span></span></div>
 					<div class="spacer"></div>
 					<div id="log-actions">
+						<button class="tool-button compact" id="log-clear" title="Clear logs" tab-index="auto"><span>Clear</span></button>
+						<button class="tool-button compact" id="log-copy" title="Copy all log lines" tab-index="auto"><span>Copy</span></button>
 						<button class="tool-button compact" id="log-jump" title="Jump to latest log line" tab-index="auto"><span>Latest</span></button>
 					</div>
 				</div>
@@ -119,41 +111,6 @@
 		</div>
 	</div>
 
-	<!-- Log settings: everything the console's own controls used to keep in
-	     the side rail, behind the gear in the toolbar. -->
-	<div id="log-settings-overlay" class="overlay hidden">
-		<div id="log-settings-dialog" class="dialog glass" role="dialog" aria-modal="true" aria-labelledby="log-settings-title"><div class="sheet-handle" aria-hidden="true"></div>
-			<div class="dlg-fill"></div>
-			<div class="dialog-head">
-				<div class="dialog-head-icon tile-cyan"><span class="tile-icon icon-sliders"></span></div>
-				<div class="dialog-head-copy">
-					<div id="log-settings-title" class="dialog-title">Log settings</div>
-					<span class="dialog-sub">What the console records and keeps.</span>
-				</div>
-				<div class="spacer"></div>
-				<div class="icon-button icon-close" id="log-settings-close" title="Close" tab-index="auto"></div>
-			</div>
-			<div class="dialog-body log-settings-body">
-				<div class="source-row"><span class="source-dot cyan"></span><span class="source-name">Auto-scroll</span><div class="spacer"></div><div class="toggle mini on" id="auto-scroll" title="Follow new log lines" tab-index="auto"><span class="toggle-track"><span class="knob"></span></span></div></div>
-				<div class="hairline"></div>
-				<div class="source-row"><span class="source-dot cyan"></span><span class="source-name">Tunnel</span><div class="spacer"></div><div class="toggle mini on"><span class="toggle-track"><span class="knob"></span></span></div></div>
-				<div class="source-row"><span class="source-dot mint"></span><span class="source-name">Network</span><div class="spacer"></div><div class="toggle mini on"><span class="toggle-track"><span class="knob"></span></span></div></div>
-				<div class="source-row"><span class="source-dot violet"></span><span class="source-name">DNS</span><div class="spacer"></div><div class="toggle mini on"><span class="toggle-track"><span class="knob"></span></span></div></div>
-				<div class="source-row"><span class="source-dot sky"></span><span class="source-name">Core</span><div class="spacer"></div><div class="toggle mini on"><span class="toggle-track"><span class="knob"></span></span></div></div>
-				<div class="hairline"></div>
-				<span class="log-path mono">…/FCAE/logs/session.log</span>
-				<div class="log-file-row">
-					<span class="log-keep">Keep logs for 7 days</span>
-					<div class="spacer"></div>
-					<span class="log-open">Open folder</span>
-				</div>
-			</div>
-			<div class="dialog-foot">
-				<div class="spacer"></div>
-				<button id="log-settings-done" class="tool-button btn btn-primary" tab-index="auto"><span>Done</span></button>
-			</div>
-		</div>
-	</div>
 
 	<div id="connection-error-overlay" class="overlay hidden">
 		<div id="connection-error-dialog" class="dialog glass" role="dialog" aria-modal="true" aria-labelledby="connection-error-title"><div class="sheet-handle" aria-hidden="true"></div>
