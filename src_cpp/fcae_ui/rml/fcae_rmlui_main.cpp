@@ -4430,6 +4430,62 @@ void UpdateBackgroundPicker(Rml::ElementDocument* document)
         if (preset->GetValue() != current) preset->SetValue(current);
     }
 
+    // The preview's caption and the picker's one line of feedback come from the
+    // same state the select does: the built-in picture, "none", or the added
+    // image the user picked. Written only when they move, like everything else
+    // in this function.
+    {
+        const int mode = ui_background_mode();
+        const int count = ui_background_image_count();
+        int active = -1;
+        for (int i = 0; i < count; ++i)
+            if (ui_background_image_active(i)) active = i;
+
+        Rml::String name, desc;
+        if (active >= 0 && mode != 1) {
+            name = ui_background_image_name(active);
+            desc = "Your picture · stored on this device";
+        } else if (mode == 1) {
+            name = "No artwork";
+            desc = "Plain backdrop behind the glass";
+        } else {
+            name = "Aurora Peaks";
+            desc = "Mountain artwork · default preset";
+        }
+
+        Rml::String resolution = "1536 × 1024";
+        const uint8_t* rgba = nullptr;
+        int width = 0, height = 0;
+        uint64_t generation = 0;
+        if (mode != 1 && ui_background_custom_pixels(rgba, width, height, generation) &&
+            width > 0 && height > 0) {
+            char buf[32];
+            std::snprintf(buf, sizeof buf, "%d × %d", width, height);
+            resolution = buf;
+        } else if (mode == 1) {
+            resolution = "—";
+        }
+
+        auto set_text = [document](const char* id, const Rml::String& text) {
+            if (Rml::Element* element = ById(document, id))
+                if (element->GetInnerRML() != text)
+                    element->SetInnerRML(text);
+        };
+        set_text("bg-preview-name", name);
+        set_text("bg-preview-desc", desc);
+        set_text("bg-resolution", resolution);
+
+        // The picker's single line of feedback: a failure, usually ("Install
+        // zenity or kdialog", "Could not read that file"), or nothing.
+        const char* note = ui_background_note();
+        if (Rml::Element* element = ById(document, "background-note")) {
+            const Rml::String text = note ? Rml::String(note) : Rml::String();
+            if (element->GetInnerRML() != text)
+                element->SetInnerRML(text);
+            element->SetClass("hidden", text.empty());
+        }
+    }
+
     if (Rml::Element* holder = ById(document, "background-images"))
     {
         Rml::String markup;
@@ -4951,34 +5007,6 @@ void UpdateHome(Rml::ElementDocument* document)
         const unsigned long long total = (unsigned long long)telemetry.uptime_secs;
         std::snprintf(uptime_text, sizeof(uptime_text), "%02llu:%02llu:%02llu",
                       total / 3600ull, (total / 60ull) % 60ull, total % 60ull);
-    }
-
-    // Micro status chips follow the same state machine.
-    {
-        const char* m1 = error ? "Connection failed" : busy ? "1 \xc2\xb7 Handshake done" :
-                         paused ? "Tunnel paused" : g_state.connected ? "AES-256-GCM" : "Kill switch On";
-        const char* m2 = error ? "Check Logs" : busy ? "2 \xc2\xb7 Tunnel opening" :
-                         paused ? "Leak guard On" : g_state.connected ? "Leak guard On" : "Leak guard On";
-        Rml::String m3_storage;
-        const char* m3 = error ? "Try again" : busy ? "3 \xc2\xb7 Verify route" :
-                         paused ? "Resume when ready" : g_state.connected ? "" : "Auto-connect Off";
-        if (!error && !busy && !paused && g_state.connected)
-        {
-            m3_storage = Rml::String("Uptime ") + uptime_text;
-            m3 = m3_storage.c_str();
-        }
-        const char* ids[3] = {"micro-label-1", "micro-label-2", "micro-label-3"};
-        const char* values[3] = {m1, m2, m3};
-        for (int i = 0; i < 3; ++i)
-            if (auto* element = ById(document, ids[i]))
-                if (element->GetInnerRML() != values[i]) element->SetInnerRML(values[i]);
-        // While the handshake runs its three steps, the chips enter in order
-        // (180 ms each, 60 ms apart) instead of all snapping at once.
-        if (Rml::Element* row = ById(document, "micro-row")) {
-            const bool stepping = busy && !error;
-            if (row->IsClassSet("stepping") != stepping)
-                row->SetClass("stepping", stepping);
-        }
     }
 
     // High contrast is a stored setting: keep the document class in step.
