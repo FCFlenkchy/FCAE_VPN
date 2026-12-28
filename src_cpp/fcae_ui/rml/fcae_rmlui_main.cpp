@@ -77,7 +77,10 @@ class TextCommitter;
 struct Binding;
 
 // The definitions are below Pages; these are the only members it calls.
-void BindDocument(Rml::ElementDocument* document);
+void BindDocument(Rml::ElementDocument* document, bool fresh);
+// Drops every per-document binding table; Pages::Close calls it before the
+// cached documents are destroyed.
+void ResetSettingsBindings();
 
 // ---------------------------------------------------------------------------
 // Settings the three pages change. These are the values the engine is told
@@ -123,11 +126,6 @@ float g_hex_down_y = 0.0f;
 
 // The connection facts as plain text, kept for "Copy details" in the dialog.
 std::string g_info_copy_text;
-
-// Motion & access (Settings -> Appearance): halts orbit/aurora loops and
-// collapses transitions to 120 ms fades. Session-scoped, re-applied on every
-// page change because each page is a fresh document body.
-bool g_reduce_motion = false;
 
 // How many physical pixels one design unit is on this display, taken from the
 // context at the top of every frame (the frontend sets it next to the context's
@@ -278,9 +276,13 @@ int NavPage(const Rml::Element* element)
     return -1;
 }
 
+// The document currently on screen. Pages keeps one parsed document per tab
+// alive and swaps between them, so this is the active one.
+static Rml::ElementDocument* g_active_document = nullptr;
+
 // ---------------------------------------------------------------------------
-// Document switching. One document is alive at a time; the navigation bar is
-// the only thing that ever asks for a different one.
+// Document switching. One parsed document per tab is kept for the lifetime of
+// the host; the navigation bar swaps which one is on screen.
 // ---------------------------------------------------------------------------
 // A press on the footer's button scrolls the log body back to its last line.
 class LogJump : public Rml::EventListener
@@ -288,10 +290,7 @@ class LogJump : public Rml::EventListener
 public:
     void ProcessEvent(Rml::Event&) override
     {
-        Rml::Context* context = Rml::GetContext("fcae");
-        if (!context)
-            return;
-        Rml::ElementDocument* document = context->GetDocument(0);
+        Rml::ElementDocument* document = g_active_document;
         if (!document)
             return;
         // The jump is the one press that both moves the view and re-arms the
@@ -728,11 +727,22 @@ public:
             s_log_wheel_frames = 0;
             return;
         }
-        Rml::Element* button = event.GetTargetElement();
+        Rml::Element* target = event.GetTargetElement();
+        // The sheet's backdrop is the one part of the overlay that dismisses
+        // it. Every press inside the dialog bubbles through the same overlay,
+        // so checking the target itself keeps content presses from closing it.
+        if (target && target->GetId() == "log-settings-overlay")
+        {
+            if (Rml::Element* overlay = document->GetElementById("log-settings-overlay"))
+                overlay->SetClass("hidden", true);
+            event.StopPropagation();
+            ui_request_redraw();
+            return;
+        }
+        Rml::Element* button = target;
         while (button && button->GetId() != "log-clear" && button->GetId() != "log-copy"
                && button->GetId() != "auto-scroll" && button->GetId() != "log-settings-open"
-               && button->GetId() != "log-settings-close" && button->GetId() != "log-settings-overlay"
-               && button->GetId() != "log-settings-done")
+               && button->GetId() != "log-settings-close" && button->GetId() != "log-settings-done")
             button = button->GetParentNode();
         if (!button)
             return;
@@ -740,10 +750,11 @@ public:
         // over the console and closes on its button or on a press outside it,
         // the same gesture contract as every other dialog on these pages.
         if (button->GetId() == "log-settings-open" || button->GetId() == "log-settings-close"
-            || button->GetId() == "log-settings-overlay" || button->GetId() == "log-settings-done")
+            || button->GetId() == "log-settings-done")
         {
             if (Rml::Element* overlay = document->GetElementById("log-settings-overlay"))
                 overlay->SetClass("hidden", button->GetId() != "log-settings-open");
+            event.StopPropagation();
             ui_request_redraw();
             return;
         }
@@ -752,12 +763,14 @@ public:
             g_app.auto_scroll = !g_app.auto_scroll;
             ui_save_config();
             UpdateLogFollow(document);
+            event.StopPropagation();
             ui_request_redraw();
             return;
         }
         if (button->GetId() == "log-clear")
         {
             g_app.clear_logs();
+            event.StopPropagation();
             ui_request_redraw();
             return;
         }
@@ -766,6 +779,7 @@ public:
             return;
         fcae_rmlui::CopyToClipboard(text.c_str());
         g_app.note_copy("Copied!");
+        event.StopPropagation();
         ui_request_redraw();
     }
 
@@ -1099,7 +1113,11 @@ class DestinationSettings : public Rml::EventListener {
         return e ? e->GetValue().c_str() : "";
     }
     void set(const char* id, const std::string& value) {
-        if (auto* e=dynamic_cast<Rml::ElementFormControl*>(doc->GetElementById(id))) e->SetValue(value);
+        if (auto* e=dynamic_cast<Rml::ElementFormControl*>(doc->GetElementById(id)))
+            if (e->GetValue() != value) e->SetValue(value);
+    }
+    static void write_text(Rml::Element* e, const std::string& text) {
+        if (e && e->GetInnerRML() != text) e->SetInnerRML(text);
     }
     static std::string escape(const std::string& value) {
         std::string out; for(char c:value) { if(c=='&')out+="&amp;"; else if(c=='<')out+="&lt;"; else if(c=='>')out+="&gt;"; else out+=c; } return out;
@@ -1109,7 +1127,7 @@ class DestinationSettings : public Rml::EventListener {
         while(at<text.size()) { auto end=text.find('\n',at); if(end==std::string::npos)end=text.size(); out.push_back(text.substr(at,end-at)); at=end+1; }
         return out;
     }
-    void message(const std::string& value) { if(auto* e=doc->GetElementById("destination-message"))e->SetInnerRML(escape(value)); }
+    void message(const std::string& value) { write_text(doc->GetElementById("destination-message"), escape(value)); }
     void reset() { editing=-1; original.clear(); set("destination-target",""); set("destination-ports",""); if(auto* e=doc->GetElementById("destination-save"))e->SetInnerRML("<span>Add rule</span>"); if(auto* e=doc->GetElementById("destination-cancel"))e->SetClass("hidden",true); }
     void draw() {
         auto* list=doc->GetElementById("destination-rules"); if(!list)return;
@@ -1127,7 +1145,9 @@ class DestinationSettings : public Rml::EventListener {
             html+="<div class=\"destination-row\"><div class=\"destination-label\">"+escape(label)+"</div><div class=\"destination-actions\"><button data-destination-edit=\""+std::to_string(i)+"\"><span>Edit</span></button><button data-destination-remove=\""+std::to_string(i)+"\"><span>Remove</span></button></div></div>";
         }
         if(html.empty())html="<span class=\"note\">No destination rules.</span>";
-        list->SetInnerRML(html);
+        // Wiring runs on every visit to the cached page; rewriting identical
+        // markup dirtied layout and relaid the whole settings document out.
+        write_text(list, html);
     }
 public:
     void Wire(Rml::ElementDocument* document) {
@@ -1322,37 +1342,64 @@ public:
 
     bool Show(int page)
     {
-        fx_location_html.clear(); ur_region_html.clear(); psiphon_region_html.clear();
+        if (page < 0 || page > 2) page = 1;
+        // Asking for the page that is already on screen changes nothing.
+        if (document && pages[page] == document)
+            return true;
         fx_last_location = ur_last_region = "\001";
         if (document)
         {
-            // The old panel is about to be destroyed. Cancel any outstanding
-            // gesture before its listener can refer to a stale DOM node.
+            // The page being left keeps its DOM but goes behind the new one.
+            // Cancel any outstanding selection gesture before it leaves, and
+            // put its page-local overlays back to their closed state so a tab
+            // never comes back with a stale dialog over it.
             log_selection.Collect(nullptr);
-            document->Close();
+            for (const char* id : {"log-settings-overlay", "transport-overlay", "info-overlay",
+                                   "destination-overlay", "app-route-overlay", "core-config-overlay",
+                                   "fx-captcha-overlay", "fx-verify-overlay", "fx-login-overlay", "fx-overlay",
+                                   "ur-verify-overlay", "ur-login-overlay", "ur-overlay"})
+                if (Rml::Element* overlay = document->GetElementById(id))
+                    overlay->SetClass("hidden", true);
+            info_open = false;
+            document->Hide();
             document = nullptr;
+            g_active_document = nullptr;
         }
 
         g_state.page = page;
-        // A new document starts with every list shut, so the state that tracks
-        // which one is open has to start empty with it -- otherwise the layer
-        // remembers a list that no longer exists.
+        // Every list starts shut when a page comes forward, so the state that
+        // tracks which one is open cannot name a list that is not showing.
         menu_open.clear();
         transport_open = false;
         nav_order.clear();
-        document = context->LoadDocument(directory + "/" + PageDocument(page));
-        if (!document)
-            return false;
-
-        document->Show();
-        document->SetClass("reduce-motion", g_reduce_motion);
-        document->SetClass("no-bloom", !g_app.portal_bloom);
-        document->SetClass("high-contrast", g_app.high_contrast);
-        if (Rml::Element* motion = document->GetElementById("reduce-motion-toggle"))
+        Rml::ElementDocument*& cached = pages[page];
+        const bool fresh = !cached;
+        if (!cached)
         {
-            motion->SetClass("on", g_reduce_motion);
-            motion->AddEventListener("click", this);
+            cached = context->LoadDocument(directory + "/" + PageDocument(page));
+            // These strings mirror what a cached document's selects already
+            // hold. Clearing them on every visit made the first frame back
+            // rebuild the whole Psiphon region list (hundreds of options) and
+            // relayout the page for nothing; only a reloaded document starts
+            // from different markup.
+            // These mirror selects that live in settings.rml only. Clearing
+            // them whenever any page loaded made opening Logs wipe Settings'
+            // cache, so the next visit rebuilt the Psiphon list for nothing.
+            if (page == 0)
+            {
+                fx_location_html.clear(); ur_region_html.clear(); psiphon_region_html.clear();
+            }
         }
+        if (!cached)
+            return false;
+        document = cached;
+        // GetDocument(0) is the active page everywhere else; with three cached
+        // documents in the context the active one is kept at the back, where
+        // the hidden documents are skipped by rendering and hit testing.
+        document->PushToBack();
+        document->Show();
+        g_active_document = document;
+        document->SetClass("high-contrast", g_app.high_contrast);
         document->AddEventListener("keydown", &g_emoji_editor_keys, true);
         document->AddEventListener("keydown", &g_back_keys, true);
         // Where the pointer is, for the hint: see PointerTracker.
@@ -1367,8 +1414,10 @@ public:
         WireLogFooter();
         background_picker.Collect(document);
         // Every page is bound the same way: the documents say what they edit,
-        // fcae_rmlui_settings.h says where that lives.
-        BindDocument(document);
+        // fcae_rmlui_settings.h says where that lives. A cached page keeps the
+        // controls and bindings it was born with, so only a freshly loaded
+        // document rebuilds them.
+        BindDocument(document, fresh);
         // Every page draws the same backdrop, so it is the same darkness.
         UpdateScrim(document);
         WireSettingsScroll();
@@ -1683,11 +1732,18 @@ public:
     // Used by Shutdown(): the document must outlive nothing.
     void Close()
     {
-        if (document)
+        log_selection.Collect(nullptr);
+        ResetSettingsBindings();
+        for (Rml::ElementDocument*& cached : pages)
         {
-            document->Close();
-            document = nullptr;
+            if (cached)
+            {
+                cached->Close();
+                cached = nullptr;
+            }
         }
+        document = nullptr;
+        g_active_document = nullptr;
         nav_order.clear();
     }
 
@@ -1896,9 +1952,11 @@ private:
             list->AddEventListener("keydown", this);
         transport_overlay = document->GetElementById("transport-overlay");
         transport_open = false;
+        // The dialog starts hidden in the markup; ShowTransportDialog(true)
+        // builds its rows the moment it is opened. Rebuilding them on every
+        // tab switch dirtied layout for a panel nobody could see.
         ShowTransportDialog(false);
         ShowMenu(menu_open);
-        BuildTransportDialog(document);
     }
 
     /// The Info button and the dialog it opens.
@@ -2103,18 +2161,6 @@ private:
         // hidden selects the old combo boxes did: set the value, then switch.
         if (event.GetType() == "click") {
             Rml::Element* target = event.GetTargetElement();
-            if (Rml::Element* motion = document->GetElementById("reduce-motion-toggle")) {
-                Rml::Element* hit = target;
-                while (hit && hit != motion) hit = hit->GetParentNode();
-                if (hit == motion) {
-                    g_reduce_motion = !g_reduce_motion;
-                    motion->SetClass("on", g_reduce_motion);
-                    document->SetClass("reduce-motion", g_reduce_motion);
-                    ui_request_redraw();
-                    event.StopPropagation();
-                    return;
-                }
-            }
             std::string tid;
             for (Rml::Element* hit = target; hit && tid.empty(); hit = hit->GetParentNode()) {
                 const std::string id = hit->GetId();
@@ -2683,6 +2729,10 @@ private:
 
     Rml::Context* context = nullptr;
     Rml::ElementDocument* document = nullptr;
+    // One parsed document per tab (0 = settings, 1 = home, 2 = logs). They are
+    // built on first visit and then kept, so changing tabs costs a show/hide
+    // instead of re-parsing the markup and re-laying-out the page.
+    Rml::ElementDocument* pages[3] = {nullptr, nullptr, nullptr};
     std::string directory;
     std::vector<Rml::Element*> nav_order;
     std::vector<Rml::Element*> control_elements;
@@ -2728,7 +2778,7 @@ public:
                                "fx-captcha-overlay", "fx-verify-overlay", "fx-login-overlay", "fx-overlay",
                                "ur-verify-overlay", "ur-login-overlay", "ur-overlay",
                                "app-route-overlay", "core-config-overlay", "destination-overlay",
-                               "transport-overlay", "info-overlay"})
+                               "transport-overlay", "info-overlay", "log-settings-overlay"})
             if (Rml::Element* element = document->GetElementById(id))
                 if (!element->IsClassSet("hidden")) return true;
         return false;
@@ -2756,6 +2806,7 @@ public:
             {"destination-overlay", "destination-close"},
             {"transport-overlay", "transport-close"},
             {"info-overlay", "info-close"},
+            {"log-settings-overlay", "log-settings-close"},
         };
         for (const auto& entry : table)
         {
@@ -2800,6 +2851,12 @@ struct Binding {
     // stored value has not moved, which is every binding but the one being
     // dragged during a slider drag.
     std::string last;
+    // Slider geometry last written to `fill`: the fill's width is in pixels
+    // measured from its track, so it is recomputed on every refresh to follow
+    // a resize, but writing the same width again dirties layout for the whole
+    // (very large) settings document. Remember both inputs and skip when equal.
+    float fill_fraction = -1.0f;
+    float fill_span = -1.0f;
 };
 
 std::vector<Binding> g_bindings;
@@ -2820,11 +2877,33 @@ void RefreshBindings();
 // page, so the document needs no inline script.
 class SettingsBinder : public Rml::EventListener
 {
+    // One table per cached document, keyed by its address (Pages::Close drops
+    // every document and calls Reset()). Re-collecting on every tab switch
+    // reset each Binding::last, so the refresh path rewrote every control and
+    // relaid the whole settings page out on each visit.
+    std::map<const Rml::ElementDocument*, std::vector<Binding>> cache;
+    const Rml::ElementDocument* active_document = nullptr;
 public:
+    void Reset()
+    {
+        cache.clear();
+        active_document = nullptr;
+        dragging_slider = nullptr;
+        g_bindings.clear();
+    }
+
     void Collect(Rml::ElementDocument* document)
     {
-        g_bindings.clear();
         dragging_slider = nullptr;
+        if (active_document && active_document != document)
+            cache[active_document] = g_bindings;
+        active_document = document;
+        if (auto found = cache.find(document); found != cache.end())
+        {
+            g_bindings = found->second;
+            return;
+        }
+        g_bindings.clear();
         document->AddEventListener("mousemove", this);
         document->AddEventListener("mouseup", this);
 
@@ -2872,6 +2951,7 @@ public:
             g_bindings.push_back(binding);
         }
 
+        cache.emplace(document, g_bindings);
         Refresh();
     }
 
@@ -2920,9 +3000,14 @@ public:
                     // pixels and is written in px below; the fallback is a
                     // design length and is converted here.
                     if (span <= 0.0f) span = 150.0f * g_pixel_ratio;
-                    char width[32];
-                    std::snprintf(width, sizeof(width), "%.1fpx", span * fraction);
-                    binding.fill->SetProperty("width", width);
+                    if (span != binding.fill_span || fraction != binding.fill_fraction)
+                    {
+                        binding.fill_span = span;
+                        binding.fill_fraction = fraction;
+                        char width[32];
+                        std::snprintf(width, sizeof(width), "%.1fpx", span * fraction);
+                        binding.fill->SetProperty("width", width);
+                    }
                 }
                 const Rml::String readout_text = Rml::String(std::to_string(current))
                     + binding.element->GetAttribute<Rml::String>("data-unit", "%");
@@ -3077,9 +3162,8 @@ public:
             Refresh();
             // A dimmed backdrop is visible while the value is being changed, so
             // it is applied on the same frame rather than at the next page load.
-            if (Rml::Context* context = Rml::GetContext("fcae"))
-                if (Rml::ElementDocument* page = context->GetDocument(0))
-                    UpdateScrim(page);
+            if (g_active_document)
+                UpdateScrim(g_active_document);
             ui_save_config();
             return;
         }
@@ -3151,6 +3235,7 @@ TextCommitter g_text_committer;
 
 // The definition of the forward declaration at the top of the file.
 void RefreshBindings() { SettingsBinder::Refresh(); }
+void ResetSettingsBindings() { g_settings_binder.Reset(); }
 
 void RefreshBindingsIfChanged()
 {
@@ -3172,9 +3257,8 @@ void RefreshBindingsIfChanged()
         return;
     last = signature;
     SettingsBinder::Refresh();
-    if (Rml::Context* context = Rml::GetContext("fcae"))
-        if (Rml::ElementDocument* document = context->GetDocument(0))
-            UpdateScrim(document);
+    if (g_active_document)
+        UpdateScrim(g_active_document);
 }
 
 // Bumped every time a document is loaded. Per-page caches that memoise what
@@ -3183,40 +3267,53 @@ void RefreshBindingsIfChanged()
 // the closed one just freed.
 static unsigned g_document_generation = 0;
 
-// What Pages::Show() calls once a document is live.
-void BindDocument(Rml::ElementDocument* document)
+// What Pages::Show() calls once a document is live. `fresh` is true only on
+// the first show of a loaded document: rebuilding the static parts (the
+// version label, the engine list, the event wiring) on every tab switch dirtied
+// layout and threw away the select's picked value for no gain.
+void BindDocument(Rml::ElementDocument* document, bool fresh)
 {
-    ++g_document_generation;
-    if (Rml::Element* version = document->GetElementById("app-version")) {
-        Rml::String text = "v";
-        text += fcae_display_version();
-        version->SetInnerRML(text);
-    }
-    if (auto* selector = dynamic_cast<Rml::ElementFormControlSelect*>(document->GetElementById("tun-engine-select"))) {
-        selector->RemoveAll();
-        const uint32_t count = fcae_tun_engine_count();
-        for (uint32_t i = 0; i < count; ++i) {
-            FcaeTunEngineInfo info = {};
-            info.struct_size = sizeof(info);
-            info.abi_version = FCAE_ABI_VERSION;
-            if (fcae_tun_engine_info(i, &info) != FCAE_OK) continue;
-            Rml::String name;
-            for (const char* p = info.display_name; *p; ++p) {
-                if (*p == '&') name += "&amp;";
-                else if (*p == '<') name += "&lt;";
-                else if (*p == '>') name += "&gt;";
-                else name += *p;
-            }
-            if (!info.available) name += " (unavailable)";
-            selector->Add(name, std::to_string(i));
+    // Only a freshly loaded document is a new generation: cached pages keep
+    // their elements and their cached geometry, and bumping this on every tab
+    // switch made every per-document cache keyed on it (the sponsor card, for
+    // one) rewrite layout-forcing properties the moment the page returned.
+    if (fresh)
+        ++g_document_generation;
+    if (fresh) {
+        if (Rml::Element* version = document->GetElementById("app-version")) {
+            Rml::String text = "v";
+            text += fcae_display_version();
+            version->SetInnerRML(text);
         }
-        if (selector->GetNumOptions() == 0) {
-            selector->Add("No engines available", "0");
-            selector->SetAttribute("disabled", "disabled");
+    }
+    if (fresh) {
+        if (auto* selector = dynamic_cast<Rml::ElementFormControlSelect*>(document->GetElementById("tun-engine-select"))) {
+            selector->RemoveAll();
+            const uint32_t count = fcae_tun_engine_count();
+            for (uint32_t i = 0; i < count; ++i) {
+                FcaeTunEngineInfo info = {};
+                info.struct_size = sizeof(info);
+                info.abi_version = FCAE_ABI_VERSION;
+                if (fcae_tun_engine_info(i, &info) != FCAE_OK) continue;
+                Rml::String name;
+                for (const char* p = info.display_name; *p; ++p) {
+                    if (*p == '&') name += "&amp;";
+                    else if (*p == '<') name += "&lt;";
+                    else if (*p == '>') name += "&gt;";
+                    else name += *p;
+                }
+                if (!info.available) name += " (unavailable)";
+                selector->Add(name, std::to_string(i));
+            }
+            if (selector->GetNumOptions() == 0) {
+                selector->Add("No engines available", "0");
+                selector->SetAttribute("disabled", "disabled");
+            }
         }
     }
     g_settings_binder.Collect(document);
-    g_text_committer.Collect(document);
+    if (fresh)
+        g_text_committer.Collect(document);
 }
 
 // ---------------------------------------------------------------------------
@@ -4037,6 +4134,49 @@ void UpdateBackgroundPicker(Rml::ElementDocument* document)
     }
 }
 
+// The built-in artwork's pixel size, exactly as work/gen_background.py writes
+// it; the cover maths below scales the picture without decoding it.
+static constexpr int kArtworkWidth = 1536;
+static constexpr int kArtworkHeight = 1024;
+static int g_art_image_w = kArtworkWidth;
+static int g_art_image_h = kArtworkHeight;
+
+// RmlUi 6.3's image decorator stretches to fill and has no reachable `cover`
+// (the fit keywords belong to the tiled decorator; the positional form ignores
+// them), so the fit is done by hand: #art-img is sized to the larger of the
+// two scale factors and centred, and #art clips the overhang. Re-run only when
+// the box or the source moved -- a window resize changes neither setting.
+void UpdateArtCover(Rml::ElementDocument* document)
+{
+    Rml::Element* art = document->GetElementById("art");
+    Rml::Element* img = document->GetElementById("art-img");
+    if (!art || !img) return;
+    const float bw = (float)art->GetOffsetWidth();
+    const float bh = (float)art->GetOffsetHeight();
+    if (bw <= 0.0f || bh <= 0.0f) return;
+    const Rml::String source = img->GetAttribute<Rml::String>("data-background-source", "");
+    const int iw = g_art_image_w, ih = g_art_image_h;
+    if (iw <= 0 || ih <= 0) return;
+    // The key lives on the element, so each cached document remembers its own
+    // cover geometry. A single static slot meant every tab switch rewrote
+    // width/height on the returning page's #art-img, and in RmlUi any
+    // layout-forcing property write reformats the whole document (~80 ms here).
+    char key[160];
+    std::snprintf(key, sizeof key, "%d|%d|%d|%d|%.1f|%.1f|%s", iw, ih,
+                  (int)std::lround(bw * 10.0f), (int)std::lround(bh * 10.0f), bw, bh,
+                  source.c_str());
+    if (img->GetAttribute<Rml::String>("data-cover-key", "") == key)
+        return;
+    img->SetAttribute("data-cover-key", key);
+    const float scale = std::max(bw / (float)iw, bh / (float)ih);
+    const float w = (float)iw * scale, h = (float)ih * scale;
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%.1fpx", w); img->SetProperty("width", buf);
+    std::snprintf(buf, sizeof buf, "%.1fpx", h); img->SetProperty("height", buf);
+    std::snprintf(buf, sizeof buf, "%.1fpx", (bw - w) * 0.5f); img->SetProperty("left", buf);
+    std::snprintf(buf, sizeof buf, "%.1fpx", (bh - h) * 0.5f); img->SetProperty("top", buf);
+}
+
 // The darkness over the artwork, from the shared setting. RmlUi cannot parse a
 // computed colour into a rule, so the scrim's background is written as a
 // property instead -- one string, one number, both layers darker by the same
@@ -4048,7 +4188,9 @@ void UpdateBackgroundPicker(Rml::ElementDocument* document)
 // remains an independent control and reaches a fully dark scrim at its maximum.
 void UpdateScrim(Rml::ElementDocument* document)
 {
-    const int surface_alpha = 60 + (std::clamp(g_app.ui_background_opacity, 0, 100) * 40 + 50) / 100;
+    // Design glass: surface alpha = opacity * 0.92 (72 % -> 66 % of #081527),
+    // with a readable floor so text never sits on bare wallpaper.
+    const int surface_alpha = std::max(24, (std::clamp(g_app.ui_background_opacity, 0, 100) * 92 + 50) / 100);
     Rml::ElementList surfaces;
     document->QuerySelectorAll(surfaces,
         ".card, #sponsor-card, #wedge, #log-panel");
@@ -4076,24 +4218,47 @@ void UpdateScrim(Rml::ElementDocument* document)
     const Rml::String source = custom
         ? "fcae://background/custom-" + std::to_string(generation)
         : "../../../mountain.png";
-    // The artwork and the miniature preview in Settings share one source, so
-    // the preview cannot show a different picture from the page behind it.
-    for (const char* id : {"art", "bg-preview-art"}) {
-        if (Rml::Element* art = document->GetElementById(id)) {
-            art->SetClass("hidden", no_image);
-            if (art->GetAttribute<Rml::String>("data-background-source", "") != source) {
-                art->SetAttribute("data-background-source", source);
-                art->SetProperty("decorator", "image( " + source + " cover )");
-            }
+    // The page's picture lives in a child the host sizes to cover (#art clips
+    // the overhang); the decorator itself only stretches to fill.
+    if (Rml::Element* art = document->GetElementById("art")) {
+        art->SetClass("hidden", no_image);
+        Rml::Element* target = art;
+        if (Rml::Element* img = document->GetElementById("art-img"))
+            target = img;
+        if (target->GetAttribute<Rml::String>("data-background-source", "") != source) {
+            target->SetAttribute("data-background-source", source);
+            target->SetProperty("decorator", "image( " + source + " )");
         }
     }
+    g_art_image_w = (custom && width > 0) ? width : kArtworkWidth;
+    g_art_image_h = (custom && height > 0) ? height : kArtworkHeight;
+    // Design scrim (lib.js:625-626): #040A16 at min(.92, d+.12) top,
+    // min(.86, d*.64) at the horizon, min(.96, d+.22) at the floor. RmlUi's
+    // legacy vertical-gradient is two-stop, so the horizon alpha is the
+    // scrim's background and the remaining top/floor opacity sits in two
+    // gradient children, pre-divided over the horizon.
     const int dim = g_app.background_dim < 0 ? 0 : (g_app.background_dim > 100 ? 100 : g_app.background_dim);
-    char colour[64];
-    std::snprintf(colour, sizeof(colour), "rgba(6, 10, 24, %d%%)", dim);
-    for (const char* id : {"scrim", "bg-preview-scrim"}) {
-        if (Rml::Element* scrim = document->GetElementById(id)) {
-            scrim->SetClass("hidden", no_image);
-            scrim->SetProperty("background-color", colour);
+    const float d = dim / 100.0f;
+    const float mid = std::min(0.86f, d * 0.64f);
+    const float top = std::min(0.92f, d + 0.12f);
+    const float bottom = std::min(0.96f, d + 0.22f);
+    const float extra_top = mid < 1.0f ? std::max(0.0f, 1.0f - (1.0f - top) / (1.0f - mid)) : 0.0f;
+    const float extra_bottom = mid < 1.0f ? std::max(0.0f, 1.0f - (1.0f - bottom) / (1.0f - mid)) : 0.0f;
+    auto percent = [](float a) { return (int)std::lround(std::clamp(a, 0.0f, 1.0f) * 100.0f); };
+    if (Rml::Element* scrim = document->GetElementById("scrim")) {
+        scrim->SetClass("hidden", no_image);
+        char colour[64];
+        std::snprintf(colour, sizeof(colour), "rgba(4, 10, 22, %d%%)", percent(mid));
+        scrim->SetProperty("background-color", colour);
+        if (Rml::Element* layer = document->GetElementById("scrim-top")) {
+            char rule[128];
+            std::snprintf(rule, sizeof(rule), "vertical-gradient( rgba(4, 10, 22, %d%%) rgba(4, 10, 22, 0%%) )", percent(extra_top));
+            layer->SetProperty("decorator", rule);
+        }
+        if (Rml::Element* layer = document->GetElementById("scrim-bottom")) {
+            char rule[128];
+            std::snprintf(rule, sizeof(rule), "vertical-gradient( rgba(4, 10, 22, 0%%) rgba(4, 10, 22, %d%%) )", percent(extra_bottom));
+            layer->SetProperty("decorator", rule);
         }
     }
 }
@@ -4338,14 +4503,31 @@ void UpdateHome(Rml::ElementDocument* document)
         }
     }
 
+    // Uptime is formatted once and shared by the network card and the micro
+    // chip: writing "--" into the chip here and the real clock further down
+    // made the two disagree every frame, and each rewrite relaid out the page.
+    char uptime_text[32] = "--";
+    if (have && g_state.connected)
+    {
+        const unsigned long long total = (unsigned long long)telemetry.uptime_secs;
+        std::snprintf(uptime_text, sizeof(uptime_text), "%02llu:%02llu:%02llu",
+                      total / 3600ull, (total / 60ull) % 60ull, total % 60ull);
+    }
+
     // Micro status chips follow the same state machine.
     {
         const char* m1 = error ? "Connection failed" : busy ? "1 \xc2\xb7 Handshake done" :
                          paused ? "Tunnel paused" : g_state.connected ? "AES-256-GCM" : "Kill switch On";
         const char* m2 = error ? "Check Logs" : busy ? "2 \xc2\xb7 Tunnel opening" :
                          paused ? "Leak guard On" : g_state.connected ? "Leak guard On" : "Leak guard On";
+        Rml::String m3_storage;
         const char* m3 = error ? "Try again" : busy ? "3 \xc2\xb7 Verify route" :
-                         paused ? "Resume when ready" : g_state.connected ? "Uptime --" : "Auto-connect Off";
+                         paused ? "Resume when ready" : g_state.connected ? "" : "Auto-connect Off";
+        if (!error && !busy && !paused && g_state.connected)
+        {
+            m3_storage = Rml::String("Uptime ") + uptime_text;
+            m3 = m3_storage.c_str();
+        }
         const char* ids[3] = {"micro-label-1", "micro-label-2", "micro-label-3"};
         const char* values[3] = {m1, m2, m3};
         for (int i = 0; i < 3; ++i)
@@ -4353,10 +4535,7 @@ void UpdateHome(Rml::ElementDocument* document)
                 if (element->GetInnerRML() != values[i]) element->SetInnerRML(values[i]);
     }
 
-    // Bloom and high contrast are stored settings: keep the document classes
-    // in step with them.
-    if (document->IsClassSet("no-bloom") == g_app.portal_bloom)
-        document->SetClass("no-bloom", !g_app.portal_bloom);
+    // High contrast is a stored setting: keep the document class in step.
     if (document->IsClassSet("high-contrast") != g_app.high_contrast)
         document->SetClass("high-contrast", g_app.high_contrast);
 
@@ -4382,23 +4561,14 @@ void UpdateHome(Rml::ElementDocument* document)
 
     if (Rml::Element* element = document->GetElementById("connection-uptime"))
     {
-        if (g_state.connected) {
-            const unsigned long long total = (unsigned long long)telemetry.uptime_secs;
-            std::snprintf(text, sizeof(text), "%02llu:%02llu:%02llu",
-                          total / 3600ull, (total / 60ull) % 60ull, total % 60ull);
-        } else {
-            std::snprintf(text, sizeof(text), "--");
-        }
-        if (element->GetInnerRML() != text) element->SetInnerRML(text);
-        if (g_state.connected && !busy && !paused && !error) {
-            const Rml::String micro = Rml::String("Uptime ") + text;
-            if (Rml::Element* label = document->GetElementById("micro-label-3"))
-                if (label->GetInnerRML() != micro) label->SetInnerRML(micro);
-        }
+        if (element->GetInnerRML() != uptime_text) element->SetInnerRML(uptime_text);
     }
 
     if (Rml::Element* element = document->GetElementById("mode-value"))
-        element->SetInnerRML(g_app.mode == 1 ? "TUN" : "PROXY");
+    {
+        const char* mode = g_app.mode == 1 ? "TUN" : "PROXY";
+        if (element->GetInnerRML() != mode) element->SetInnerRML(mode);
+    }
 
     // The route card's headline is the active route, not a placeholder: the
     // same label the protocol editor lists, from the same source.
@@ -4468,9 +4638,11 @@ void UpdateActivity(Rml::ElementDocument* document)
     g_app.sync_logs(revision, lines);
 
     static uint64_t rendered = ~0ull;
-    if (revision == rendered)
+    static Rml::ElementDocument* rendered_document = nullptr;
+    if (revision == rendered && rendered_document == document)
         return;
     rendered = revision;
+    rendered_document = document;
 
     // Newest first, and only the last few: this is a glance, not the log.
     Rml::String markup;
@@ -5052,6 +5224,7 @@ void Frame(double)
     if (Rml::ElementDocument* document = g_host.pages.Get())
     {
         UpdateBrandColour(document);
+        UpdateArtCover(document);
         UpdateHeaderUpdate(document, g_host.pages.UpdateDialogHost());
         g_host.pages.SyncErrorDialog();
         if (ui_runtime_ready()) ui_sync_core_test_results();
@@ -5103,18 +5276,6 @@ void Frame(double)
             last_dim = g_app.background_dim;
             last_mode = g_app.background_mode;
             last_image = g_app.background_image;
-        }
-        // The Appearance switch: the washes live in every page's document, so
-        // a page change (new document) re-applies as well as a value change.
-        static bool last_purple = true;
-        static int last_purple_page = -1;
-        if (last_purple != g_app.purple_wash || last_purple_page != g_state.page) {
-            const char* vis = g_app.purple_wash ? "block" : "none";
-            if (auto* w = document->GetElementById("aurora-wash")) w->SetProperty("display", vis);
-            if (auto* w = document->GetElementById("aurora-wash-alt")) w->SetProperty("display", vis);
-            if (auto* w = document->GetElementById("aurora-wash-low")) w->SetProperty("display", vis);
-            last_purple = g_app.purple_wash;
-            last_purple_page = g_state.page;
         }
         switch (g_state.page)
         {

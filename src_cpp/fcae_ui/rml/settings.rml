@@ -3,11 +3,12 @@
 	<link type="text/css" href="fcae_theme.rcss"/>
 </head>
 <body>
-<div id="art"></div>
-<div id="scrim"></div>
+<div id="art"><div id="art-img"></div></div>
+<div id="scrim"><div id="scrim-top"></div><div id="scrim-bottom"></div></div>
 <div id="aurora-wash"></div>
 <div id="aurora-wash-alt"></div>
 <div id="aurora-wash-low"></div>
+<div id="vignette"></div>
 
 <div id="main" class="page-settings">
 
@@ -99,7 +100,7 @@
 										<div id="bg-preview-art" class="bg-preview-art"></div>
 										<div id="bg-preview-scrim" class="bg-preview-scrim"></div>
 										<span class="mini-chip bg-preview-tag"><span>CURRENT</span></span>
-										<span class="mini-chip bg-res"><span>1920 × 1080</span></span>
+										<span class="mini-chip bg-res"><span>1536 × 1024</span></span>
 										<div class="bg-preview-copy">
 											<span class="bg-preview-name">Aurora Peaks</span>
 											<span class="bg-preview-desc">Mountain artwork · default preset</span>
@@ -127,20 +128,20 @@
 										<span class="tone-ico icon-moon"></span>
 										<span class="tone-label">Image darkness</span>
 										<div class="spacer"></div>
-										<span class="tone-val slider-mirror">40%</span>
+										<span class="tone-val slider-mirror">62%</span>
 									</div>
 									<span class="tone-sub">0% shows the artwork as-is</span>
-									<div class="slider" id="background-slider" data-set="background_dim" data-min="0" data-max="100"><div class="slider-track"><div class="slider-fill"><div class="slider-grab"></div></div></div><span class="slider-value">40%</span></div>
+									<div class="slider" id="background-slider" data-set="background_dim" data-min="0" data-max="100"><div class="slider-track"><div class="slider-fill"><div class="slider-grab"></div></div></div><span class="slider-value">62%</span></div>
 								</div>
 								<div class="tone-row">
 									<div class="tone-top">
 										<span class="tone-ico icon-stack"></span>
 										<span class="tone-label">UI surface opacity</span>
 										<div class="spacer"></div>
-										<span class="tone-val slider-mirror">40%</span>
+										<span class="tone-val slider-mirror">72%</span>
 									</div>
 									<span class="tone-sub">Glass panels over the artwork</span>
-									<div class="slider" id="ui-opacity-slider" data-set="ui_background_opacity" data-min="0" data-max="100"><div class="slider-track"><div class="slider-fill"><div class="slider-grab"></div></div></div><span class="slider-value">40%</span></div>
+									<div class="slider" id="ui-opacity-slider" data-set="ui_background_opacity" data-min="0" data-max="100"><div class="slider-track"><div class="slider-fill"><div class="slider-grab"></div></div></div><span class="slider-value">72%</span></div>
 								</div>
 							</div>
 
@@ -152,79 +153,22 @@
 										<span class="s-sub">Slow drifting glow behind the glass.</span>
 									</div>
 									<div class="spacer"></div>
-									<span class="mini-chip"><span>INSTANT</span></span>
-									<div class="toggle on" id="purple-wash" data-hint="The animated blue aurora glow. Turn it off for a quieter surface." data-set="purple_wash"><span class="toggle-track"><span class="knob"></span></span></div>
+									<span class="mini-chip"><span>ALWAYS ON</span></span>
 								</div>
 								<div class="aurora-strip">
 									<span class="aurora-strip-a"></span>
 									<span class="aurora-strip-b"></span>
-									<span class="aurora-strip-text">Loop · 16 s · drift 0.6× · respects reduced motion</span>
+									<span class="aurora-strip-text">Loop · 16 s · drift 0.6× · always in motion</span>
 								</div>
 							</div>
 						</div>
 
 						<div class="app-side">
-							<div class="card s-card glass preview-card" id="card-preview">
-								<div class="card-title-row">
-									<span class="card-title">Live preview</span>
-									<div class="spacer"></div>
-									<span class="live-pill"><span class="live-dot"></span><span>INSTANT</span></span>
-								</div>
-								<div class="mini-window">
-									<div class="mini-bg"></div>
-									<div class="mini-tone"></div>
-									<div class="mini-glow a"></div>
-									<div class="mini-glow b"></div>
-									<div class="mini-topbar">
-										<span class="mini-logo"></span>
-										<span class="mini-name">FCAE VPN</span>
-										<div class="spacer"></div>
-										<span class="mini-update"><span class="dot"></span><span>Update</span></span>
-									</div>
-									<div class="mini-hero">
-										<div class="mini-ring"></div>
-										<div class="mini-disc"><span class="mini-power"></span><span class="mini-connect">CONNECT</span></div>
-										<span class="mini-state"><span class="dot"></span><span>READY</span></span>
-										<span class="mini-title">Not connected</span>
-										<span class="mini-sub">One tap to shield your traffic</span>
-									</div>
-									<div class="mini-side">
-										<div class="mini-card mini-route">
-											<span class="mini-cap">ROUTE</span>
-											<div class="mini-route-row"><span class="mini-flag"><span>NL</span></span><span class="mini-route-name">Amsterdam</span></div>
-											<span class="mini-route-sub">VLESS · 42 ms</span>
-											<span class="mini-ping">42 ms</span>
-										</div>
-										<div class="mini-card mini-net">
-											<span class="mini-cap">NETWORK</span>
-											<span class="mini-net-v cyan">↓ 782 KB/s</span>
-											<span class="mini-net-v violet">↑ 188 KB/s</span>
-											<span class="mini-net-k">PING  42 ms</span>
-											<span class="mini-net-k">UPTIME 14:32</span>
-										</div>
-										<div class="mini-card mini-sponsor">
-											<span class="mini-sponsor-logo"></span>
-											<span class="mini-sponsor-copy"><span class="mini-sponsor-title">Sponsor</span><span class="mini-sponsor-sub">Your brand here</span></span>
-										</div>
-									</div>
-									<div class="mini-dock">
-										<div class="mini-tab on"><span class="mini-tab-ico ico-home"></span><span>Home</span></div>
-										<span class="mini-tab-ico ico-settings"></span>
-										<span class="mini-tab-lbl">Settings</span>
-										<span class="mini-tab-ico ico-logs"></span>
-										<span class="mini-tab-lbl">Logs</span>
-									</div>
-								</div>
-								<div class="mini-meta"><span class="preview-label">Home · Desktop</span><div class="spacer"></div><span class="preview-meta">62% dark · 72% glass</span></div>
-							</div>
-
 							<div class="card s-card glass access-card" id="card-access">
-								<span class="access-title">Motion &amp; access</span>
-								<span class="access-sub">Respect system preferences.</span>
-								<div class="access-row"><span class="access-ico icon-pulse"></span><span class="access-label">Reduce motion</span><div class="spacer"></div><div class="toggle access-toggle" id="reduce-motion-toggle" data-hint="Stops the orbit and aurora loops and collapses motion to short fades."><span class="toggle-track"><span class="knob"></span></span></div></div>
-								<div class="access-row"><span class="access-ico icon-sparkles"></span><span class="access-label">Portal bloom</span><div class="spacer"></div><div class="toggle on" id="portal-bloom-toggle" data-set="portal_bloom" data-hint="The radial glow behind the connect portal. Turn it off for a flatter surface."><span class="toggle-track"><span class="knob"></span></span></div></div>
+								<span class="access-title">Accessibility</span>
+								<span class="access-sub">Readable in any light.</span>
 								<div class="access-row"><span class="access-ico icon-globe"></span><span class="access-label">High-contrast outlines</span><div class="spacer"></div><div class="toggle" id="high-contrast-toggle" data-set="high_contrast" data-hint="Stronger hairlines and brighter secondary text for low-vision or bright-room use."><span class="toggle-track"><span class="knob"></span></span></div></div>
-								<span class="note">Pauses aurora drift and orbit spin.</span>
+								<span class="note">Stronger hairlines and brighter secondary text.</span>
 							</div>
 						</div>
 					</div>

@@ -3,11 +3,12 @@
 	<link type="text/css" href="fcae_theme.rcss"/>
 </head>
 <body>
-<div id="art"></div>
-<div id="scrim"></div>
+<div id="art"><div id="art-img"></div></div>
+<div id="scrim"><div id="scrim-top"></div><div id="scrim-bottom"></div></div>
 <div id="aurora-wash"></div>
 <div id="aurora-wash-alt"></div>
 <div id="aurora-wash-low"></div>
+<div id="vignette"></div>
 
 <div id="main" class="page-logs">
 

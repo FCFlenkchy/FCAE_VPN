@@ -3,11 +3,12 @@
 	<link type="text/css" href="fcae_theme.rcss"/>
 </head>
 <body>
-<div id="art"></div>
-<div id="scrim"></div>
+<div id="art"><div id="art-img"></div></div>
+<div id="scrim"><div id="scrim-top"></div><div id="scrim-bottom"></div></div>
 <div id="aurora-wash" aria-hidden="true"></div>
 <div id="aurora-wash-alt" aria-hidden="true"></div>
 <div id="aurora-wash-low" aria-hidden="true"></div>
+<div id="vignette"></div>
 
 <div id="main">
 
@@ -89,6 +90,7 @@
 						<div class="portal-ring-rim" aria-hidden="true"></div>
 						<div id="connect-hex" class="portal-disc go" tab-index="auto" title="Connect">
 							<div id="hex-shape"></div>
+							<span class="portal-ripple" aria-hidden="true"></span>
 							<span class="power-glyph hex-power" aria-hidden="true"></span>
 							<span id="connect-label">CONNECT</span>
 						</div>
@@ -135,9 +137,7 @@
 								<span class="route-sub">Auto-select · Best ping · TUN · <span id="route-chain">Direct</span></span>
 							</div>
 							<div class="spacer"></div>
-							<div class="route-chart">
-								<span class="route-ping" id="route-ping">-- ms</span>
-							</div>
+							<span class="route-ping" id="route-ping">-- ms</span>
 						</div>
 						<div class="card-divider"></div>
 						<div class="route-foot">
