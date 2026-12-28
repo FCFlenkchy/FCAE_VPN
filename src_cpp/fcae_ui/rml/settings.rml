@@ -22,7 +22,7 @@
 			</div>
 		</div>
 		<div class="spacer"></div>
-		<div class="topbar-right">
+		<div class="topbar-centre">
 			<div class="pill update-pill idle" id="update-pill" title="Check for updates" tab-index="auto">
 				<span class="dot"></span>
 				<span class="label" id="update-label">CHECK</span>
@@ -54,7 +54,7 @@
 					<option value="6">About</option>
 				</select>
 				<span class="sidebar-caption">Personalise</span>
-				<div role="button" class="subnav-item selected" id="subnav-0" tab-index="auto"><span class="subnav-accent"></span><span class="subnav-icon icon-palette"></span><span class="subnav-label">Appearance</span><span class="subnav-chev icon-chevron-right"></span></div>
+				<div role="button" class="subnav-item selected" id="subnav-0" tab-index="auto"><span class="subnav-accent"></span><span class="subnav-icon icon-desktop"></span><span class="subnav-label">Appearance</span><span class="subnav-chev icon-chevron-right"></span></div>
 				<div role="button" class="subnav-item" id="subnav-1" tab-index="auto"><span class="subnav-accent"></span><span class="subnav-icon icon-globe"></span><span class="subnav-label">Connection</span><span class="subnav-chev icon-chevron-right"></span></div>
 				<div role="button" class="subnav-item" id="subnav-2" tab-index="auto"><span class="subnav-accent"></span><span class="subnav-icon icon-stack"></span><span class="subnav-label">Transport</span><span class="subnav-chev icon-chevron-right"></span></div>
 				<div role="button" class="subnav-item" id="subnav-3" tab-index="auto"><span class="subnav-accent"></span><span class="subnav-icon icon-route"></span><span class="subnav-label">Routing</span><span class="subnav-chev icon-chevron-right"></span></div>
@@ -109,8 +109,6 @@
 							<div class="card s-card glass tone-card" data-hint="Darkens the wallpaper and changes how opaque the glass panels are. The wallpaper stays visible around the interface.">
 								<div class="tone-head">
 									<span class="caption tone-head-title">Tone &amp; transparency</span>
-									<div class="spacer"></div>
-									<span class="live-pill"><span class="live-dot"></span><span>LIVE</span></span>
 								</div>
 								<div class="tone-row">
 									<div class="tone-top">

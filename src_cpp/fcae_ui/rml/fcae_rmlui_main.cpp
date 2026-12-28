@@ -5423,7 +5423,12 @@ void UpdateLogs(Rml::ElementDocument* document, LogSelection* selection)
         // stored text had a `[tag]` prefix, so 3 or 4 children. The first and
         // last spans pin the shape; the recycle below locates the rest by
         // class and falls back if a recycled row's source presence differs.
+        // The pool rotates rows by a single fixed row height. Phone-width
+        // rows wrap, so their heights vary line to line; never recycle there
+        // -- the ordinary rebuild below lays every wrapped row out correctly.
+        const float panel_width = panel->GetBox().GetSize(Rml::BoxArea::Border).x;
         pooled = pool_document == document && pool_panel == panel && (size_t)count == previous_lines
+            && panel_width >= 720.0f
             && first && last && height > 0.0f
             && last->GetBox().GetSize(Rml::BoxArea::Border).y == height
             && (pool_row_height == 0.0f || pool_row_height == height)
@@ -5703,37 +5708,11 @@ void UpdateLogs(Rml::ElementDocument* document, LogSelection* selection)
     rendered_lines = lines.size();
     rendered_tail = lines.empty() ? std::string() : lines.back().text;
 
-    // Side summary mirrors the buffer the console just received.
-    size_t warnings = 0;
-    size_t errors = 0;
-    size_t bytes = 0;
-    for (const auto& entry : lines)
-    {
-        if (entry.level == 1) ++warnings;
-        else if (entry.level == 2) ++errors;
-        bytes += entry.text.size();
-    }
-    auto set_text = [document](const char* id, const Rml::String& text) {
-        if (Rml::Element* element = ById(document, id))
-            SetTextNoLayout(element, text);
-    };
-    set_text("log-total", Rml::String(std::to_string(lines.size())));
-    set_text("log-warnings", Rml::String(std::to_string(warnings)));
-    set_text("log-errors", Rml::String(std::to_string(errors)));
-    char size_text[32];
-    if (bytes >= 1024 * 1024)
-        std::snprintf(size_text, sizeof(size_text), "%.1f MB", (double)bytes / (1024.0 * 1024.0));
-    else if (bytes >= 1024)
-        std::snprintf(size_text, sizeof(size_text), "%.1f KB", (double)bytes / 1024.0);
-    else
-        std::snprintf(size_text, sizeof(size_text), "%u B", (unsigned)bytes);
-    set_text("log-size", size_text);
-
     // The selection needs the same rows the panel was just given: a press is
     // turned back into text through them, not by walking the document. It
     // measures the displayed message (source prefix stripped), because that
     // is what the .log-text span shows; the stored lines remain the source
-    // for copy-all and the summary.
+    // for copy-all.
     if (selection)
     {
         selection->SetLines(&lines);

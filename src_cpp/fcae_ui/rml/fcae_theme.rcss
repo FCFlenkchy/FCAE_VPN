@@ -2099,7 +2099,7 @@ select selectbox option:checked {
 	overflow: hidden;
 }
 
-.console-head, #log-toolbar, .log-head {
+.console-head, .log-head {
 	display: flex;
 	flex-direction: row;
 	align-items: center;
@@ -2110,6 +2110,21 @@ select selectbox option:checked {
 	background: rgba(10, 22, 40, 72%);
 	flex: none;
 }
+/* The auto-scroll control is inline above the console, not a slab: no
+   background, border or full-width padding of its own. */
+#log-toolbar {
+	display: flex;
+	flex-direction: row;
+	align-items: center;
+	align-self: flex-start;
+	gap: 8dp;
+	min-height: 24dp;
+	padding: 0;
+	background: transparent;
+	border-width: 0;
+	flex: none;
+}
+#log-toolbar #log-copied { color: #34d399; font-weight: 700; margin-left: 2dp; }
 
 .console-dots { display: flex; flex-direction: row; align-items: center; gap: 6dp; }
 .console-dots span { display: block; width: 10dp; height: 10dp; border-radius: 5dp; background: #334155; }
@@ -2271,10 +2286,10 @@ select selectbox option:checked {
 	margin-right: auto;
 	padding: 6dp;
 	border-radius: 32dp;
-	background: rgba(8, 20, 38, 90%);
+	background: rgba(8, 20, 38, 85%);
 	border-width: 1dp;
-	border-color: rgba(255, 255, 255, 14%);
-	box-shadow: 0 18dp 42dp rgba(2, 8, 18, 62%);
+	border-color: rgba(255, 255, 255, 18%);
+	box-shadow: 0 20dp 40dp rgba(2, 8, 18, 60%), 0 0dp 36dp rgba(59, 130, 246, 16%);
 	pointer-events: auto;
 }
 
@@ -2315,8 +2330,8 @@ select selectbox option:checked {
 	background: #2563eb;
 	decorator: horizontal-gradient( #22d3ee #6366f1 );
 	border-width: 1dp;
-	border-color: rgba(255, 255, 255, 32%);
-	box-shadow: 0 8dp 24dp rgba(34, 211, 238, 34%);
+	border-color: rgba(255, 255, 255, 30%);
+	box-shadow: 0 6dp 14dp rgba(10, 26, 51, 35%), 0 0dp 22dp rgba(34, 211, 238, 45%);
 	pointer-events: none;
 	opacity: 0;
 	transition: opacity 0.24s cubic-out, border-color 0.4s cubic-out;
@@ -2350,7 +2365,7 @@ select selectbox option:checked {
 	transition: color 0.16s cubic-out, opacity 0.16s cubic-out;
 }
 .nav-button:hover .nav-label { color: #f4f8ff; }
-.nav-button.selected .nav-label { color: #ffffff; }
+.nav-button.selected .nav-label { color: #ffffff; font-weight: 750; }
 
 /* ------------------------------------------------------------ settings -- */
 
@@ -3003,6 +3018,10 @@ select selectbox option:checked {
 
 /* --------------------------------------------- Aurora Orbit RML bridge -- */
 
+/* Update pill, in flow beside the help icon below the desktop breakpoint;
+   centred over the whole title bar at >= 1100dp (see the desktop frame). */
+.topbar-centre { display: flex; align-items: center; flex: none; }
+
 /* Header cluster: update pill + help icon move together. */
 .topbar-right {
 	display: flex;
@@ -3605,8 +3624,9 @@ input.text-field.port {
 	#connect-hex, .orb, .orb-disc, .portal-disc { width: 160dp; height: 160dp; border-radius: 80dp; }
 	.power-glyph, .hex-power, .orb-icon { width: 40dp; height: 40dp; }
 	#nav-frame, .dock-wrap, #dock-wrap { bottom: 10dp; }
-	#nav, .dock { width: 342dp; max-width: 94%; height: 60dp; padding: 6dp; border-radius: 30dp; }
-	.nav-button { height: 44dp; padding: 0 14dp; }
+	#nav, .dock { width: 342dp; max-width: 94%; height: 60dp; padding: 10dp; border-radius: 30dp; }
+	.nav-button { height: 40dp; padding: 0 12dp; }
+	.nav-capsule { border-radius: 20dp; }
 
 	/* Bottom sheet dialogs */
 	.account-overlay, .overlay,
@@ -3663,8 +3683,8 @@ input.text-field.port {
 @media (max-width: 400dp) {
 	#title-bar .update-pill { padding: 0 6dp; }
 	#title-bar .update-pill .label { font-size: 9dp; }
-	.nav-button { padding: 0 11dp; gap: 5dp; }
-	.nav-label { font-size: 11.5dp; }
+	/* Dock keeps the design's 18dp icon / 13dp label at 390dp; only the
+	   <= 350dp rule below drops the labels. */
 }
 
 @media (max-width: 350dp) {
@@ -3900,7 +3920,8 @@ input.text-field.port {
    time and source columns are fixed-width so a long message never pushes the
    level tag sideways; the source column hides on phones, where the design's
    own mobile diagnostics omit it and four columns cannot fit. */
-#log-toolbar { display: flex; flex-direction: row; align-items: center; gap: 10dp; min-height: 40dp; padding: 0 6dp; flex: none; }
+/* Slim inline row above the console card (see the slab-free base rule). */
+#log-toolbar { min-height: 24dp; }
 .log-toolbar-label { font-size: 12.5dp; font-weight: 600; color: #a8b8ce; }
 .log-time { flex: none; width: 100dp; margin-right: 8dp; font-family: FCAECode; font-size: 11dp; color: #6b7e99; }
 .log-src { flex: none; width: 52dp; margin-right: 8dp; font-family: FCAECode; font-size: 11dp; color: #8ea3bf; overflow: hidden; white-space: nowrap; }
@@ -3909,7 +3930,7 @@ input.text-field.port {
 	.log-src { display: none; }
 	.log-line .tag { min-width: 44dp; margin-right: 5dp; font-size: 10dp; }
 	.log-text { font-size: 10dp; }
-	#log-toolbar { min-height: 36dp; }
+	#log-toolbar { min-height: 24dp; }
 }
 
 .card-title-row {
@@ -4033,7 +4054,7 @@ input.text-field.port {
 	width: 13dp;
 	height: 13dp;
 	flex: none;
-	decorator: image( fcae://icon/arrow-right );
+	decorator: image( fcae://icon/caret-right );
 }
 .subnav-item.selected .subnav-chev { display: block; }
 .subnav-badge {
@@ -4723,9 +4744,8 @@ input.text-field.port {
 	.subnav-item { height: 36dp; padding: 0 13dp; flex: none; }
 	.s-cols { flex-direction: column; }
 	.s-col { flex: none; width: 100%; }
-	#logs-content { flex-direction: column; }
-	.console-card { flex: none; height: 420dp; min-height: 320dp; }
-	.logs-side { flex: none; width: 100%; }
+	#logs-content { flex-direction: column; flex: 1 1 auto; min-height: 0; }
+	.console-card { flex: 1 1 auto; height: auto; min-height: 320dp; }
 	.page-head .search-box { width: 190dp; }
 }
 
@@ -4795,7 +4815,7 @@ input.text-field.port {
 	.destination-actions button { height: 38dp; padding: 0 12dp; font-size: 12dp; }
 	.about-name { font-size: 24dp; line-height: 29dp; }
 	.about-brand-mark { width: 56dp; height: 56dp; border-radius: 28dp; }
-	.console-card { height: 360dp; min-height: 280dp; }
+	.console-card { flex: 1 1 auto; height: auto; min-height: 280dp; }
 	.logs-tools .tool-button { height: 44dp; padding: 0 13dp; }
 	.footer-row, .footer-micro { display: none; }
 	.dialog-title { font-size: 17dp; }
@@ -5150,6 +5170,11 @@ input.text-field.port {
 	#title-bar .update-pill.available .label { color: #f4f8ff; }
 	#title-bar .update-pill.available .dot { background: #fbbf24; }
 
+	/* Update pill centred over the whole title bar; brand stays left, help
+	   right. The wrapper spans the bar and is click-through except the pill. */
+	#title-bar .topbar-centre { position: absolute; left: 0; right: 0; top: 0; bottom: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; }
+	#title-bar .topbar-centre .update-pill { pointer-events: auto; }
+
 	.page-head, #page-header { margin: 12dp 0 12dp 0; }
 	.page-head-copy { gap: 0; }
 	.overline { line-height: 14dp; margin-bottom: 0; }
@@ -5385,8 +5410,6 @@ input.text-field.port {
 	.logs-tools .btn-icon.icon-copy { width: 16dp; height: 16dp; margin-right: 0; }
 	.logs-tools .icon-button.square { width: 44dp; height: 44dp; padding: 9dp; margin-left: 0; border-radius: 14dp; background: rgba(255,255,255,6%); border-color: rgba(255,255,255,12%); }
 	#logs-content { gap: 16dp; }
-	.logs-side { flex: 0 0 324dp; width: 324dp; gap: 16dp; }
-	.logs-side .side-card { padding: 18dp 22dp; }
 }
 
 .sheet-handle { display: none; }
@@ -6004,22 +6027,18 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 	#sponsor-card #sponsor-cta, #sponsor-card .sponsor-link { font-size: 11.5dp; font-weight: 700; }
 	#sponsor-card .sponsor-cta-chev { width: 12dp; height: 12dp; }
 
-	/* Dock: 342 x 60 at 24 from the sides. */
-	#nav, .dock { left: 24dp; right: 24dp; width: auto; bottom: 20dp; height: 60dp; padding: 8dp; border-radius: 30dp; justify-content: center; }
-	.nav-button { flex: 1 1 0%; height: 44dp; }
+	/* Dock: 342 x 60 at 24 from the sides, 10dp inset, capsule 40dp tall. */
+	#nav, .dock { left: 24dp; right: 24dp; width: auto; bottom: 20dp; height: 60dp; padding: 10dp; border-radius: 30dp; justify-content: center; }
+	.nav-button { flex: 1 1 0%; height: 40dp; }
+	.nav-capsule { border-radius: 20dp; }
 }
 
-/* Logs desktop frame (09): 900 x 538 console + 324 px rail, ending above the dock. */
+/* Logs desktop: one console filling the width between header and dock. */
 #log-count, #log-follow { text-transform: none; letter-spacing: 0; font-size: 11.5dp; font-weight: 500; color: #6b7e99; }
 @media (min-width: 1100dp) {
 	#logs-head { margin: 12dp 0 4dp 0; }
-	#logs-content { flex: none; height: 538dp; }
-	#logs-content .console-card { flex: 0 0 900dp; width: 900dp; height: 538dp; }
-	.logs-side { flex: 0 0 324dp; width: 324dp; height: 538dp; gap: 16dp; }
-	.logs-side .side-card { padding: 12dp 20dp; gap: 4dp; }
-	.summary-card { gap: 4dp; }
-	.summary-big { line-height: 40dp; }
-	.summary-row { min-height: 26dp; }
+	#logs-content { flex: 1 1 auto; min-height: 0; }
+	#logs-content .console-card { flex: 1 1 auto; width: auto; min-height: 0; }
 	.source-row { min-height: 28dp; padding: 2dp 0; }
 	#main.page-settings { padding-bottom: 112dp; }
 	#main.page-settings #settings .panel { margin-bottom: 0dp; }
@@ -6051,6 +6070,7 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 /* Shared card-head geometry: the copy column owns the free space. */
 .s-head > .spacer { display: none; }
 .subnav-icon.icon-globe { decorator: image( fcae://icon/globe ); }
+.subnav-icon.icon-desktop { decorator: image( fcae://icon/desktop ); }
 .subnav-icon.icon-cpu { decorator: image( fcae://icon/cpu ); }
 .subnav-icon.icon-help { decorator: image( fcae://icon/help ); }
 
@@ -6135,7 +6155,8 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 	.nav-label { font-size: 12.5dp; font-weight: 700; }
 
 	/* ---- home ---- */
-	#home-scroll { padding-bottom: 6dp; }
+	#home-scroll { padding-bottom: 16dp; }
+	#settings { padding-bottom: 16dp; }
 	.home-grid { gap: 18dp; }
 	.col.side-col, .side-col { flex: 0 0 420dp; width: 420dp; gap: 12dp; }
 	#control, .hero-panel { min-height: 0; padding: 16dp 20dp; border-radius: 28dp; }
@@ -6480,10 +6501,8 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 	#settings-0 .tone-row .slider { height: 14dp; }
 	#settings-2 .mtu-card .field-grid > .field-col, #settings-2 .mtu-card .field-grid > .field-note { flex: 1 1 136dp; width: auto; }
 
-	#logs-content, #logs-content .console-card, .logs-side { height: auto; }
+	#logs-content, #logs-content .console-card { height: auto; }
 	#logs-content { flex: 1 1 auto; min-height: 0; }
-	.logs-side { flex: 0 0 280dp; width: 280dp; gap: 10dp; }
-	.logs-side .side-card { padding: 10dp 14dp; gap: 4dp; }
 	#logs-content .console-card { width: auto; flex: 1 1 auto; min-height: 0; }
 	#logs-head { margin: 4dp 0 0 0; }
 	#log-chips { height: 28dp; }
@@ -6497,8 +6516,21 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 	.settings-subnav { padding: 6dp; gap: 6dp; }
 	#settings-navigation, .settings-sidebar { height: auto; min-height: 0; }
 	#logs-content { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
-	#logs-content .console-card { flex: none; height: 380dp; min-height: 320dp; }
-	.logs-side { padding-bottom: 12dp; }
+	#logs-content .console-card { flex: 1 1 auto; height: auto; min-height: 320dp; }
+	/* Bottom padding clears the floating dock (bottom 10dp, height 60dp) so
+	   the console footer can always scroll out from under it. */
+	#main.page-logs { padding-bottom: 96dp; }
+	/* Mobile rows wrap: the message takes its own line under the fixed-width
+	   time and level columns, so a long line never hard-clips mid-word. The
+	   height is free, so the host's pooled recycle (which assumes one fixed
+	   row height) is disabled at this width -- see the pooled gate in
+	   fcae_rmlui_main.cpp. */
+	#log-panel { padding: 12dp 10dp 10dp 16dp; line-height: 14dp; }
+	.log-line { height: auto; min-height: 23dp; flex-wrap: wrap; align-items: center; padding: 2dp 4dp; line-height: 14dp; }
+	.log-time { width: 62dp; margin-right: 6dp; font-size: 9.5dp; line-height: 14dp; flex: none; }
+	.log-line .tag { min-width: 40dp; margin-right: 6dp; font-size: 10dp; line-height: 14dp; flex: none; }
+	.log-text { flex: 1 1 100%; margin-left: 0; font-size: 10.5dp; line-height: 14dp;
+	            white-space: pre-wrap; word-break: break-word; }
 }
 
 /* Desktop dialogs: fixed label column so fields start after the label and
@@ -6561,9 +6593,15 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 	/* Appearance card: let the stacked preview + controls size the card so
 	   "Add image…" never escapes below the bottom border. */
 	#settings-0 .art-card { height: auto; min-height: 0; padding: 16dp 16dp 14dp 16dp; gap: 12dp; }
-	#settings-0 .art-card .s-head { flex-wrap: wrap; row-gap: 8dp; }
-	#settings-0 .art-card .s-head-copy { flex: 1 1 100%; min-width: 0; }
-	#settings-0 .art-card #background-preset.text-field { flex: 0 0 auto; }
+	/* Header stays one row: icon inline left of the title, subtitle under
+	   it, preset select at the right -- no wrap that drops the copy below. */
+	#settings-0 .art-card .s-head { flex-wrap: nowrap; gap: 10dp; }
+	#settings-0 .art-card .s-head .s-icon { width: 34dp; height: 34dp; }
+	#settings-0 .art-card .s-head-copy { flex: 1 1 auto; min-width: 0; }
+	#settings-0 .art-card #background-preset.text-field { flex: 0 0 112dp; width: 112dp; }
+	/* Scroll clearance: the last card must stop clear above the floating dock. */
+	#home-scroll { padding-bottom: 20dp; }
+	#settings { padding-bottom: 20dp; }
 	#settings-0 .tone-card { height: auto; min-height: 0; padding: 14dp 16dp 10dp 16dp; }
 	#settings-0 .aurora-card { height: auto; min-height: 0; padding: 14dp 16dp 12dp 16dp; }
 	#settings-0 .bg-layout { flex-direction: column; }

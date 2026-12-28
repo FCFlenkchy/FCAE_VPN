@@ -41,10 +41,10 @@
 			</div>
 		</div>
 
+		<!-- Inline control above the console: switch + label only, no slab. -->
 		<div id="log-toolbar">
 			<span class="log-toolbar-label">Auto scroll</span>
 			<div class="toggle mini on" id="auto-scroll" title="Follow new log lines" tab-index="auto"><span class="toggle-track"><span class="knob"></span></span></div>
-			<div class="spacer"></div>
 			<span id="log-copied"></span>
 		</div>
 
@@ -71,24 +71,6 @@
 						<button class="tool-button compact" id="log-jump" title="Jump to latest log line" tab-index="auto"><span>Latest</span></button>
 					</div>
 				</div>
-			</div>
-
-			<div class="logs-side">
-				<div class="card side-card summary-card">
-					<div class="card-title-row">
-						<span class="card-title">Session summary</span>
-						<div class="spacer"></div>
-						<span class="live-pill"><span class="live-dot"></span><span>LIVE</span></span>
-					</div>
-					<div class="summary-big" id="log-total">0</div>
-					<div class="summary-sub">lines captured this session</div>
-					<div class="hairline"></div>
-					<div class="summary-row"><span class="summary-ico icon-warning amber"></span><span class="summary-label">Warnings</span><div class="spacer"></div><span class="summary-val amber" id="log-warnings">0</span></div>
-					<div class="summary-row"><span class="summary-ico icon-check mint"></span><span class="summary-label">Errors</span><div class="spacer"></div><span class="summary-val mint" id="log-errors">0</span></div>
-					<div class="summary-row"><span class="summary-ico icon-refresh"></span><span class="summary-label">Duration</span><div class="spacer"></div><span class="summary-val mono" id="log-duration">—</span></div>
-					<div class="summary-row"><span class="summary-ico icon-terminal"></span><span class="summary-label">Log size</span><div class="spacer"></div><span class="summary-val mono" id="log-size">—</span></div>
-				</div>
-
 			</div>
 		</div>
 	</div>

@@ -22,11 +22,13 @@
 			</div>
 		</div>
 		<div class="spacer"></div>
-		<div class="topbar-right">
+		<div class="topbar-centre">
 			<div class="pill update-pill idle" id="update-pill" title="Check for updates" tab-index="auto">
 				<span class="dot"></span>
 				<span class="label" id="update-label">CHECK</span>
 			</div>
+		</div>
+		<div class="topbar-right">
 			<div class="icon-button icon-help" title="About FCAE VPN" data-hint="Version, build and licence of this copy of FCAE VPN." tab-index="auto"></div>
 		</div>
 	</div>
