@@ -302,7 +302,7 @@
 							</div>
 							<div class="route-meta">
 								<span class="route-name" id="route-name">Active route</span>
-								<span class="route-sub">Auto-select · Best ping · TUN · <span id="route-chain">Direct</span></span>
+								<span class="route-sub"><span id="route-strategy">Auto-select · Best ping</span> · TUN · <span id="route-chain">Direct</span></span>
 							</div>
 							<div class="spacer"></div>
 							<span class="route-ping" id="route-ping">-- ms</span>

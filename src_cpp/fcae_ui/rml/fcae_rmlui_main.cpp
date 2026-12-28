@@ -5065,10 +5065,19 @@ void UpdateHome(Rml::ElementDocument* document)
     {
         const TransportLabels& labels = transport_labels_cached(false);
         const int current = current_transport();
-        const Rml::String route_name = (current >= 0 && (size_t)current < labels.names.size())
-            ? labels.names[(size_t)current] : Rml::String("Auto-select");
+        const bool auto_route = current < 0 || (size_t)current >= labels.names.size();
+        const Rml::String route_name = auto_route ? Rml::String("Auto-select")
+            : labels.names[(size_t)current];
         if (Rml::Element* element = ById(document, "route-name"))
             if (element->GetInnerRML() != route_name) element->SetInnerRML(route_name);
+        // The sub-line names the selection strategy; when a transport is pinned
+        // the headline already says which, so it must not also claim "Auto-select".
+        if (Rml::Element* strategy = ById(document, "route-strategy"))
+        {
+            const Rml::String strategy_text = auto_route ? Rml::String("Auto-select · Best ping")
+                                                         : Rml::String("Best ping");
+            if (strategy->GetInnerRML() != strategy_text) strategy->SetInnerRML(strategy_text);
+        }
     }
     if (!have)
         return;
