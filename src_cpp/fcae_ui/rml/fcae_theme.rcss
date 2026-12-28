@@ -5751,7 +5751,7 @@ input.text-field.port {
 	/* Audit 10 — home stat strip (F1): the design's three tiles, no desktop furniture */
 	#wedge .card-head, #wedge .ip-row, #wedge .net-divider, 	#wedge .stat-row.totals, #wedge .quality { display: none; }
 	#wedge .stat-grid { flex-wrap: nowrap; gap: 6dp; }
-	#wedge .stat-tile { flex: 1 1 0%; width: auto; min-width: 0; flex-direction: column; align-items: center; justify-content: center; gap: 3dp; padding: 8dp 10dp; text-align: center; }
+	#wedge .stat-tile { flex: 1 1 0%; width: auto; min-width: 0; flex-direction: column; align-items: flex-start; justify-content: center; gap: 3dp; padding: 8dp 10dp; text-align: left; }
 	#wedge .row-upload { display: none; }
 	#wedge .stat-ico { display: none; }
 	#wedge .stat-label { font-size: 8.5dp; font-weight: 800; letter-spacing: 1dp; color: #6b7e99; text-align: center; }
@@ -6215,9 +6215,11 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 	/* Stat strip 346 x 58: three tiles, PING / DOWNLOAD / UPTIME. */
 	#wedge, .net-card { flex: none; width: 100%; height: 58dp; min-height: 58dp; padding: 0; gap: 0; background: transparent; border-width: 0; border-radius: 0; }
 	#wedge .stat-grid { display: flex; flex-direction: row; flex-wrap: nowrap; gap: 8dp; width: 100%; height: 58dp; }
-	#wedge .stat-tile { flex: 1 1 0%; width: auto; height: 58dp; min-width: 0; flex-direction: column; align-items: center; justify-content: center; gap: 3dp; padding: 7dp 12dp; border-radius: 16dp; background: rgba(8, 21, 39, 72%); border-width: 1dp; border-color: rgba(255, 255, 255, 12%); border-bottom-width: 1dp; text-align: center; }
-	#wedge .stat-label { flex: none; font-size: 8.5dp; line-height: 12dp; font-weight: 800; letter-spacing: 1dp; color: #6b7e99; text-align: center; }
-	#wedge .stat-value, #wedge #download-rate, #wedge #connection-uptime { font-size: 15dp; line-height: 22dp; font-weight: 750; letter-spacing: -0.2dp; text-align: center; }
+	#wedge .stat-tile { flex: 1 1 0%; width: auto; height: 58dp; min-width: 0; flex-direction: column; align-items: flex-start; justify-content: center; gap: 3dp; padding: 7dp 12dp; border-radius: 16dp; background: rgba(8, 21, 39, 72%); border-width: 1dp; border-color: rgba(255, 255, 255, 12%); border-bottom-width: 1dp; text-align: left; }
+	/* The design's mobile tiles put label and value at the left edge
+	   (mobile.js:161-162), not centred. */
+	#wedge .stat-label { flex: none; font-size: 8.5dp; line-height: 12dp; font-weight: 800; letter-spacing: 1dp; color: #6b7e99; text-align: left; }
+	#wedge .stat-value, #wedge #download-rate, #wedge #connection-uptime { font-size: 15dp; line-height: 22dp; font-weight: 750; letter-spacing: -0.2dp; text-align: left; }
 
 	/* Sponsor strip 346 x 38. */
 	#sponsor-card, .sponsor-card { position: relative; flex: none; width: 100%; height: 38dp; min-height: 38dp; padding: 0; gap: 0; border-radius: 19dp; background: rgba(8, 21, 39, 72%); }
