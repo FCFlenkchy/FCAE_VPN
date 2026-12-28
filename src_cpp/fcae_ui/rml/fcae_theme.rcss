@@ -6758,11 +6758,15 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 #log-actions { gap: 8dp; }
 
 /* Mono column sizes + mobile time column (a 12-char timestamp at 9.5dp needs
-   ~70dp so the level never jams against it). */
-.log-time { font-size: 12dp; }
-.log-src { font-size: 12dp; }
+   ~70dp so the level never jams against it). The 12dp sizes are desktop-only;
+   an unscoped rule would leak into the mobile block and enlarge its timestamp
+   past the column. */
+@media (min-width: 720dp) {
+	.log-time { font-size: 12dp; }
+	.log-src { font-size: 12dp; }
+}
 @media (max-width: 719dp) {
-	.log-time { width: 70dp; }
+	.log-time { width: 70dp; font-size: 9.5dp; }
 }
 
 /* Latest-row highlight: the tinted row reads back to the card edge and the
@@ -6882,3 +6886,9 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 #brand-mark .brand-orbit { position: absolute; left: -5.5%; top: -5.5%; width: 111%; height: 111%; border-radius: 999dp; border-width: 1.2dp; border-color: transparent; border-right-color: #22d3ee; transform: rotate(-84deg); }
 #brand-mark .brand-orbit-dot { position: absolute; left: 96.3%; top: 46.3%; width: 9%; height: 9%; border-radius: 999dp; background: #e6fbff; box-shadow: 0 0 6dp rgba(34, 211, 238, 90%); }
 @media (max-width: 1099dp) { #brand-mark .brand-orbit-dot { left: 96%; top: 47%; } }
+
+/* Sidebar icons: the baked glyphs are white; the design dims the inactive ones
+   to inkFaint. RmlUi cannot tint an image decorator, so opacity stands in --
+   the selected row keeps full strength. */
+.subnav-item .subnav-icon { opacity: 0.6; }
+.subnav-item.selected .subnav-icon { opacity: 1; }
