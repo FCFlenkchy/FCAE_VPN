@@ -471,7 +471,6 @@ body {
 .subnav-icon.icon-cpu           { decorator: image( fcae://icon/cpu ); }
 .subnav-icon.icon-info          { decorator: image( fcae://icon/help ); }
 .subnav-icon.icon-pulse         { decorator: image( fcae://icon/pulse ); }
-.search-icon                    { display: block; width: 15dp; height: 15dp; decorator: image( fcae://icon/search ); }
 
 /* ------------------------------------------- page headers & typography -- */
 
@@ -1017,23 +1016,6 @@ select selectbox option:checked {
 	background: #ffffff;
 }
 
-/* Search box */
-.search-box {
-	display: flex;
-	flex-direction: row;
-	align-items: center;
-	height: 36dp;
-	padding: 0 12dp;
-	border-radius: 13dp;
-	background: rgba(6, 14, 28, 84%);
-	border-width: 1dp;
-	border-color: rgba(255, 255, 255, 12%);
-	gap: 8dp;
-}
-
-.search-box:hover { border-color: rgba(34, 211, 238, 36%); }
-.search-ph { color: #6b7e99; font-size: 13dp; }
-
 /* Segmented controls */
 .segmented, .seg-control {
 	display: inline-flex;
@@ -1064,7 +1046,6 @@ select selectbox option:checked {
 	decorator: horizontal-gradient( #22d3ee #3b82f6 );
 	color: #ffffff;
 }
-
 
 /* ------------------------------------------------- home: layout & hero -- */
 
@@ -2143,18 +2124,6 @@ select selectbox option:checked {
 	color: #34d399;
 }
 
-#log-chips, .log-chips {
-	display: flex;
-	flex-direction: row;
-	flex-wrap: wrap;
-	align-items: center;
-	gap: 6dp;
-	padding: 10dp 16dp;
-	border-bottom-width: 1dp;
-	border-bottom-color: rgba(255, 255, 255, 7%);
-	flex: none;
-}
-
 .log-head-btn { height: 26dp; padding: 0 10dp; border-radius: 9dp; font-size: 11.5dp; }
 
 /* RmlUi quirk: plain background on scroll box #log-panel may not paint; use vertical-gradient decorator. */
@@ -2260,26 +2229,6 @@ select selectbox option:checked {
 	gap: 10dp;
 	flex: none;
 	width: 100%;
-}
-
-.source-row {
-	display: flex;
-	flex-direction: row;
-	align-items: center;
-	justify-content: space-between;
-	padding: 7dp 0;
-	border-bottom-width: 1dp;
-	border-bottom-color: rgba(255, 255, 255, 6%);
-}
-
-.source-dot {
-	display: block;
-	width: 8dp;
-	height: 8dp;
-	border-radius: 4dp;
-	margin-right: 8dp;
-	background: #22d3ee;
-	flex: none;
 }
 
 /* ----------------------------------------------------- bottom dock nav -- */
@@ -2524,7 +2473,6 @@ select selectbox option:checked {
 .col-left { flex: 1; min-width: 0; }
 .col-center { flex: 1; align-items: center; }
 .col-right { flex: none; align-items: flex-end; }
-.settings-reset { align-self: flex-end; }
 
 #selects, #detail { display: flex; flex-direction: column; gap: 10dp; }
 
@@ -3079,16 +3027,6 @@ select selectbox option:checked {
 	margin-left: auto;
 }
 
-.page-head .search-box {
-	width: 252dp;
-	height: 40dp;
-}
-
-.page-head .settings-reset {
-	align-self: center;
-	height: 40dp;
-}
-
 .icon-search {
 	display: block;
 	width: 15dp;
@@ -3135,7 +3073,6 @@ select selectbox option:checked {
 	background: #22d3ee;
 	flex: none;
 }
-
 
 .portal-ring-rim {
 	position: absolute;
@@ -3210,7 +3147,6 @@ select selectbox option:checked {
 	background: #6b7e99;
 	flex: none;
 }
-
 
 .dot-cyan { background: #22d3ee; }
 .dot-mint { background: #34d399; }
@@ -3436,12 +3372,6 @@ select selectbox option:checked {
 	flex: none;
 }
 
-.log-bar #log-chips,
-.log-bar .log-chips {
-	padding: 0;
-	border-bottom-width: 0;
-}
-
 .logs-columns {
 	display: flex;
 	flex-direction: row;
@@ -3509,17 +3439,6 @@ select selectbox option:checked {
 	gap: 8dp;
 	padding: 3dp 0;
 	border-bottom-width: 0;
-}
-
-.source-row {
-	gap: 8dp;
-}
-
-.source-name {
-	flex: 1;
-	font-size: 13dp;
-	font-weight: 600;
-	color: #a8b8ce;
 }
 
 .logfile-path {
@@ -3859,16 +3778,6 @@ input.text-field.port {
 	flex: none;
 }
 
-.logs-tools {
-	display: flex;
-	flex-direction: row;
-	align-items: center;
-	justify-content: flex-end;
-	gap: 8dp;
-	flex: none;
-}
-.logs-tools .search-box { width: 220dp; }
-
 .tool-button.compact {
 	height: 28dp;
 	padding: 0 11dp;
@@ -3913,7 +3822,6 @@ input.text-field.port {
 }
 .icon-button.square { border-radius: 12dp; }
 .icon-button.icon-close.square { border-radius: 12dp; }
-
 
 #logs-content {
 	display: flex;
@@ -3979,6 +3887,22 @@ input.text-field.port {
 }
 #log-panel { overflow-x: auto; }
 .log-text { white-space: pre; }
+
+/* Log rows: the design's column order is time, level, source, message. The
+   time and source columns are fixed-width so a long message never pushes the
+   level tag sideways; the source column hides on phones, where the design's
+   own mobile diagnostics omit it and four columns cannot fit. */
+#log-toolbar { display: flex; flex-direction: row; align-items: center; gap: 10dp; min-height: 40dp; padding: 0 6dp; flex: none; }
+.log-toolbar-label { font-size: 12.5dp; font-weight: 600; color: #a8b8ce; }
+.log-time { flex: none; width: 100dp; margin-right: 8dp; font-family: FCAECode; font-size: 11dp; color: #6b7e99; }
+.log-src { flex: none; width: 52dp; margin-right: 8dp; font-family: FCAECode; font-size: 11dp; color: #8ea3bf; overflow: hidden; white-space: nowrap; }
+@media (max-width: 719dp) {
+	.log-time { width: 68dp; margin-right: 5dp; font-size: 9.5dp; }
+	.log-src { display: none; }
+	.log-line .tag { min-width: 44dp; margin-right: 5dp; font-size: 10dp; }
+	.log-text { font-size: 10dp; }
+	#log-toolbar { min-height: 36dp; }
+}
 
 .card-title-row {
 	display: flex;
@@ -4119,19 +4043,6 @@ input.text-field.port {
 	color: #6b7e99;
 	flex: none;
 }
-
-.sidebar-live {
-	position: relative;
-	display: flex;
-	flex-direction: column;
-	gap: 3dp;
-	padding: 14dp;
-	border-radius: 20dp;
-	overflow: hidden;
-}
-.sidebar-live-title { font-size: 13.5dp; font-weight: 750; color: #f4f8ff; }
-.sidebar-live-sub { font-size: 11dp; font-weight: 500; color: #a8b8ce; }
-.sidebar-live .live-pill { align-self: flex-start; margin-top: 8dp; }
 
 /* Subnav icon mappings (available fcae://icon assets) */
 .subnav-icon.icon-palette   { decorator: image( fcae://icon/palette ); }
@@ -4422,47 +4333,6 @@ input.text-field.port {
 #background-add { height: 32dp; padding: 0 12dp; border-radius: 11dp; cursor: pointer; }
 #background-note { flex: 1 1 auto; font-size: 11.5dp; color: #a8b8ce; }
 
-.aurora-strip {
-	position: relative;
-	display: flex;
-	flex-direction: row;
-	align-items: center;
-	width: 100%;
-	height: 40dp;
-	padding: 0 12dp;
-	border-radius: 12dp;
-	background: rgba(255, 255, 255, 4%);
-	border-width: 1dp;
-	border-color: rgba(255, 255, 255, 8%);
-	overflow: hidden;
-	flex: none;
-}
-.aurora-strip-a {
-	position: absolute;
-	left: 0;
-	top: 0;
-	width: 130dp;
-	height: 40dp;
-	z-index: 0;
-	decorator: horizontal-gradient( rgba(34, 211, 238, 34%) rgba(34, 211, 238, 0%) );
-}
-.aurora-strip-b {
-	position: absolute;
-	right: 0;
-	top: 0;
-	width: 150dp;
-	height: 40dp;
-	z-index: 0;
-	decorator: horizontal-gradient( rgba(139, 92, 246, 0%) rgba(139, 92, 246, 34%) );
-}
-.aurora-strip-text {
-	position: relative;
-	z-index: 2;
-	font-size: 11dp;
-	font-weight: 600;
-	color: #a8b8ce;
-}
-
 /* Routing: evaluation order */
 .eval-step {
 	display: flex;
@@ -4637,19 +4507,6 @@ input.text-field.port {
 .about-stat { display: flex; flex-direction: column; gap: 2dp; flex: 1 1 120dp; min-width: 110dp; }
 .about-stat-key { font-size: 8.5dp; font-weight: 800; letter-spacing: 1.1dp; text-transform: uppercase; color: #6b7e99; }
 .about-stat-val { font-size: 12.5dp; font-weight: 700; color: #f4f8ff; }
-.about-link {
-	display: flex;
-	flex-direction: column;
-	gap: 1dp;
-	width: 100%;
-	padding: 8dp 11dp;
-	border-radius: 12dp;
-	background: rgba(255, 255, 255, 3%);
-	border-width: 1dp;
-	border-color: rgba(255, 255, 255, 7%);
-}
-.about-link-title { font-size: 13dp; font-weight: 650; color: #f4f8ff; }
-.about-link-sub { font-size: 10.5dp; font-weight: 500; color: #6b7e99; }
 
 /* Settings controls: tighten to the Aurora glass language */
 #settings .text-field,
@@ -4675,8 +4532,6 @@ input.text-field.port {
 #settings .text-field.narrow, #settings input.text-field.narrow { width: 110dp; flex: none; }
 #settings .tool-button { height: 34dp; padding: 0 14dp; border-radius: 12dp; font-size: 12.5dp; margin-right: 0; }
 #settings .row button { flex: none; }
-#settings .settings-reset { height: 40dp; padding: 0 18dp; border-radius: 13dp; }
-.page-head .search-box { width: 240dp; height: 40dp; }
 
 /* ---------------- Dialogs & bottom sheets, unified shell */
 
@@ -4989,13 +4844,6 @@ input.text-field.port {
 .btn-icon.icon-close { decorator: image( fcae://icon/close ); }
 .btn-icon.icon-trash { decorator: image( fcae://icon/trash ); }
 .btn-icon.icon-sliders, .tile-icon.icon-sliders { decorator: image( fcae://icon/sliders ); }
-
-/* Log settings sheet: the controls that used to live in the logs rail. */
-.log-settings-body { display: flex; flex-direction: column; gap: 6dp; }
-.log-settings-body .source-row { padding: 6dp 0; border-bottom-width: 0; min-height: 34dp; }
-.log-settings-body .hairline { margin: 2dp 0; }
-.log-settings-body .log-path { margin: 2dp 0; }
-.log-settings-body .log-file-row { min-height: 28dp; }
 /* The clear button is a 44dp iconButton around a 17dp glyph (desktop.js:705);
    a decorator on the button itself would paint over the whole square, so the
    glyph lives in a sized child. */
@@ -5011,10 +4859,6 @@ input.text-field.port {
 .snap-ico { display: block; width: 13dp; height: 13dp; margin-right: 8dp; flex: none; }
 .snap-ico.icon-check { decorator: image( fcae://icon/check ); }
 .snap-ico.icon-pulse { decorator: image( fcae://icon/pulse ); }
-.about-link-chev { display: block; width: 13dp; height: 13dp; flex: none; decorator: image( fcae://icon/arrow-right ); }
-.about-link-glyph { display: block; width: 13dp; height: 13dp; flex: none; }
-.about-link-glyph.icon-globe { decorator: image( fcae://icon/globe ); }
-.about-link-glyph.icon-pulse { decorator: image( fcae://icon/pulse ); }
 .nav-icon-settings { decorator: image( fcae://icon/sliders ); }
 .nav-icon-logs { decorator: image( fcae://icon/terminal ); }
 .topbar-right { display: flex; flex-direction: row; align-items: center; gap: 12dp; }
@@ -5128,40 +4972,22 @@ input.text-field.port {
 .access-card .toggle-track { width: 40dp; height: 22dp; border-radius: 11dp; }
 .access-card .toggle .knob { width: 16dp; height: 16dp; top: 2dp; left: 2dp; border-radius: 8dp; }
 .access-card .toggle.on .knob { left: 20dp; }
-.about-link { display: flex; flex-direction: row; align-items: center; height: 40dp; padding: 7dp 12dp 7dp 8dp; background: rgba(255,255,255,2.4%); border-width: 1dp; border-color: rgba(255,255,255,7%); border-radius: 12dp; width: 100%; }
-.about-link-icon { display: flex; align-items: center; justify-content: center; width: 26dp; height: 26dp; border-radius: 8dp; flex: none; margin-right: 10dp; }
-.about-link-copy { display: flex; flex-direction: column; gap: 1dp; min-width: 0; flex: 1; }
-.about-link-title { font-size: 13dp; font-weight: 650; color: #f4f8ff; }
-.about-link-sub { font-size: 10.5dp; font-weight: 500; color: #6b7e99; }
-.support-strip { display: flex; flex-direction: column; gap: 4dp; width: 100%; min-height: 82dp; padding: 14dp 18dp; border-radius: 16dp; background: #0e2a4e; decorator: horizontal-gradient( #0e2a4e #1d4ed8 ); border-width: 1dp; border-color: rgba(34,211,238,30%); }
 .support-title { font-size: 16dp; font-weight: 800; letter-spacing: -0.3dp; color: #f4f8ff; }
 .support-sub { font-size: 10.5dp; font-weight: 500; color: #c7d2fe; }
 .support-cta { display: flex; flex-direction: row; align-items: center; gap: 4dp; font-size: 11dp; font-weight: 750; color: #a5f3fc; }
 .support-cta .icon-chevron-right { width: 12dp; height: 12dp; }
 .built-card { display: flex; flex-direction: column; gap: 8dp; }
 .built-pills { display: flex; flex-direction: row; flex-wrap: wrap; gap: 6dp; }
-.diag-tail { display: flex; flex-direction: column; width: 100%; padding: 10dp 12dp; border-radius: 16dp; background: rgba(5,13,27,93%); border-width: 1dp; border-color: rgba(255,255,255,7%); }
-.diag-line { display: flex; flex-direction: row; align-items: center; height: 24dp; padding: 0 4dp; border-left-width: 0; }
-.diag-line.latest { background: rgba(34,211,238,9%); border-left-width: 2.5dp; border-left-color: #22d3ee; }
 .diag-time { font-family: FCAECode; font-size: 9.5dp; color: #66788f; width: 76dp; flex: none; }
-.diag-line.latest .diag-time { color: #a8b8ce; }
 .diag-lvl { font-family: FCAECode; font-size: 9.5dp; font-weight: 700; width: 42dp; flex: none; }
 .diag-lvl.plain-info { color: #38bdf8; }
 .diag-lvl.plain-warn { color: #fbbf24; }
 .diag-lvl.plain-mint { color: #34d399; }
 .diag-lvl.plain-violet { color: #a78bfa; }
 .diag-msg { font-family: FCAECode; font-size: 9.5dp; color: #c4d2e4; flex: 1; min-width: 0; }
-.diag-line.latest .diag-msg { color: #f4f8ff; }
-.diag-stats { display: flex; flex-direction: row; align-items: center; font-size: 11.5dp; font-weight: 600; color: #a8b8ce; gap: 8dp; }
-.snap-row { display: flex; flex-direction: row; align-items: center; min-height: 28dp; }
 .snap-label { font-size: 12.5dp; font-weight: 550; color: #a8b8ce; }
 .snap-val { font-size: 12dp; font-weight: 700; color: #f4f8ff; }
 .snap-val.amber { color: #fbbf24; }
-
-/* ---------------- logs atoms (new classes + row skin) ------------- */
-.fchip { display: inline-flex; flex-direction: row; align-items: center; justify-content: center; height: 32dp; padding: 0 16dp; border-radius: 16dp; font-size: 12dp; font-weight: 650; color: #a8b8ce; background: rgba(255,255,255,4%); border-width: 1dp; border-color: rgba(255,255,255,12%); flex: none; }
-.fchip.on { font-weight: 750; color: #ffffff; background: #22d3ee; decorator: horizontal-gradient( rgba(34,211,238,90%) rgba(59,130,246,90%) ); border-color: rgba(255,255,255,30%); }
-#log-chips { padding: 0; border-bottom-width: 0; gap: 8dp; flex-wrap: wrap; }
 .portal-glow { position: absolute; pointer-events: none; border-radius: 999dp; }
 .chip-side-label { font-size: 12.5dp; font-weight: 600; color: #a8b8ce; margin-left: 16dp; }
 .console-card { background: rgba(5,13,27,93%); border-radius: 24dp; }
@@ -5184,12 +5010,8 @@ input.text-field.port {
 .log-line.latest { background: rgba(34,211,238,9%); border-left-width: 2.5dp; border-left-color: #22d3ee; }
 .log-line.latest .log-text { color: #f4f8ff; }
 #log-jump { height: 24dp; padding: 0 10dp; border-radius: 8dp; font-size: 11.5dp; }
-.log-meta { font-size: 11.5dp; font-weight: 500; color: #6b7e99; margin-left: 12dp; }
 .side-card { gap: 10dp; }
 .card-title-row .card-title, .side-card > .card-title { font-size: 10.5dp; font-weight: 800; letter-spacing: 1.5dp; text-transform: uppercase; color: #6b7e99; }
-.source-row { padding: 5dp 0; border-bottom-width: 0; min-height: 30dp; }
-.source-name { font-size: 13dp; font-weight: 600; color: #a8b8ce; }
-.source-row .toggle { margin-left: auto; }
 .summary-card { gap: 6dp; }
 .summary-big { font-size: 38dp; font-weight: 800; letter-spacing: -1.2dp; line-height: 46dp; color: #ffffff; }
 .summary-sub { font-size: 11.5dp; font-weight: 500; color: #6b7e99; }
@@ -5199,10 +5021,6 @@ input.text-field.port {
 .summary-val.mono { font-family: FCAECode; }
 .summary-val.amber { color: #fbbf24; }
 .summary-val.mint { color: #34d399; }
-.log-path { font-family: FCAECode; font-size: 11.5dp; color: #a8b8ce; }
-.log-file-row { display: flex; flex-direction: row; align-items: center; width: 100%; margin-top: 2dp; }
-.log-keep { font-size: 11.5dp; font-weight: 500; color: #6b7e99; }
-.log-open { font-size: 12dp; font-weight: 700; color: #22d3ee; }
 
 /* ---------------- home atoms -------------------------------------- */
 .state-chip { display: inline-flex; flex-direction: row; align-items: center; height: 26dp; padding: 0 12dp; border-radius: 13dp; font-size: 10dp; font-weight: 800; letter-spacing: 1dp; border-width: 1dp; background: rgba(148,163,184,8%); border-color: rgba(148,163,184,24%); }
@@ -6010,12 +5828,6 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
    sitting on the previous frame. */
 .swap-a .state-text, .hero-title.swap-a, .hero-sub.swap-a { animation: m-label-swap 0.24s cubic-out; }
 .swap-b .state-text, .hero-title.swap-b, .hero-sub.swap-b { animation: m-label-swap-b 0.24s cubic-out; }
-
-
-.aurora-strip-a { animation: m-drift-a 7s sine-in-out infinite alternate; }
-.aurora-strip-b { animation: m-drift-b 9s sine-in-out infinite alternate; }
-.sidebar-live .live-dot { animation: m-live-pulse 2.2s sine-in-out infinite; }
-.sidebar-live .live-pill { animation: m-live-border 2.6s sine-in-out infinite alternate; }
 .access-ico { animation: m-soft-pulse 3.4s sine-in-out infinite alternate; }
 
 /* ---------- 3. Page entrance choreography (opacity only) ---------- */
@@ -6030,7 +5842,6 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 #settings .s-card { animation: m-fade-2 0.42s quintic-out; }
 #logs-content .console-card { animation: m-fade-2 0.40s quintic-out; }
 .logs-side > .side-card { animation: m-fade-3 0.46s quintic-out; }
-#log-chips { animation: m-fade-2 0.30s quintic-out; }
 
 /* ================================================================ */
 /* Aurora Orbit — frame-exact Home geometry                          */
@@ -6192,7 +6003,6 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 
 /* Logs desktop frame (09): 900 x 538 console + 324 px rail, ending above the dock. */
 #log-count, #log-follow { text-transform: none; letter-spacing: 0; font-size: 11.5dp; font-weight: 500; color: #6b7e99; }
-.fchip { padding: 0 17dp; }
 @media (min-width: 1100dp) {
 	#logs-head { margin: 12dp 0 4dp 0; }
 	#logs-content { flex: none; height: 538dp; }
@@ -6224,10 +6034,6 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 #settings-0 .tone-row .slider-track { margin-top: 5dp; height: 6dp; }
 #settings-0 .tone-row .slider-fill { height: 6dp; }
 #settings-0 .tone-row .slider-grab { top: -6dp; width: 18dp; height: 18dp; }
-#settings-0 .aurora-card { height: 118dp; padding: 18dp 24dp 8dp 24dp; gap: 14dp; }
-#settings-0 .aurora-card .s-head > .mini-chip { display: none; }
-#settings-0 .aurora-card .s-head-copy { flex: 1 1 auto; min-width: 0; }
-#settings-0 .aurora-card .s-head { align-items: flex-start; }
 #settings-0 .access-card { height: auto; padding: 18dp 22dp; gap: 8dp; }
 
 /* Row buttons keep their intrinsic width; row copy keeps its column. */
@@ -6278,7 +6084,6 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 #settings-2 .mtu-card .field-label { font-size: 11.5dp; font-weight: 600; letter-spacing: 0; line-height: 16dp; }
 #settings-2 .mtu-card input.text-field { height: 38dp; min-height: 38dp; }
 #settings-2 .info-banner { min-height: 60dp; }
-
 
 /* ===== BEGIN SHORT-HEIGHT PASS ===== */
 /* Aurora Orbit — short desktop pass (>= 1100dp wide, <= 800dp tall).
