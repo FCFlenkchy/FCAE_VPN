@@ -823,6 +823,9 @@ private:
     /// The rows of the panel, in the order they are drawn. A log line is the
     /// only div directly under the panel; the level tag and the message inside
     /// one are spans, so the class lookup alone cannot over-collect.
+    /// The pool rotates rows with relative `top` offsets, so document order
+    /// is not draw order: sort by the laid-out position instead, which is
+    /// what a reader's eye (and the pointer) follows.
     static void PanelRows(Rml::Element* panel, Rml::ElementList& out)
     {
         out.clear();
@@ -831,6 +834,9 @@ private:
         for (Rml::Element* line : lines)
             if (line->GetParentNode() == panel)
                 out.push_back(line);
+        std::stable_sort(out.begin(), out.end(), [](Rml::Element* a, Rml::Element* b) {
+            return a->GetAbsoluteOffset(Rml::BoxArea::Border).y < b->GetAbsoluteOffset(Rml::BoxArea::Border).y;
+        });
     }
 
     /// Paints the selection: whole rows between the two ends, and the two rows
@@ -5123,6 +5129,32 @@ void UpdateCopyStatus(Rml::ElementDocument* document)
     ui_request_redraw();
 }
 
+// Write a short single-line text without dirtying the document's layout:
+// a plain SetInnerRML replaces the text child and flags the whole document
+// for re-formatting, which on the log page re-shapes all two hundred rows
+// for a counter that changed by one. When the element holds one text node,
+// the same trick the pooled rows use applies -- suppress the layout dirty
+// and rebuild the single line record by hand. Anything else falls back to
+// the ordinary write.
+void SetTextNoLayout(Rml::Element* element, const Rml::String& text)
+{
+    if (!element)
+        return;
+    if (auto* child = dynamic_cast<Rml::ElementText*>(element->GetFirstChild()))
+    {
+        if (child->GetText() == text)
+            return;
+        child->SuppressAutoLayout();
+        child->SetText(text);
+        child->ClearLines();
+        if (!text.empty())
+            child->AddLine(Rml::Vector2f(0.0f, 0.0f), text);
+        return;
+    }
+    if (element->GetInnerRML() != text)
+        element->SetInnerRML(text);
+}
+
 void ScrollLogToTail(Rml::Element* panel)
 {
     if (!panel)
@@ -5259,13 +5291,77 @@ void UpdateLogs(Rml::ElementDocument* document, LogSelection* selection)
     // re-parsing two hundred lines (and re-laying them out) per message.
     const bool incremental = appended > 0 && previous_lines > 0 && evicted <= previous_lines &&
         (size_t)panel->GetNumChildren() == previous_lines;
-    if (incremental)
+
+    // Rolling a full ring is the streaming hot path, and RmlUi prices it
+    // differently from anything else on the page. RmlUi 6.3 has no
+    // incremental layout: AppendChild/RemoveChild call DirtyLayout() on the
+    // document and SetText on a text node does too, and the next
+    // Context::Update() formats the entire document -- re-shaping the text of
+    // all two hundred rows, including the ones that did not change (~6 ms for
+    // one line). What does NOT dirty layout is moving an element: a
+    // relatively-positioned row's `top` only updates its offset, and
+    // ElementText::SuppressAutoLayout() lets the text node change its string
+    // without flagging the document, provided its line records are rebuilt
+    // by hand (they are normally written by the inline layout pass).
+    //
+    // So a pooled panel keeps its rows in the DOM in a fixed order and
+    // rotates them with `top`: the row leaving the top of the view is reused
+    // for the newest line, its tag and message text are rewritten in place,
+    // and every row's `top` is set to its visual slot. No element is created,
+    // destroyed or moved, and layout stays clean, so a line costs a fraction
+    // of a millisecond instead of most of a frame. Everything that reads the
+    // panel -- scrolling, selection, follow -- still sees a normal 200-row
+    // scroll container; selection maps rows to lines in visual order.
+    static Rml::ElementDocument* pool_document = nullptr;
+    static Rml::Element* pool_panel = nullptr;
+    static size_t pool_head = 0;      // DOM index of the visually first row
+    static float pool_row_height = 0; // row height the offsets were built for
+    bool pooled = false;
+    if (incremental && evicted > 0 && evicted == appended && appended <= lines.size() / 2)
     {
-        for (size_t i = 0; i < evicted && panel->GetNumChildren() > 0; ++i)
-            panel->RemoveChild(panel->GetFirstChild());
-        if (Rml::Element* previous_last = panel->GetChild(panel->GetNumChildren() - 1))
-            previous_last->SetClass("latest", false);
+        // All conditions are cheap reads of state the last update left
+        // behind. Anything unexpected (a new document, a resize that changed
+        // the row height, a row of another shape, hand-edited markup) drops
+        // to the ordinary rebuild below, which is always correct.
+        const int count = panel->GetNumChildren();
+        Rml::Element* first = count > 0 ? panel->GetChild(0) : nullptr;
+        Rml::Element* last = count > 0 ? panel->GetChild(count - 1) : nullptr;
+        const float height = first ? first->GetBox().GetSize(Rml::BoxArea::Border).y : 0.0f;
+        pooled = pool_document == document && pool_panel == panel && (size_t)count == previous_lines
+            && first && last && height > 0.0f
+            && last->GetBox().GetSize(Rml::BoxArea::Border).y == height
+            && (pool_row_height == 0.0f || pool_row_height == height)
+            && first->GetNumChildren() == 2 && last->GetNumChildren() == 2
+            && pool_head < (size_t)count;
+        if (pooled)
+            pool_row_height = height;
     }
+
+    // Rewrite one text node in place without laying the document out. Only
+    // safe while the new string fits on the single line the row has now; if
+    // it would wrap, the ordinary layout path is used so the row grows the
+    // way it always did.
+    auto fast_text = [](Rml::ElementText* text, Rml::Element* row, const std::string& content) -> bool {
+        if (!text || !row)
+            return false;
+        float available = row->GetBox().GetSize(Rml::BoxArea::Content).x;
+        if (available <= 0.0f)
+            return false;
+        const float text_left = text->GetAbsoluteOffset(Rml::BoxArea::Border).x - row->GetAbsoluteOffset(Rml::BoxArea::Border).x;
+        available -= text_left;
+        if (available <= 0.0f)
+            return false;
+        const float width = (float)Rml::ElementUtilities::GetStringWidth(
+            text, Rml::StringView(content.data(), content.data() + content.size()));
+        if (width > available - 1.0f)
+            return false;
+        text->SuppressAutoLayout();
+        text->SetText(content);
+        text->ClearLines();
+        if (!content.empty())
+            text->AddLine(Rml::Vector2f(0.0f, 0.0f), content);
+        return true;
+    };
 
     auto escape_log = [](const std::string& text) {
         Rml::String escaped;
@@ -5301,14 +5397,130 @@ void UpdateLogs(Rml::ElementDocument* document, LogSelection* selection)
         return row;
     };
 
-    if (incremental)
+    if (pooled)
     {
+        const size_t count = lines.size();
+        // The evicted rows are the next `appended` rows after the head in DOM
+        // order; each is rewritten for the line that takes its place at the
+        // tail. Their text nodes are the rows' own children (the tag and the
+        // message span), and SetText takes raw text, so no escaping applies.
+        bool all_fast = true;
+        for (size_t k = 0; k < appended; ++k)
+        {
+            Rml::Element* row = panel->GetChild((int)((pool_head + k) % count));
+            Rml::Element* tag_span = row ? row->GetChild(0) : nullptr;
+            Rml::Element* text_span = row ? row->GetChild(1) : nullptr;
+            auto* tag_text = tag_span ? dynamic_cast<Rml::ElementText*>(tag_span->GetFirstChild()) : nullptr;
+            auto* body_text = text_span ? dynamic_cast<Rml::ElementText*>(text_span->GetFirstChild()) : nullptr;
+            const size_t i = lines.size() - appended + k;
+            const auto& entry = lines[i];
+            const char* tag = entry.first == 1 ? "WARN" : entry.first == 2 ? "ERR" : "INFO";
+            // The level colours are written as inline properties, not as the
+            // lvl-* classes: a class change dirties the panel's child
+            // definitions and re-matches the whole theme against all two
+            // hundred rows, which is the very cost the pool exists to avoid.
+            // The properties are not layout-forcing, so they cost nothing.
+            {
+                static const char* const k_bg[] = { "rgba(56,189,248,16%)", "rgba(251,191,36,16%)", "rgba(251,113,133,16%)" };
+                static const char* const k_fg[] = { "#38bdf8", "#fbbf21", "#fb7185" };
+                const int lvl = entry.first == 2 ? 2 : entry.first;
+                tag_span->SetProperty("background-color", k_bg[lvl]);
+                tag_span->SetProperty("color", k_fg[lvl]);
+            }
+            if (!fast_text(tag_text, row, tag) || !fast_text(body_text, row, entry.second))
+            {
+                all_fast = false;
+                break;
+            }
+            // The entrance classes belong to the line that just arrived, and
+            // only to it: the recycled row's old entrance classes (if it had
+            // any from its previous life) are dropped in the same write, so
+            // the animation list never accumulates a second wash. Rows that
+            // were not recycled keep theirs, exactly as when they were
+            // appended, so a wash is never cut short.
+            const size_t age = count - 1 - i;
+            Rml::String classes = "log-line";
+            if (age < 4)
+                classes += " new-" + std::to_string(age);
+            row->SetClassNames(classes);
+        }
+        if (all_fast)
+        {
+            const size_t previous_latest = (pool_head + count - 1) % count;
+            pool_head = (pool_head + appended) % count;
+            // Place each row in its visual slot with a relative offset: the
+            // DOM order never changes, only where each fixed-height row sits.
+            for (size_t j = 0; j < count; ++j)
+            {
+                Rml::Element* row = panel->GetChild((int)j);
+                if (!row)
+                    continue;
+                const size_t visual = (j + count - pool_head) % count;
+                const float top = ((float)visual - (float)j) * pool_row_height;
+                row->SetProperty(Rml::PropertyId::Top, Rml::Property(top, Rml::Unit::PX));
+            }
+            // The `latest` marker moves between exactly two rows, and it is
+            // painted with properties for the same reason the level colours
+            // are: a class change would re-match the whole theme against all
+            // two hundred rows. The tint is a decorator -- the theme paints
+            // #log-panel the same way -- and the brighter message colour is
+            // a property on the row's text node. The 2.5dp left border of
+            // the class-based marker is border-left-width, which forces
+            // layout, so the pooled marker carries the tint and the colour.
+            auto set_latest = [](Rml::Element* row, bool on) {
+                if (!row)
+                    return;
+                row->SetProperty("decorator", on ? "vertical-gradient( rgba(34,211,238,9%) rgba(34,211,238,9%) )" : "");
+                if (Rml::Element* text_span = row->GetChild(1))
+                {
+                    if (auto* text = dynamic_cast<Rml::ElementText*>(text_span->GetFirstChild()))
+                    {
+                        if (on)
+                            text->SetProperty("color", "#f4f8ff");
+                        else
+                            text->RemoveProperty(Rml::PropertyId::Color);
+                    }
+                }
+            };
+            set_latest(panel->GetChild((int)previous_latest), false);
+            // The row that was latest before the pool took over may still
+            // carry the class from the last full rebuild; clear it once (the
+            // call is a no-op afterwards, so it costs nothing per frame).
+            if (Rml::Element* row = panel->GetChild((int)previous_latest))
+                row->SetClass("latest", false);
+            set_latest(panel->GetChild((int)((pool_head + count - 1) % count)), true);
+        }
+        else
+        {
+            // A line that wraps, or a row of an unexpected shape: rebuild the
+            // panel in DOM order and let the layout pass measure everything.
+            Rml::String markup;
+            markup.reserve(lines.size() * 96);
+            for (size_t i = 0; i < lines.size(); ++i)
+                markup += row_markup(i);
+            panel->SetInnerRML(markup);
+            pool_document = document;
+            pool_panel = panel;
+            pool_head = 0;
+            pool_row_height = 0.0f;
+        }
+    }
+    else if (incremental)
+    {
+        for (size_t i = 0; i < evicted && panel->GetNumChildren() > 0; ++i)
+            panel->RemoveChild(panel->GetFirstChild());
+        if (Rml::Element* previous_last = panel->GetChild(panel->GetNumChildren() - 1))
+            previous_last->SetClass("latest", false);
         Rml::String added;
         for (size_t i = lines.size() - appended; i < lines.size(); ++i)
             added += row_markup(i);
         Rml::Factory::InstanceElementText(panel, added);
         if (Rml::Element* newest = panel->GetChild(panel->GetNumChildren() - 1))
             newest->SetClass("latest", true);
+        pool_document = document;
+        pool_panel = panel;
+        pool_head = 0;
+        pool_row_height = 0.0f;
     }
     else
     {
@@ -5320,6 +5532,10 @@ void UpdateLogs(Rml::ElementDocument* document, LogSelection* selection)
         for (size_t i = 0; i < lines.size(); ++i)
             markup += row_markup(i);
         panel->SetInnerRML(markup);
+        pool_document = document;
+        pool_panel = panel;
+        pool_head = 0;
+        pool_row_height = 0.0f;
     }
 
     rendered_revision = revision;
@@ -5339,10 +5555,7 @@ void UpdateLogs(Rml::ElementDocument* document, LogSelection* selection)
     }
     auto set_text = [document](const char* id, const Rml::String& text) {
         if (Rml::Element* element = ById(document, id))
-            // Written only when it moved: each SetInnerRML replaces the child
-            // and re-lays out the row, and four of them run per log line.
-            if (element->GetInnerRML() != text)
-                element->SetInnerRML(text);
+            SetTextNoLayout(element, text);
     };
     set_text("log-total", Rml::String(std::to_string(lines.size())));
     set_text("log-warnings", Rml::String(std::to_string(warnings)));
@@ -5378,8 +5591,7 @@ void UpdateLogFooter(Rml::ElementDocument* document, size_t total)
     {
         char text[64];
         std::snprintf(text, sizeof(text), "%u line%s", (unsigned)total, total == 1 ? "" : "s");
-        if (count->GetInnerRML() != text)
-            count->SetInnerRML(text);
+        SetTextNoLayout(count, text);
     }
     UpdateLogFollow(document);
 }
