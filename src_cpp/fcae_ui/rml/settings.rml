@@ -852,6 +852,7 @@
 		<div class="nav-button" id="nav-home" title="Home" tab-index="auto"><span class="nav-icon nav-icon-home"></span><span class="nav-label">Home</span></div>
 		<div class="nav-button last" id="nav-logs" title="Logs" tab-index="auto"><span class="nav-icon nav-icon-logs"></span><span class="nav-label">Logs</span></div>
 	</div>
+	<div id="home-indicator" aria-hidden="true"></div>
 </div>
 
 <!-- ============================================================ DIALOGS ============================================================ -->

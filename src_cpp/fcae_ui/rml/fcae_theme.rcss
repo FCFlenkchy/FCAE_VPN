@@ -5005,8 +5005,8 @@ input.text-field.port {
 .access-row { display: flex; flex-direction: row; align-items: center; min-height: 28dp; }
 .access-label { font-size: 13dp; font-weight: 600; color: #a8b8ce; }
 .access-card .toggle-track { width: 40dp; height: 22dp; border-radius: 11dp; }
-.access-card .toggle .knob { width: 16dp; height: 16dp; top: 2dp; left: 2dp; border-radius: 8dp; }
-.access-card .toggle.on .knob { left: 20dp; }
+.access-card .toggle .knob { width: 16dp; height: 16dp; top: 2dp; left: 3dp; border-radius: 8dp; }
+.access-card .toggle.on .knob { left: 21dp; }
 .support-title { font-size: 16dp; font-weight: 800; letter-spacing: -0.3dp; color: #f4f8ff; }
 .support-sub { font-size: 10.5dp; font-weight: 500; color: #c7d2fe; }
 .support-cta { display: flex; flex-direction: row; align-items: center; gap: 4dp; font-size: 11dp; font-weight: 750; color: #a5f3fc; }
@@ -5964,9 +5964,12 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 }
 
 @media (max-width: 719dp) {
-	/* Mobile top bar: 38 px mark, 17 px wordmark, compact icon buttons. */
-	#main { padding: 8dp 22dp 92dp 22dp; }
+	/* Mobile frame (lib.js:724-762): a 44dp status band then the top bar, so
+	   the logo lands at y=54 and the page overline at y=104. Without the band
+	   the whole header sat ~35px high. */
+	#main { padding: 45dp 22dp 92dp 22dp; }
 	#title-bar.topbar { height: 56dp; min-height: 56dp; padding: 0; margin: 0; }
+	.page-head, #page-header { margin: 3dp 0 10dp 0; }
 	#brand-mark { width: 38dp; height: 38dp; margin-right: 8dp; }
 	#app-name { font-size: 17dp; line-height: 22dp; letter-spacing: -0.2dp; }
 	#app-version { font-size: 10.5dp; line-height: 14dp; letter-spacing: 0.3dp; }
@@ -5981,7 +5984,11 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 	#layout > #page-header { display: none; }
 	#home-scroll { padding-bottom: 0; }
 	#home-body.home-grid { display: flex; flex-direction: column; gap: 12dp; width: 100%; }
-	#home-body .col.side-col, #home-body .side-col { margin-top: 36dp; }
+	/* The hero now starts under the 44dp status band (y=101), so the route card
+	   lands on the spec's 536 (mobile.js:155) with the plain 12dp body gap --
+	   the old 36dp margin only existed to paper over the header sitting 37px
+	   too high. */
+	#home-body .col.side-col, #home-body .side-col { margin-top: 0; }
 	#control, .hero-panel {
 		flex: none; width: 100%; min-height: 0; height: auto;
 		padding: 2dp 0 0 0; border-width: 0; background: transparent;
@@ -6068,7 +6075,7 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 #settings-0 .tone-row .slider-track { margin-top: 5dp; height: 6dp; }
 #settings-0 .tone-row .slider-fill { height: 6dp; }
 #settings-0 .tone-row .slider-grab { top: -6dp; width: 18dp; height: 18dp; }
-#settings-0 .access-card { height: auto; padding: 18dp 22dp; gap: 8dp; }
+#settings-0 .access-card { height: auto; padding: 18dp 24dp; gap: 8dp; }
 
 /* Row buttons keep their intrinsic width; row copy keeps its column. */
 #settings .row > button, #settings .row > .tool-button { flex: 0 0 auto; width: auto; max-width: 60%; }
@@ -6787,7 +6794,7 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 	#log-toolbar { min-height: 32dp; }
 }
 @media (max-width: 719dp) {
-	#logs-head { margin: 28dp 0 5dp 0; }
+	#logs-head { margin: 3dp 0 5dp 0; }
 	.page-heading { gap: 0dp; }
 	.overline { font-size: 10dp; line-height: 13dp; margin-bottom: 0dp; }
 	.page-title { font-size: 28dp; line-height: 34dp; letter-spacing: -0.6dp; }
@@ -6892,3 +6899,98 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
    the selected row keeps full strength. */
 .subnav-item .subnav-icon { opacity: 0.6; }
 .subnav-item.selected .subnav-icon { opacity: 1; }
+
+/* --------------------------------------------------------------------------
+   Audit pass 2 (design-spec fidelity). Later rules win the cascade, so the
+   corrections live here; each block cites the spec line it restores.
+   -------------------------------------------------------------------------- */
+
+/* ---- Logs: latest-row geometry (desktop.js:598-599, mobile.js:313-314) ----
+   The row starts 12dp from the card edge and its content sits on the spec's
+   26dp column; the old 21dp panel padding + 4dp row padding put the highlight
+   21dp in and the bar 21dp out. The bar is an inset box-shadow, not
+   border-left-width: it paints at the row's left edge without shifting the
+   columns (the pooled marker paints it the same way via a property). */
+@media (min-width: 720dp) {
+	#log-panel { padding: 14dp 12dp 12dp 12dp; }
+	.log-line { padding: 0 14dp; }
+	.log-line.latest { background: rgba(34, 211, 238, 9%); box-shadow: inset 2.5dp 0 0 0 #22d3ee; }
+	/* Footer: the spec's button sizes and gaps (desktop.js:611-613). */
+	#log-actions { gap: 8dp; }
+	#log-clear, #log-copy { width: 54dp; }
+	#log-jump { width: 62dp; }
+	/* Auto-scroll toggle: 44x22 with a 16dp knob (desktop.js:580-581); the
+	   label reserves the spec's 92dp column so the toggle lands at x=198. */
+	.log-toolbar-label { width: 92dp; }
+	#log-toolbar { gap: 6dp; }
+	#auto-scroll .toggle-track { width: 44dp; height: 22dp; border-radius: 11dp; }
+	#auto-scroll .toggle .knob { width: 16dp; height: 16dp; top: 2dp; left: 2dp; border-radius: 8dp; }
+	#auto-scroll .toggle.on .knob { left: 24dp; }
+	/* Desktop LIVE pill: 58 wide, centred (desktop.js:591). */
+	.console-head .live-pill { min-width: 58dp; justify-content: center; }
+}
+@media (max-width: 719dp) {
+	/* The latest row's tint covers the whole 48dp cell, not just its 34dp
+	   content box (mobile.js:313-314). */
+	.log-line.latest { margin-bottom: 0; padding-bottom: 14dp; }
+	/* The mobile log rows carry the source column too (mobile.js:318); the
+	   message still takes its own wrapped line below. */
+	.log-src { display: inline; width: 34dp; margin-right: 6dp; font-size: 9.5dp; }
+	#log-actions { gap: 6dp; }
+	#auto-scroll .toggle-track { width: 40dp; height: 22dp; border-radius: 11dp; }
+	#auto-scroll .toggle .knob { width: 16dp; height: 16dp; top: 2dp; left: 2dp; border-radius: 8dp; }
+	#auto-scroll .toggle.on .knob { left: 21dp; }
+	/* Mobile console card: 22dp radius and the tighter shadow (mobile.js:329). */
+	.console-card { border-radius: 22dp; box-shadow: 0 14dp 30dp rgba(2, 8, 18, 50%); }
+}
+
+/* ---- Column colours follow the spec exactly (desktop.js:601-604) ---- */
+.log-time { color: #66788f; }
+.log-src { color: #8397b3; text-overflow: ellipsis; }
+
+/* ---- Chrome: the mobile home indicator (mobile.js:177/277/334) ---- */
+#home-indicator { display: none; }
+@media (max-width: 719dp) {
+	#home-indicator {
+		display: block;
+		position: fixed;
+		left: 135dp;
+		bottom: 11dp;
+		width: 120dp;
+		height: 4.5dp;
+		border-radius: 3dp;
+		background: rgba(255, 255, 255, 30%);
+		pointer-events: none;
+		z-index: 40;
+	}
+}
+
+/* ---- Home: the route name is one line (mobile.js:150) ---- */
+@media (max-width: 719dp) {
+	#route-card .route-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+}
+
+/* ---- Settings: the sidebar caption is a heading, not a flexible box ----
+   The generic `.first, .second` utility matched `.sidebar-caption.second` and
+   gave it flex-grow: 1, stretching the caption across the sidebar's free
+   height and pushing the Core & system group ~50dp down (desktop.js:422-423). */
+.sidebar-caption { flex: none; }
+
+/* ---- Settings: the "Aurora motion" card is a desktop sidebar element ----
+   Below 1100dp the subnav is a chip row, and this card -- which the earlier
+   rule hides -- is re-shown by an unscoped display:flex rule that made it a
+   150dp-tall invisible row item, inflating the chip row by ~116dp and pushing
+   the tone card's second slider under the dock. */
+@media (max-width: 1099dp) {
+	#settings-navigation .sidebar-live { display: none; }
+}
+
+/* ---- Settings: the mobile chips are 34dp tall (mobile.js:198-213) ---- */
+@media (max-width: 719dp) {
+	.subnav-item { height: 34dp; }
+}
+
+/* ---- Settings: spec button sizes (desktop.js:477) ---- */
+@media (min-width: 1100dp) {
+	#settings-0 .bg-add-row .button-ghost.small { width: 104dp; }
+}

@@ -305,8 +305,12 @@
 								<span class="route-sub"><span id="route-strategy">Auto-select · Best ping</span> · TUN · <span id="route-chain">Direct</span></span>
 							</div>
 							<div class="spacer"></div>
-							<span class="route-ping" id="route-ping">-- ms</span>
 						</div>
+						<!-- The ping is a direct child of #route-card (not of .route-main):
+						     it is positioned against the card, so top:60dp puts it on the
+						     name row. Inside .route-main the same top resolves against the
+						     route-main box (52dp down) and lands on the divider instead. -->
+						<span class="route-ping" id="route-ping">-- ms</span>
 						<div class="card-divider"></div>
 						<div class="route-foot">
 							<span class="tag-chip tag-accent"><span>VLESS</span></span>
@@ -410,6 +414,7 @@
 		<div class="nav-button selected" id="nav-home" title="Home" tab-index="auto"><span class="nav-icon nav-icon-home"></span><span class="nav-label">Home</span></div>
 		<div class="nav-button last" id="nav-logs" title="Logs" tab-index="auto"><span class="nav-icon nav-icon-logs"></span><span class="nav-label">Logs</span></div>
 	</div>
+	<div id="home-indicator" aria-hidden="true"></div>
 
 	<!-- Protocol dialog: route selection and extra exits chain. -->
 	<div id="transport-overlay" class="overlay hidden">

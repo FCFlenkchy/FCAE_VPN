@@ -3622,7 +3622,9 @@ void BindDocument(Rml::ElementDocument* document, bool fresh)
     }
     if (fresh) {
         if (Rml::Element* version = ById(document, "app-version")) {
-            Rml::String text = "v";
+            // The header sub-line is "Aurora Orbit · v1.6.0" (lib.js:703/749),
+            // not a bare version.
+            Rml::String text = "Aurora Orbit · v";
             text += fcae_display_version();
             version->SetInnerRML(text);
         }
@@ -5197,8 +5199,12 @@ void UpdateLogFollow(Rml::ElementDocument* document)
                           ? (s_log_follow ? Rml::String("following") : Rml::String("scrolled up"))
                           : Rml::String("paused");
         // This reconciliation runs after layout. Replacing an unchanged text
-        // node each frame leaves it permanently unlaid out and invisible.
-        if (word->GetInnerRML() != text) word->SetInnerRML(text);
+        // node each frame leaves it permanently unlaid out and invisible. The
+        // caption is an inline-flex container: a bare text node inside one is
+        // not laid out (RmlUi lays out element children only), so the word is
+        // wrapped in a span and the comparison reads the wrapper's markup.
+        const Rml::String markup = "<span>" + text + "</span>";
+        if (word->GetInnerRML() != markup) word->SetInnerRML(markup);
         word->SetClass("paused", !g_app.auto_scroll);
         word->SetClass("scrolled", g_app.auto_scroll && !s_log_follow);
     }
@@ -5471,7 +5477,7 @@ void UpdateLogs(Rml::ElementDocument* document, LogSelection* selection)
         const auto& entry = lines[i];
         const bool latest = (i + 1 == lines.size());
         const size_t age = lines.size() - 1 - i;
-        const char* tag = entry.level == 1 ? "WARN" : entry.level == 2 ? "ERR" : "INFO";
+        const char* tag = entry.level == 1 ? "WARN" : entry.level == 2 ? "ERROR" : "INFO";
         const char* lvl = entry.level == 1 ? "warn" : entry.level == 2 ? "err" : "info";
         char time_text[16];
         format_time(entry.ts_ms, time_text, sizeof(time_text));
@@ -5530,7 +5536,7 @@ void UpdateLogs(Rml::ElementDocument* document, LogSelection* selection)
             auto* body_text = text_span ? dynamic_cast<Rml::ElementText*>(text_span->GetFirstChild()) : nullptr;
             const size_t i = lines.size() - appended + k;
             const auto& entry = lines[i];
-            const char* tag = entry.level == 1 ? "WARN" : entry.level == 2 ? "ERR" : "INFO";
+            const char* tag = entry.level == 1 ? "WARN" : entry.level == 2 ? "ERROR" : "INFO";
             std::string source, display;
             split_source(entry.text, source, display);
             // Every row now carries the source span, so a recycle only needs
@@ -5547,10 +5553,11 @@ void UpdateLogs(Rml::ElementDocument* document, LogSelection* selection)
             // hundred rows, which is the very cost the pool exists to avoid.
             // The properties are not layout-forcing, so they cost nothing.
             {
-                static const char* const k_bg[] = { "rgba(56,189,248,16%)", "rgba(251,191,36,16%)", "rgba(251,113,133,16%)" };
-                static const char* const k_fg[] = { "#38bdf8", "#fbbf21", "#fb7185" };
+                static const char* const k_fg[] = { "#38bdf8", "#fbbf24", "#fb7185" };
                 const int lvl = entry.level == 2 ? 2 : entry.level;
-                tag_span->SetProperty("background-color", k_bg[lvl]);
+                // Colour only: the stylesheet keeps the level tag plain text
+                // (no pill background), and writing one back here made recycled
+                // rows look different from never-recycled ones.
                 tag_span->SetProperty("color", k_fg[lvl]);
             }
             char time_buf[16];
@@ -5626,14 +5633,19 @@ void UpdateLogs(Rml::ElementDocument* document, LogSelection* selection)
             // painted with properties for the same reason the level colours
             // are: a class change would re-match the whole theme against all
             // two hundred rows. The tint is a decorator -- the theme paints
-            // #log-panel the same way -- and the brighter message colour is
-            // a property on the row's text node. The 2.5dp left border of
-            // the class-based marker is border-left-width, which forces
-            // layout, so the pooled marker carries the tint and the colour.
+            // #log-panel the same way -- the brighter message colour is a
+            // property on the row's text node, and the 2.5dp cyan bar is an
+            // inset box-shadow (not border-left-width, which forces layout)
+            // pinned to the row's left edge, exactly like the class-based
+            // marker the non-pooled path draws.
             auto set_latest = [&](Rml::Element* row, bool on) {
                 if (!row)
                     return;
                 row->SetProperty("decorator", on ? "vertical-gradient( rgba(34,211,238,9%) rgba(34,211,238,9%) )" : "");
+                if (on)
+                    row->SetProperty("box-shadow", "inset 2.5dp 0 0 0 #22d3ee");
+                else
+                    row->RemoveProperty(Rml::PropertyId::BoxShadow);
                 if (Rml::Element* text_span = row->GetChild(row->GetNumChildren() - 1))
                 {
                     if (auto* text = dynamic_cast<Rml::ElementText*>(text_span->GetFirstChild()))
@@ -5729,8 +5741,17 @@ void UpdateLogFooter(Rml::ElementDocument* document, size_t total)
 {
     if (Rml::Element* count = ById(document, "log-count"))
     {
-        char text[64];
-        std::snprintf(text, sizeof(text), "%u line%s", (unsigned)total, total == 1 ? "" : "s");
+        // Group the thousands (desktop.js:609 shows "1,248 lines").
+        const std::string digits = std::to_string(total);
+        std::string grouped;
+        grouped.reserve(digits.size() + digits.size() / 3);
+        for (size_t i = 0; i < digits.size(); ++i)
+        {
+            if (i > 0 && (digits.size() - i) % 3 == 0) grouped += ',';
+            grouped += digits[i];
+        }
+        char text[80];
+        std::snprintf(text, sizeof(text), "%s line%s", grouped.c_str(), total == 1 ? "" : "s");
         SetTextNoLayout(count, text);
     }
     UpdateLogFollow(document);
