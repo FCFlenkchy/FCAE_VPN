@@ -1360,7 +1360,13 @@ select selectbox option:checked {
 	animation: orbit-spin 18s linear infinite;
 }
 
-.orbit-arc.a .seg { width: 2.93%; height: 1%; background-color: #38bdf8; }
+/* Segment width is a little larger than the 3 deg chord so neighbouring
+   capsules overlap past their rounded end radius; the joint then falls in the
+   rectangular middle of both and the arc reads as one smooth stroke (at the
+   old 2.93% the 1dp overlap was under the 1.6dp end radius and every joint
+   necked, beading the arc). desktop.js:175-177 also drops a soft accent glow
+   (radius 14, 75%) behind arc-a. */
+.orbit-arc.a .seg { width: 3.9%; height: 1%; background-color: #38bdf8; box-shadow: 0 0 7dp rgba(56, 189, 248, 30%); }
 
 .orbit-arc.b {
 	width: 274dp;
@@ -1371,7 +1377,7 @@ select selectbox option:checked {
 	animation: orbit-spin-rev 26s linear infinite;
 }
 
-.orbit-arc.b .seg { width: 2.93%; height: 0.78%; background-color: #8b5cf6; }
+.orbit-arc.b .seg { width: 3.6%; height: 0.78%; background-color: #8b5cf6; }
 
 .orbit-arc.inner {
 	width: 228dp;
@@ -1382,13 +1388,13 @@ select selectbox option:checked {
 	animation: orbit-spin 20s linear infinite;
 }
 
-.orbit-arc.inner .seg { width: 2.93%; height: 0.9%; background-color: #38bdf8; }
+.orbit-arc.inner .seg { width: 3.85%; height: 0.9%; background-color: #38bdf8; }
 
-.portal.on .orbit-arc.a .seg, .hero-panel.on .orbit-arc.a .seg { background-color: #34d399; }
+.portal.on .orbit-arc.a .seg, .hero-panel.on .orbit-arc.a .seg { background-color: #34d399; box-shadow: 0 0 7dp rgba(52, 211, 153, 30%); }
 .portal.on .orbit-arc.b .seg, .hero-panel.on .orbit-arc.b .seg { background-color: #22d3ee; }
 .portal.busy .orbit-arc.a, .hero-panel.busy .orbit-arc.a { animation: orbit-spin 2.2s linear infinite; }
-.portal.busy .orbit-arc.a .seg, .hero-panel.busy .orbit-arc.a .seg { background-color: #fbbf24; }
-.portal.error .orbit-arc.a .seg, .hero-panel.error .orbit-arc.a .seg { background-color: #fb7185; }
+.portal.busy .orbit-arc.a .seg, .hero-panel.busy .orbit-arc.a .seg { background-color: #fbbf24; box-shadow: 0 0 7dp rgba(251, 191, 36, 30%); }
+.portal.error .orbit-arc.a .seg, .hero-panel.error .orbit-arc.a .seg { background-color: #fb7185; box-shadow: 0 0 7dp rgba(251, 113, 133, 30%); }
 
 /* extras_motion.js:43 -- "the portal breathes slowly while the dashed orbit
    turns". The glow already pulses; the whole stage now breathes with it, one
@@ -1418,8 +1424,22 @@ select selectbox option:checked {
 	pointer-events: none;
 }
 
+/* desktop.js:186-189 -- satellite 1 sits at the end of the accent arc and
+   glows in the state accent; satellite 2 sits at the end of the violet arc
+   and glows violet (cyan once connected, when arc-b turns cyan). The design's
+   glow radius is size*1.6, so ~14dp for the 10dp dot and ~11dp for the 7dp. */
+.satellite.s1 { box-shadow: 0 0 14dp rgba(56, 189, 248, 90%); }
+.satellite.s2 { box-shadow: 0 0 11dp rgba(139, 92, 246, 90%); }
+.portal.busy .satellite.s1 { box-shadow: 0 0 14dp rgba(251, 191, 36, 90%); }
+.portal.on .satellite.s1 { box-shadow: 0 0 14dp rgba(52, 211, 153, 90%); }
+.portal.error .satellite.s1 { box-shadow: 0 0 14dp rgba(251, 113, 133, 90%); }
+.portal.on .satellite.s2 { box-shadow: 0 0 11dp rgba(34, 211, 238, 90%); }
+
 /* Busy progress sweep: 232 deg from -90 deg (desktop.js:197), same baked
-   segment-chain technique as the orbit arcs. */
+   segment-chain technique as the orbit arcs. The wrapper carries NO border:
+   RmlUi positions absolutely-positioned children on the padding box, so a
+   leftover border-width would shrink the 352dp box and pull the whole sweep
+   in by that amount (measured r~171 instead of 176). */
 .progress-arc {
 	position: absolute;
 	top: 50%;
@@ -1428,6 +1448,7 @@ select selectbox option:checked {
 	height: 288dp;
 	margin-left: -144dp;
 	margin-top: -144dp;
+	border-width: 0;
 	opacity: 0.9;
 	animation: orbit-spin 2.2s linear infinite;
 	pointer-events: none;
@@ -1436,10 +1457,13 @@ select selectbox option:checked {
 .progress-arc .seg {
 	display: block;
 	position: absolute;
-	width: 2.93%;
+	width: 4.2%;
 	height: 1.28%;
 	border-radius: 999dp;
 	background-color: #fbbf24;
+	/* desktop.js:198 -- the busy sweep carries a strong amber halo
+	   (glow radius 18, 80%). */
+	box-shadow: 0 0 9dp rgba(251, 191, 36, 38%);
 }
 
 /* Primary portal connect disc (#connect-hex) */
@@ -1486,6 +1510,9 @@ select selectbox option:checked {
 
 #connect-hex.danger {
 	decorator: vertical-gradient( #5c1f35 #160711 );
+	/* The error disc is a flat gradient with no baked rim, so unlike the
+	   baked-state discs it keeps a visible border as its accent rim. */
+	border-width: 2.2dp;
 	border-color: rgba(251, 113, 133, 82%);
 	box-shadow: 0 0 46dp rgba(251, 113, 133, 42%), 0 18dp 36dp rgba(2, 8, 18, 62%);
 }
@@ -1503,6 +1530,16 @@ select selectbox option:checked {
 }
 
 #connect-hex.working #hex-shape { animation: hex-spin 1.05s linear infinite; }
+
+/* desktop.js:215 draws one 12%-white inner ring at r=94 (portal-inner). The
+   baked disc image already contains that exact ring, so a CSS ring on
+   #hex-shape at the same radius stacks a second 12% pass on top (~23% white,
+   measured brighter than the design). Drop the CSS ring for every state that
+   uses a baked disc; the error disc is a gradient with no baked ring, so it
+   keeps #hex-shape as its inner ring. */
+#connect-hex.go #hex-shape,
+#connect-hex.working #hex-shape,
+#connect-hex.connected #hex-shape { border-color: transparent; }
 
 .power-glyph, .hex-power, .orb-icon {
 	display: block;
@@ -5369,11 +5406,23 @@ input.text-field.port {
 	.orbit-ring.mid { width: 260dp; height: 260dp; margin-left: -130dp; margin-top: -130dp; border-width: 1.5dp; border-color: rgba(159,232,255,11%); }
 	.orbit-arc.a, .orbit-arc.b { width: 320dp; height: 320dp; margin-left: -160dp; margin-top: -160dp; }
 	.orbit-arc.inner { width: 232dp; height: 232dp; margin-left: -116dp; margin-top: -116dp; }
-	.progress-arc { width: 352dp; height: 352dp; margin-left: -176dp; margin-top: -176dp; border-width: 4.5dp; }
-	#connect-hex, .portal-disc { width: 216dp; height: 216dp; border-radius: 108dp; border-width: 2.2dp; }
+	.progress-arc { width: 352dp; height: 352dp; margin-left: -176dp; margin-top: -176dp; border-width: 0; }
+	/* desktop.js:212-213 draws the disc as a 216dp circle whose 2.2dp accent
+	   rim sits INSIDE the edge (strokeAlign: inside), and the baked disc image
+	   already carries that rim. RmlUi paints a decorator on the padding box, so
+	   a border here would shrink the 216dp image to ~211.6dp and pull the rim
+	   in to r~104 (measured). Keep the border at 0 so the disc fills 216dp and
+	   the rim lands at r~107-108 like the design. The error disc is a gradient
+	   with no baked rim, so it re-adds its border (see #connect-hex.danger). */
+	#connect-hex, .portal-disc { width: 216dp; height: 216dp; border-radius: 108dp; border-width: 0; }
 	#connect-hex .hex-shape, #hex-shape { decorator: none; border-width: 1.2dp; border-color: rgba(255,255,255,12%); top: 14dp; left: 14dp; width: 188dp; height: 188dp; border-radius: 94dp; opacity: 1; }
-	.power-glyph, .hex-power { width: 62dp; height: 62dp; }
-	#connect-label { font-size: 11.5dp; letter-spacing: 2.4dp; }
+	/* desktop.js:217-218 puts the 62dp power glyph centred at cy-16 and the
+	   label in a 24dp box centred at cy+36. The flex column centres the
+	   glyph+label block on the disc, so a 10dp gap and a 24dp label line-box
+	   land the glyph at cy-17 and the label at cy+36 (was cy-12 / cy+33 with
+	   the default 6dp gap and ~14dp natural label height). */
+	.power-glyph, .hex-power { width: 62dp; height: 62dp; margin-bottom: 10dp; }
+	#connect-label { font-size: 11.5dp; letter-spacing: 2.4dp; line-height: 24dp; }
 	.satellite.s1 { left: 286dp; top: 282dp; width: 10dp; height: 10dp; border-radius: 5dp; background: #f0fcff; }
 	.satellite.s2 { left: 13dp; top: 161dp; width: 7dp; height: 7dp; border-radius: 4dp; background: #f0fcff; }
 	.check-badge { right: auto; bottom: auto; left: 238dp; top: 238dp; width: 40dp; height: 40dp; border-radius: 20dp; }
@@ -5567,13 +5616,13 @@ input.text-field.port {
 	.portal .orbit-ring.mid { width: 192dp; height: 192dp; margin-left: -96dp; margin-top: -96dp; border-width: 1.3dp; }
 	.portal .orbit-arc.a, .portal .orbit-arc.b { width: 240dp; height: 240dp; margin-left: -120dp; margin-top: -120dp; }
 	.portal .orbit-arc.inner { width: 164dp; height: 164dp; margin-left: -82dp; margin-top: -82dp; }
-	.portal .progress-arc { width: 264dp; height: 264dp; margin-left: -132dp; margin-top: -132dp; border-width: 3.8dp; }
+	.portal .progress-arc { width: 264dp; height: 264dp; margin-left: -132dp; margin-top: -132dp; border-width: 0; }
 	.portal-glow { left: 50%; top: 50%; width: 208dp; height: 208dp; margin-left: -104dp; margin-top: -104dp; border-radius: 104dp; decorator: image( fcae://portal/glow-idle ); }
 	.hero-glow { width: 380dp; height: 380dp; margin-left: -190dp; margin-top: -190dp; }
 	.portal.busy .portal-glow { decorator: image( fcae://portal/glow-busy ); }
 	.portal.on .portal-glow { decorator: image( fcae://portal/glow-connected ); }
 	.portal-ring-rim { width: 184dp; height: 184dp; margin-left: -92dp; margin-top: -92dp; }
-	.portal #connect-hex, .portal .portal-disc { width: 168dp; height: 168dp; border-radius: 84dp; border-width: 2dp; }
+	.portal #connect-hex, .portal .portal-disc { width: 168dp; height: 168dp; border-radius: 84dp; border-width: 0; }
 	.portal #hex-shape { top: 12dp; left: 12dp; width: 144dp; height: 144dp; border-radius: 72dp; }
 	.portal .power-glyph, .portal .hex-power { width: 48dp; height: 48dp; }
 	.portal #connect-label { font-size: 9.5dp; letter-spacing: 2dp; }
@@ -6339,9 +6388,9 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 	.orbit-ring.mid { width: 208dp; height: 208dp; margin-left: -104dp; margin-top: -104dp; border-width: 1.5dp; border-color: rgba(159,232,255,11%); }
 	.orbit-arc.a, .orbit-arc.b { width: 254dp; height: 254dp; margin-left: -127dp; margin-top: -127dp; }
 	.orbit-arc.inner { width: 184dp; height: 184dp; margin-left: -92dp; margin-top: -92dp; }
-	.progress-arc { width: 280dp; height: 280dp; margin-left: -140dp; margin-top: -140dp; border-width: 3.5dp; }
+	.progress-arc { width: 280dp; height: 280dp; margin-left: -140dp; margin-top: -140dp; border-width: 0; }
 	.portal-ring-rim { width: 188dp; height: 188dp; margin-left: -94dp; margin-top: -94dp; border-width: 1.2dp; }
-	#connect-hex, .portal-disc { width: 172dp; height: 172dp; border-radius: 86dp; border-width: 2dp; }
+	#connect-hex, .portal-disc { width: 172dp; height: 172dp; border-radius: 86dp; border-width: 0; }
 	#connect-hex .hex-shape, #hex-shape { decorator: none; border-width: 1.2dp; border-color: rgba(255,255,255,12%); top: 11dp; left: 11dp; width: 150dp; height: 150dp; border-radius: 75dp; opacity: 1; }
 	.power-glyph, .hex-power { width: 48dp; height: 48dp; margin-bottom: 4dp; }
 	#connect-label { font-size: 10.5dp; letter-spacing: 2dp; }
