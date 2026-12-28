@@ -137,6 +137,9 @@ public:
         if(!pipeline_layer) { NSLog(@"RmlUi Metal layer pipeline: %@",error);FCAE_RELEASE(vs);FCAE_RELEASE(fs);FCAE_RELEASE(library);return false; }
         MTLSamplerDescriptor* samplerDesc=[[MTLSamplerDescriptor alloc] init];
         samplerDesc.minFilter=MTLSamplerMinMagFilterLinear;samplerDesc.magFilter=MTLSamplerMinMagFilterLinear;
+        // Artwork carries a generated mip chain (LoadTexture); the font atlas
+        // has a single level, where the sampler clamps LOD to 0.
+        samplerDesc.mipFilter=MTLSamplerMipFilterLinear;
         samplerDesc.sAddressMode=MTLSamplerAddressModeClampToEdge;samplerDesc.tAddressMode=MTLSamplerAddressModeClampToEdge;
         sampler=[device newSamplerStateWithDescriptor:samplerDesc]; FCAE_RELEASE(samplerDesc);
         const unsigned char opaque[4]={255,255,255,255}; white=MakeTexture(opaque,1,1);
@@ -201,9 +204,12 @@ public:
         if(!dss_bypass||!dss_mask_write||!dss_mask_incr||!dss_mask_test||!queue) return false;
         return sampler && white;
     }
-    id<MTLTexture> MakeTexture(const uint8_t* bytes,int w,int h) {
+    id<MTLTexture> MakeTexture(const uint8_t* bytes,int w,int h,bool mipmapped=false) {
         if(!bytes || w<=0 || h<=0 || w>16384 || h>16384) return nil;
-        MTLTextureDescriptor* desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:w height:h mipmapped:NO];
+        // Mip generation needs a command queue; the shared 1x1 white texture
+        // is built before the queue exists and never needs a chain.
+        if(mipmapped && !queue) mipmapped=false;
+        MTLTextureDescriptor* desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:w height:h mipmapped:mipmapped?YES:NO];
 #if TARGET_OS_OSX
         desc.storageMode=MTLStorageModeManaged;
 #else
@@ -211,7 +217,21 @@ public:
 #endif
         desc.usage=MTLTextureUsageShaderRead;
         id<MTLTexture> tex=[device newTextureWithDescriptor:desc];
-        if(tex) [tex replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0 withBytes:bytes bytesPerRow:size_t(w)*4];
+        if(tex) {
+            [tex replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0 withBytes:bytes bytesPerRow:size_t(w)*4];
+            if(mipmapped) {
+                id<MTLCommandBuffer> cb=[queue commandBuffer];
+                id<MTLBlitCommandEncoder> blit=[cb blitCommandEncoder];
+                if(blit) {
+                    [blit generateMipmapsForTexture:tex];
+                    [blit endEncoding];
+                    [cb commit];
+                    [cb waitUntilCompleted];
+                } else {
+                    [cb commit];
+                }
+            }
+        }
         return tex;
     }
     // The base layer lives in a render pass of its own; the host's encoder is
@@ -281,7 +301,10 @@ public:
         fcae_rml_assets::Image image;
         if (!fcae_rml_assets::load(source, image)) { return 0; }
         dims={image.width,image.height};
-        return GenerateTexture({image.pixels.data(),image.pixels.size()},dims);
+        // Artwork/images get a mip chain + trilinear sampling so they stay
+        // smooth at reduced sizes; font atlases keep single-level textures.
+        auto t=std::make_unique<Texture>(); t->image=MakeTexture(image.pixels.data(),image.width,image.height,true); if(!t->image) return 0;
+        t->w=image.width;t->h=image.height;return reinterpret_cast<Rml::TextureHandle>(t.release());
     }
     void EnableScissorRegion(bool enable) override { scissor_enabled=enable;if(!enable) clip_empty=false;if(!enable && encoder) [encoder setScissorRect:MTLScissorRect{0,0,NSUInteger(std::max(1,physical_width)),NSUInteger(std::max(1,physical_height))}]; }
     void SetScissorRegion(Rml::Rectanglei r) override {

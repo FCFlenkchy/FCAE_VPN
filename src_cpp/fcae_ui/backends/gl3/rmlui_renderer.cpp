@@ -804,7 +804,7 @@ public:
         fcae_rml_assets::Image image;
         if (fcae_rml_assets::load(source, image)) {
             dimensions = {image.width, image.height};
-            return GenerateTexture(Rml::Span<const Rml::byte>(image.pixels.data(), image.pixels.size()), dimensions);
+            return UploadImageTexture(Rml::Span<const Rml::byte>(image.pixels.data(), image.pixels.size()), dimensions);
         }
         // Invalid dynamic assets must not fall through to filesystem lookup.
         if (source.find("fcae://") != Rml::String::npos ||
@@ -834,6 +834,29 @@ public:
         // that is not there is reported once and drawn as nothing.
         std::fprintf(stderr, "fcae_rmlui: image decoding is not compiled in (%s)\n", source.c_str());
         return 0;
+    }
+
+    // Artwork and generated radial assets: full mip chain + trilinear filtering
+    // so the 1536x1024 wallpaper is smooth when a window shrinks below it, and
+    // stays crisp with a linear magnification filter above it. The font atlas
+    // deliberately skips this (GenerateTexture below): mip-filtering an atlas
+    // bleeds each glyph's ink across its cell.
+    Rml::TextureHandle UploadImageTexture(Rml::Span<const Rml::byte> source, Rml::Vector2i dimensions) {
+        if (source.empty() || dimensions.x <= 0 || dimensions.y <= 0) return 0;
+
+        GLuint id = 0;
+        glGenTextures(1, &id);
+        glBindTexture(GL_TEXTURE_2D, id);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, dimensions.x, dimensions.y, 0,
+                     GL_RGBA, GL_UNSIGNED_BYTE, source.data());
+        glGenerateMipmap(GL_TEXTURE_2D);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        return (Rml::TextureHandle)(uintptr_t)id;
     }
 
     Rml::TextureHandle GenerateTexture(Rml::Span<const Rml::byte> source, Rml::Vector2i dimensions) override {

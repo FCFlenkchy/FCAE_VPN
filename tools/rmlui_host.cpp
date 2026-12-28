@@ -148,7 +148,68 @@ struct HostTexture
 {
     int width = 0, height = 0;
     std::vector<uint8_t> rgba;
+    // Mip chain, level 1..n, each a 2x2 box average of the level above. The
+    // pages' icons are baked at 112px and drawn as small as 14dp and the disc
+    // at 432px for a 216dp box: bilinear on level 0 alone samples every eighth
+    // texel at that ratio, which is exactly the stair-stepping that made the
+    // artwork look pixely. The shipped backends mip their uploads (GL3 and
+    // DX11 both generate the chain); this host has to do the same or its
+    // screenshots lie about what the application draws.
+    std::vector<std::vector<uint8_t>> mips;
+    // Only the page's own artwork gets a chain. The font atlas goes through
+    // GenerateTexture like everything else, and mip-filtering an atlas bleeds
+    // each glyph's ink across its cell -- at a 0.4 blend that reads as a grey
+    // block behind every letter. Images are downscaled 2-8x and need the
+    // chain; glyphs are drawn near 1:1 and must stay on level 0.
+    bool mippable = true;
+    mutable bool mips_built = false;
 };
+
+static void BuildMipLevel(std::vector<uint8_t>& out, const uint8_t* src, int sw, int sh);
+
+// Builds the chain on first use: LoadTexture's many creation sites hand back a
+// finished texture, and the font atlas never asks for one.
+static void BuildMipChain(HostTexture& t)
+{
+    t.mips.clear();
+    t.mips_built = true;
+    const uint8_t* src = t.rgba.data();
+    int w = t.width, h = t.height;
+    while (w > 1 || h > 1)
+    {
+        std::vector<uint8_t> level;
+        BuildMipLevel(level, src, w, h);
+        t.mips.push_back(std::move(level));
+        src = t.mips.back().data();
+        w = std::max(1, w / 2);
+        h = std::max(1, h / 2);
+    }
+}
+
+// One 2x2 box-average level. Premultiplied RGBA averages correctly under box
+// filtering, so no un-premultiply step is needed.
+static void BuildMipLevel(std::vector<uint8_t>& out, const uint8_t* src, int sw, int sh)
+{
+    const int dw = std::max(1, sw / 2), dh = std::max(1, sh / 2);
+    out.assign((size_t)dw * dh * 4, 0);
+    for (int y = 0; y < dh; y++)
+    {
+        const int y0 = std::min(y * 2, sh - 1);
+        const int y1 = std::min(y * 2 + 1, sh - 1);
+        for (int x = 0; x < dw; x++)
+        {
+            const int x0 = std::min(x * 2, sw - 1);
+            const int x1 = std::min(x * 2 + 1, sw - 1);
+            const uint8_t* p00 = &src[((size_t)y0 * sw + x0) * 4];
+            const uint8_t* p10 = &src[((size_t)y0 * sw + x1) * 4];
+            const uint8_t* p01 = &src[((size_t)y1 * sw + x0) * 4];
+            const uint8_t* p11 = &src[((size_t)y1 * sw + x1) * 4];
+            uint8_t* d = &out[((size_t)y * dw + x) * 4];
+            for (int c = 0; c < 4; c++)
+                d[c] = (uint8_t)((p00[c] + p10[c] + p01[c] + p11[c] + 2) / 4);
+        }
+    }
+}
 
 class HostRenderInterface : public Rml::RenderInterface
 {
@@ -379,6 +440,51 @@ public:
             }
         }
 
+        // Aurora glows and the vignette: the same procedural radial curves as
+        // rmlui_assets.h make_radial_asset(), premultiplied for this renderer.
+        if (source.find("fcae://generated/aurora-") != Rml::String::npos ||
+            source.find("fcae://generated/vignette") != Rml::String::npos)
+        {
+            constexpr int size = 256;
+            const bool vignette = source.find("fcae://generated/vignette") != Rml::String::npos;
+            float cr = 0, cg = 0, cb = 0, peak = 0;
+            if (!vignette) {
+                if (source.find("aurora-cyan") != Rml::String::npos) { cr=34; cg=211; cb=238; peak=0.48f; }
+                else if (source.find("aurora-blue") != Rml::String::npos) { cr=59; cg=130; cb=246; peak=0.40f; }
+                else if (source.find("aurora-violet") != Rml::String::npos) { cr=139; cg=92; cb=246; peak=0.21f; }
+                else return 0;
+            }
+            auto* tex = new HostTexture();
+            tex->width = size; tex->height = size;
+            tex->rgba.assign((size_t)size * size * 4, 0);
+            for (int y = 0; y < size; ++y) for (int x = 0; x < size; ++x) {
+                float nr = 2, ng = 6, nb = 14, alpha = 0;
+                if (vignette) {
+                    const float dx = ((x + 0.5f) / size - 0.5f) / 0.55f;
+                    const float dy = ((y + 0.5f) / size - 0.45f) / 0.70f;
+                    const float d = std::sqrt(dx * dx + dy * dy);
+                    if (d < 0.5f) alpha = 0.253f * (d / 0.5f);
+                    else if (d < 1.0f) alpha = 0.253f + (0.46f - 0.253f) * ((d - 0.5f) / 0.5f);
+                    else alpha = 0.46f;
+                } else {
+                    nr = cr; ng = cg; nb = cb;
+                    const float dx = (x + 0.5f) / size - 0.5f;
+                    const float dy = (y + 0.5f) / size - 0.5f;
+                    const float d = std::min(1.0f, std::sqrt(dx * dx + dy * dy) / 0.70710678f);
+                    if (d < 0.5f) alpha = peak * (1.0f - 0.55f * (d / 0.5f));
+                    else alpha = peak * 0.45f * (1.0f - (d - 0.5f) / 0.5f);
+                }
+                const unsigned a = (unsigned)(alpha * 255.0f + 0.5f);
+                const size_t i = ((size_t)y * size + x) * 4;
+                tex->rgba[i + 0] = (unsigned char)((nr * a + 127.0f) / 255.0f);
+                tex->rgba[i + 1] = (unsigned char)((ng * a + 127.0f) / 255.0f);
+                tex->rgba[i + 2] = (unsigned char)((nb * a + 127.0f) / 255.0f);
+                tex->rgba[i + 3] = (unsigned char)a;
+            }
+            dims = { size, size };
+            return (Rml::TextureHandle)tex;
+        }
+
         png_load::Image image;
         if (!png_load::Load(source.c_str(), image))
         {
@@ -408,12 +514,19 @@ public:
 
     Rml::TextureHandle GenerateTexture(Rml::Span<const Rml::byte> source, Rml::Vector2i source_dims) override
     {
+        auto* t = MakeTexture(source, source_dims, false);
+        return (Rml::TextureHandle)t;
+    }
+
+    HostTexture* MakeTexture(Rml::Span<const Rml::byte> source, Rml::Vector2i source_dims, bool mippable)
+    {
         auto* t = new HostTexture();
+        t->mippable = mippable;
         t->width = source_dims.x;
         t->height = source_dims.y;
         // RmlUi hands us premultiplied RGBA8.
         t->rgba.assign(source.begin(), source.end());
-        return (Rml::TextureHandle)t;
+        return t;
     }
 
     void ReleaseTexture(Rml::TextureHandle texture) override { delete (HostTexture*)texture; }
@@ -888,6 +1001,17 @@ private:
         const float area = Edge(ax, ay, bx, by, cx, cy);
         if (std::fabs(area) < 1e-9f) return;
         const float inv = 1.0f / area;
+        // The barycentric weights are linear in the pixel position, so the UV
+        // footprint per pixel is constant across the triangle: enough to pick
+        // the mip level the way a GL sampler with LINEAR_MIPMAP_LINEAR would.
+        const float dw0_dx = (cy - by) * inv, dw0_dy = (bx - cx) * inv;
+        const float dw1_dx = (ay - cy) * inv, dw1_dy = (cx - ax) * inv;
+        const float dw2_dx = (by - ay) * inv, dw2_dy = (ax - bx) * inv;
+        const float du_dx = a.tex_coord.x * dw0_dx + b.tex_coord.x * dw1_dx + c.tex_coord.x * dw2_dx;
+        const float du_dy = a.tex_coord.x * dw0_dy + b.tex_coord.x * dw1_dy + c.tex_coord.x * dw2_dy;
+        const float dv_dx = a.tex_coord.y * dw0_dx + b.tex_coord.y * dw1_dx + c.tex_coord.y * dw2_dx;
+        const float dv_dy = a.tex_coord.y * dw0_dy + b.tex_coord.y * dw1_dy + c.tex_coord.y * dw2_dy;
+
 
         for (int y = std::max((int)miny, clip_t); y < (int)maxy + 1 && y < bm.h && y < clip_b; y++)
         {
@@ -922,37 +1046,62 @@ private:
                 {
                     const float u = a.tex_coord.x * w0 + b.tex_coord.x * w1 + c.tex_coord.x * w2;
                     const float v = a.tex_coord.y * w0 + b.tex_coord.y * w1 + c.tex_coord.y * w2;
-                    // Bilinear, on the pixel centres: the icons are 28 px and
-                    // drawn at 26, and picking the nearest texel at that ratio
-                    // both stretches some pixels and drops others, which is what
-                    // made a ring look like a dotted one.
-                    const float sx = u * (float)tex->width - 0.5f;
-                    const float sy = v * (float)tex->height - 0.5f;
-                    const int x0 = (int)std::floor(sx), y0 = (int)std::floor(sy);
-                    const float fx = sx - (float)x0, fy = sy - (float)y0;
-                    const auto texel = [&](int x, int y) -> const uint8_t* {
-                        x = std::min(tex->width - 1, std::max(0, x));
-                        y = std::min(tex->height - 1, std::max(0, y));
-                        return &tex->rgba[((size_t)y * tex->width + x) * 4];
-                    };
-                    const uint8_t* t00 = texel(x0, y0);
-                    const uint8_t* t10 = texel(x0 + 1, y0);
-                    const uint8_t* t01 = texel(x0, y0 + 1);
-                    const uint8_t* t11 = texel(x0 + 1, y0 + 1);
-                    float tex_r = 0.0f, tex_g = 0.0f, tex_b = 0.0f, tex_a = 0.0f;
-                    for (int k = 0; k < 4; ++k)
+                    // Trilinear over the mip chain, on the pixel centres: the
+                    // icons are baked at 112 px and drawn as small as 14 dp, and
+                    // bilinear on level 0 alone samples every eighth texel at
+                    // that ratio, which is what made the artwork stair-step.
+                    if (tex->mippable && !tex->mips_built)
+                        BuildMipChain(*const_cast<HostTexture*>(tex));
+                    const int max_level = (int)tex->mips.size();
+                    float lod = 0.0f;
+                    if (max_level > 0)
                     {
-                        const float top = t00[k] * (1.0f - fx) + t10[k] * fx;
-                        const float bot = t01[k] * (1.0f - fx) + t11[k] * fx;
-                        const float val = top * (1.0f - fy) + bot * fy;
-                        if (k == 0) tex_r = val;
-                        else if (k == 1) tex_g = val;
-                        else if (k == 2) tex_b = val;
-                        else tex_a = val;
+                        const float fu = std::max(std::fabs(du_dx), std::fabs(du_dy)) * (float)tex->width;
+                        const float fv = std::max(std::fabs(dv_dx), std::fabs(dv_dy)) * (float)tex->height;
+                        lod = std::min(std::log2(std::max(1.0f, std::max(fu, fv))), (float)max_level);
+                    }
+                    auto sample_level = [&](int L, float uu, float vv, float out[4]) {
+                        const int lw = std::max(1, tex->width >> L);
+                        const int lh = std::max(1, tex->height >> L);
+                        const uint8_t* data = L == 0 ? tex->rgba.data() : tex->mips[L - 1].data();
+                        const float su = uu * (float)lw - 0.5f;
+                        const float sv = vv * (float)lh - 0.5f;
+                        const int x0 = (int)std::floor(su), y0 = (int)std::floor(sv);
+                        const float fx = su - (float)x0, fy = sv - (float)y0;
+                        const auto texel = [&](int x, int y) -> const uint8_t* {
+                            x = std::min(lw - 1, std::max(0, x));
+                            y = std::min(lh - 1, std::max(0, y));
+                            return &data[((size_t)y * lw + x) * 4];
+                        };
+                        const uint8_t* t00 = texel(x0, y0);
+                        const uint8_t* t10 = texel(x0 + 1, y0);
+                        const uint8_t* t01 = texel(x0, y0 + 1);
+                        const uint8_t* t11 = texel(x0 + 1, y0 + 1);
+                        for (int k = 0; k < 4; ++k)
+                        {
+                            const float top = t00[k] * (1.0f - fx) + t10[k] * fx;
+                            const float bot = t01[k] * (1.0f - fx) + t11[k] * fx;
+                            out[k] = top * (1.0f - fy) + bot * fy;
+                        }
+                    };
+                    float tex_c[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+                    if (lod <= 0.0f || tex->mips.empty())
+                    {
+                        sample_level(0, u, v, tex_c);
+                    }
+                    else
+                    {
+                        const int l0 = (int)std::floor(lod);
+                        const int l1 = std::min(l0 + 1, max_level);
+                        const float f = lod - (float)l0;
+                        float c0[4] = { 0, 0, 0, 0 }, c1[4] = { 0, 0, 0, 0 };
+                        sample_level(l0, u, v, c0);
+                        sample_level(l1, u, v, c1);
+                        for (int k = 0; k < 4; ++k) tex_c[k] = c0[k] * (1.0f - f) + c1[k] * f;
                     }
                     // texture is premultiplied too: multiply, then add the vertex colour's alpha
-                    r *= tex_r / 255.0f; g *= tex_g / 255.0f; bl *= tex_b / 255.0f;
-                    al *= tex_a / 255.0f;
+                    r *= tex_c[0] / 255.0f; g *= tex_c[1] / 255.0f; bl *= tex_c[2] / 255.0f;
+                    al *= tex_c[3] / 255.0f;
                 }
                 bm.Blend(x, y, r, g, bl, al);
             }
@@ -1048,6 +1197,24 @@ int main(int argc, char** argv)
         return 1;
     }
     doc->Show();
+
+    // The application sizes #art-img to cover its box in Frame(); this harness
+    // does not run Frame(), so it does the same maths here or the picture draws
+    // at its natural size in the corner instead of filling the page.
+    if (Rml::Element* art = doc->GetElementById("art"))
+    {
+        if (Rml::Element* img = doc->GetElementById("art-img"))
+        {
+            const float bw = (float)width, bh = (float)height;
+            const float scale = std::max(bw / 1536.0f, bh / 1024.0f);
+            const float w = 1536.0f * scale, h = 1024.0f * scale;
+            char buf[32];
+            std::snprintf(buf, sizeof buf, "%.1fpx", w); img->SetProperty("width", buf);
+            std::snprintf(buf, sizeof buf, "%.1fpx", h); img->SetProperty("height", buf);
+            std::snprintf(buf, sizeof buf, "%.1fpx", (bw - w) * 0.5f); img->SetProperty("left", buf);
+            std::snprintf(buf, sizeof buf, "%.1fpx", (bh - h) * 0.5f); img->SetProperty("top", buf);
+        }
+    }
 
     soft::Bitmap bm;
     // RmlUi draws onto a transparent target; the page paints its own background.

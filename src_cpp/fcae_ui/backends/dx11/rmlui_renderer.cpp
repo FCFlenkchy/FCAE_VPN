@@ -32,7 +32,7 @@ public:
             for(int c=0;c<3;++c) pixels[j+c]=Rml::byte((pixels[j+c]*alpha+127)/255);
             pixels[j+3]=Rml::byte(alpha);
         }
-        auto updated=GenerateTexture({pixels.data(),pixels.size()},{w,h});
+        auto updated=GenerateTextureInternal({pixels.data(),pixels.size()},{w,h},true);
         if (!updated) return;
         if(s.view) RenderInterface_DX11::ReleaseTexture(s.view);
         s={updated,w,h,generation,opacity};
@@ -46,7 +46,7 @@ public:
         fcae_rml_assets::Image image;
         if (!fcae_rml_assets::load(source, image)) { return RenderInterface_DX11::LoadTexture(dims,source); }
         dims={image.width,image.height};
-        return GenerateTexture({image.pixels.data(),image.pixels.size()},dims);
+        return GenerateTextureInternal({image.pixels.data(),image.pixels.size()},dims,true);
     }
     void RenderGeometry(Rml::CompiledGeometryHandle geometry, Rml::Vector2f translation, Rml::TextureHandle texture) override {
         for(auto& s:sponsor) if(texture==reinterpret_cast<Rml::TextureHandle>(&s)) { texture=s.view; break; }

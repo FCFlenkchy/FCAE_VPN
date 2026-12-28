@@ -143,9 +143,9 @@ struct AppState {
     // (as drawn) to 100 (almost black). One number, read by both render layers:
     // the Dear ImGui layer tints the picture, the RmlUi layer sizes the scrim
     // over it, so the two interfaces darken by the same amount.
-    int background_dim = 40;
+    int background_dim = 62;
     // Opacity of black UI surfaces, independent of the wallpaper dimmer.
-    int ui_background_opacity = 40;
+    int ui_background_opacity = 72;
     // How many tests the app's own Test buttons run at once, 0 to 32. Zero
     // lets every job of a batch run on a worker of its own; two by default,
     // which overlaps a slow route with the next one without starting a core

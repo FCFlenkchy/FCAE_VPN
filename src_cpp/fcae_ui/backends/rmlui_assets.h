@@ -80,8 +80,59 @@ inline bool make_hex_face(const std::string& source, Image& out) {
     return true;
 }
 
+// Aurora Orbit's background glows and vignette, generated instead of shipped:
+// the design draws them as radial gradients (lib.js:576-591 -- alpha, then
+// alpha*0.45, then 0; vignette 0 -> .253 -> .46 of #02060E). RmlUi's 6.3
+// radial-gradient decorator needs the compiled-shader path, which the GL3
+// backend here does not implement, so the same curve is baked to a small RGBA
+// texture at load time -- one 256px texture per glow, smooth under bilinear
+// magnification, and drawn with the ordinary image decorator.
+inline bool make_radial_asset(const std::string& source, Image& out) {
+    if (source.find("fcae://generated/aurora-") == std::string::npos &&
+        source.find("fcae://generated/vignette") == std::string::npos)
+        return false;
+    constexpr int size = 256;
+    out.width = size; out.height = size;
+    out.pixels.assign(size_t(size) * size * 4, 0);
+    const bool vignette = source.find("fcae://generated/vignette") != std::string::npos;
+    float cr = 0, cg = 0, cb = 0, peak = 0;
+    if (!vignette) {
+        if (source.find("aurora-cyan") != std::string::npos) { cr=34; cg=211; cb=238; peak=0.48f; }
+        else if (source.find("aurora-blue") != std::string::npos) { cr=59; cg=130; cb=246; peak=0.40f; }
+        else if (source.find("aurora-violet") != std::string::npos) { cr=139; cg=92; cb=246; peak=0.21f; }
+        else return false;
+    }
+    for (int y = 0; y < size; ++y) for (int x = 0; x < size; ++x) {
+        float nr = 0, ng = 0, nb = 0, alpha = 0;
+        if (vignette) {
+            // lib.js:587-591: centre (0.5, 0.45), outer (1.05, 1.15).
+            const float dx = ((x + 0.5f) / size - 0.5f) / 0.55f;
+            const float dy = ((y + 0.5f) / size - 0.45f) / 0.70f;
+            const float d = std::sqrt(dx * dx + dy * dy);
+            if (d < 0.5f) alpha = 0.253f * (d / 0.5f);
+            else if (d < 1.0f) alpha = 0.253f + (0.46f - 0.253f) * ((d - 0.5f) / 0.5f);
+            else alpha = 0.46f;
+            nr = 2; ng = 6; nb = 14;
+        } else {
+            // lib.js:578-580: centre (0.5, 0.5) to outer (1, 1) -- corner reach.
+            const float dx = (x + 0.5f) / size - 0.5f;
+            const float dy = (y + 0.5f) / size - 0.5f;
+            const float d = std::min(1.0f, std::sqrt(dx * dx + dy * dy) / 0.70710678f);
+            if (d < 0.5f) alpha = peak * (1.0f - 0.55f * (d / 0.5f));
+            else alpha = peak * 0.45f * (1.0f - (d - 0.5f) / 0.5f);
+            nr = cr; ng = cg; nb = cb;
+        }
+        const size_t i = (size_t(y) * size + x) * 4;
+        out.pixels[i + 0] = static_cast<unsigned char>(nr + 0.5f);
+        out.pixels[i + 1] = static_cast<unsigned char>(ng + 0.5f);
+        out.pixels[i + 2] = static_cast<unsigned char>(nb + 0.5f);
+        out.pixels[i + 3] = static_cast<unsigned char>(alpha * 255.0f + 0.5f);
+    }
+    return true;
+}
+
 inline bool load(const std::string& source, Image& out) {
-    if (make_hex_face(source,out)) {
+    if (make_hex_face(source,out) || make_radial_asset(source,out)) {
         for(size_t i=0;i<out.pixels.size();i+=4)
             for(int c=0;c<3;++c) out.pixels[i+c]=static_cast<unsigned char>((unsigned(out.pixels[i+c])*out.pixels[i+3]+127)/255);
         return true;

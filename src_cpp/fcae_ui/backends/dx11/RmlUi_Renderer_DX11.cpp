@@ -1017,9 +1017,11 @@ RenderInterface_DX11::RenderInterface_DX11(ID3D11Device* p_d3d_device)
 	{
 		D3D11_SAMPLER_DESC samplerDesc{};
 		samplerDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-		samplerDesc.AddressU = D3D11_TEXTURE_ADDRESS_WRAP;
-		samplerDesc.AddressV = D3D11_TEXTURE_ADDRESS_WRAP;
-		samplerDesc.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+		// Clamp: the font atlas and artwork both rely on texel edges clamping
+		// to the border texel instead of wrapping across the opposite side.
+		samplerDesc.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
+		samplerDesc.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
+		samplerDesc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
 		samplerDesc.MipLODBias = 0.0f;
 		samplerDesc.MaxAnisotropy = 1;
 		samplerDesc.ComparisonFunc = D3D11_COMPARISON_ALWAYS;
@@ -1511,10 +1513,15 @@ Rml::TextureHandle RenderInterface_DX11::LoadTexture(Rml::Vector2i& texture_dime
 	texture_dimensions.x = header.width;
 	texture_dimensions.y = header.height;
 
-	return GenerateTexture({image_dest, image_size}, texture_dimensions);
+	return GenerateTextureInternal({image_dest, image_size}, texture_dimensions, true);
 }
 
 Rml::TextureHandle RenderInterface_DX11::GenerateTexture(Rml::Span<const Rml::byte> source, Rml::Vector2i source_dimensions)
+{
+	return GenerateTextureInternal(source, source_dimensions, false);
+}
+
+Rml::TextureHandle RenderInterface_DX11::GenerateTextureInternal(Rml::Span<const Rml::byte> source, Rml::Vector2i source_dimensions, bool mipmapped)
 {
 	ID3D11Texture2D* gpu_texture = nullptr;
 	ID3D11ShaderResourceView* gpu_texture_view = nullptr;
@@ -1522,15 +1529,15 @@ Rml::TextureHandle RenderInterface_DX11::GenerateTexture(Rml::Span<const Rml::by
 	D3D11_TEXTURE2D_DESC textureDesc{};
 	textureDesc.Width = source_dimensions.x;
 	textureDesc.Height = source_dimensions.y;
-	textureDesc.MipLevels = 0;
+	textureDesc.MipLevels = mipmapped ? 0 : 1;
 	textureDesc.ArraySize = 1;
 	textureDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
 	textureDesc.SampleDesc.Count = 1;
 	textureDesc.SampleDesc.Quality = 0;
 	textureDesc.Usage = D3D11_USAGE_DEFAULT;
-	textureDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+	textureDesc.BindFlags = mipmapped ? (D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET) : D3D11_BIND_SHADER_RESOURCE;
 	textureDesc.CPUAccessFlags = 0;
-	textureDesc.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+	textureDesc.MiscFlags = mipmapped ? D3D11_RESOURCE_MISC_GENERATE_MIPS : 0;
 
 	HRESULT result = m_d3d_device->CreateTexture2D(&textureDesc, nullptr, &gpu_texture);
 	RMLUI_DX_ASSERTMSG(result, "failed to CreateTexture2D");
@@ -1553,7 +1560,7 @@ Rml::TextureHandle RenderInterface_DX11::GenerateTexture(Rml::Span<const Rml::by
 	srvDesc.Format = textureDesc.Format;
 	srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
 	srvDesc.Texture2D.MostDetailedMip = 0;
-	srvDesc.Texture2D.MipLevels = static_cast<UINT>(-1);
+	srvDesc.Texture2D.MipLevels = mipmapped ? static_cast<UINT>(-1) : 1;
 
 	// Create the shader resource view for the texture.
 	result = m_d3d_device->CreateShaderResourceView(gpu_texture, &srvDesc, &gpu_texture_view);
@@ -1566,7 +1573,7 @@ Rml::TextureHandle RenderInterface_DX11::GenerateTexture(Rml::Span<const Rml::by
 	Dx11CleanupResourceIfCreated(gpu_texture);
 
 	// Generate mipmaps for this texture.
-	if (source.size() > 0)
+	if (mipmapped && source.size() > 0)
 	{
 		m_d3d_context->GenerateMips(gpu_texture_view);
 	}

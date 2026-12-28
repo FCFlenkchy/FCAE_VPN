@@ -60,6 +60,10 @@ public:
 
 	Rml::TextureHandle LoadTexture(Rml::Vector2i& texture_dimensions, const Rml::String& source) override;
 	Rml::TextureHandle GenerateTexture(Rml::Span<const Rml::byte> source, Rml::Vector2i source_dimensions) override;
+	// `mipmapped == false` (RmlUi's GenerateTexture override, used for the font
+	// atlas) keeps a single level so glyph cells never bleed under trilinear
+	// filtering; artwork goes through GenerateTextureInternal(..., true).
+	Rml::TextureHandle GenerateTextureInternal(Rml::Span<const Rml::byte> source, Rml::Vector2i source_dimensions, bool mipmapped);
 	void ReleaseTexture(Rml::TextureHandle texture_handle) override;
 
 	void EnableScissorRegion(bool enable) override;
