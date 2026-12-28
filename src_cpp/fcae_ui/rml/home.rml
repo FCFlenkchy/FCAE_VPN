@@ -282,11 +282,6 @@
 						<div class="hero-sub" id="hero-sub">Your traffic isn't protected yet. Connect in one tap.</div>
 					</div>
 
-					<div class="micro-row" id="micro-row">
-						<span class="micro-chip c1"><span class="micro-icon mic-shield" id="micro-icon-1" aria-hidden="true"></span><span class="micro-label" id="micro-label-1">Kill switch On</span></span>
-						<span class="micro-chip c2"><span class="micro-icon mic-lock" id="micro-icon-2" aria-hidden="true"></span><span class="micro-label" id="micro-label-2">Leak guard On</span></span>
-						<span class="micro-chip c3"><span class="micro-icon mic-zap" id="micro-icon-3" aria-hidden="true"></span><span class="micro-label" id="micro-label-3">Auto-connect Off</span></span>
-					</div>
 				</div>
 
 				<!-- Right: Side column (Active Route, Live Network, Sponsor) -->

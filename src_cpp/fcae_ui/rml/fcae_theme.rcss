@@ -1618,7 +1618,7 @@ select selectbox option:checked {
 #tun-stop.hidden, .tun-stop-pill.hidden { display: none; }
 #tun-stop-shape { display: none; }
 
-/* Hero copy & micro chips */
+/* Hero copy */
 .hero-title {
 	font-size: 31dp;
 	font-weight: 800;
@@ -1653,32 +1653,6 @@ select selectbox option:checked {
 	justify-content: center;
 	gap: 10dp;
 	margin-top: 10dp;
-}
-
-.micro-row {
-	display: flex;
-	flex-direction: row;
-	flex-wrap: wrap;
-	align-items: center;
-	justify-content: center;
-	gap: 8dp;
-	margin-top: 14dp;
-	z-index: 4;
-}
-
-.micro-chip {
-	display: inline-flex;
-	flex-direction: row;
-	align-items: center;
-	height: 26dp;
-	padding: 0 11dp;
-	border-radius: 999dp;
-	background: rgba(255, 255, 255, 5%);
-	border-width: 1dp;
-	border-color: rgba(255, 255, 255, 10%);
-	font-size: 11dp;
-	font-weight: 600;
-	color: #a8b8ce;
 }
 
 /* Legacy action-row compatibility */
@@ -3237,11 +3211,6 @@ select selectbox option:checked {
 	flex: none;
 }
 
-.micro-label {
-	font-size: 11.5dp;
-	font-weight: 600;
-	color: #a8b8ce;
-}
 
 .dot-cyan { background: #22d3ee; }
 .dot-mint { background: #34d399; }
@@ -5003,12 +4972,6 @@ input.text-field.port {
 .tr-icon { display: block; width: 17dp; height: 17dp; margin-right: 10dp; flex: none; }
 .tr-icon.icon-stack { decorator: image( fcae://icon/stack ); }
 .tr-icon.icon-info { width: 16dp; height: 16dp; decorator: image( fcae://icon/help ); }
-.micro-icon { display: block; width: 15dp; height: 15dp; margin-right: 10dp; flex: none; }
-/* Tinted pills: green shield, cyan lock, amber lightning (RmlUi 6.3
-   image-color tints the monochrome icon bitmaps). */
-.micro-icon.mic-shield { decorator: image( fcae://icon/shield ); image-color: #34d399; }
-.micro-icon.mic-lock { decorator: image( fcae://icon/lock ); image-color: #22d3ee; }
-.micro-icon.mic-zap { decorator: image( fcae://icon/lightning ); image-color: #fbbf24; }
 .sponsor-star { display: block; width: 22dp; height: 22dp; decorator: image( fcae://icon/star ); }
 #connect-hex.go #hex-shape, #connect-hex.stop #hex-shape, #connect-hex.start #hex-shape, #connect-hex.danger #hex-shape { decorator: none; opacity: 1; border-width: 1.2dp; }
 #sponsor-card, .sponsor-card { position: relative; }
@@ -5434,9 +5397,6 @@ input.text-field.port {
 	#tun-stop-key { display: inline-flex; flex-direction: row; align-items: center; justify-content: center; margin-left: auto; height: 20dp; padding: 0 8dp; border-radius: 10dp; background: rgba(251,191,36,8%); border-width: 1dp; border-color: rgba(251,191,36,24%); font-size: 8dp; font-weight: 800; letter-spacing: 0.6dp; color: #fbbf24; }
 	.hero-title { margin-top: 8dp; line-height: 42dp; }
 	.hero-sub { margin-top: 6dp; line-height: 24dp; }
-	.micro-row { gap: 16dp; margin-top: 16dp; }
-	.micro-chip { width: 204dp; height: 36dp; padding: 0 15dp; border-radius: 18dp; background: rgba(255,255,255,4%); border-color: rgba(255,255,255,7%); }
-	.micro-label { font-size: 12dp; font-weight: 600; color: #a8b8ce; }
 	#session-state, .state-pill { height: 32dp; }
 	#session-state .state-text, #session-state.off .state-text, #session-state.busy .state-text, #session-state.on .state-text, #session-state.error .state-text, .state-pill .state-text { color: #f4f8ff; }
 	.route-chip { height: 32dp; padding: 0 14dp; background: rgba(255,255,255,4%); font-size: 10dp; font-weight: 750; letter-spacing: 0.8dp; }
@@ -5637,7 +5597,6 @@ input.text-field.port {
 	#tun-stop-key { display: none; }
 	.hero-title { font-size: 27dp; font-weight: 800; letter-spacing: -0.6dp; line-height: 34dp; margin-top: 8dp; }
 	.hero-sub { font-size: 13dp; line-height: 18dp; margin-top: 4dp; }
-	.micro-row { display: none; }
 	.hero-top-row { justify-content: center; }
 	.hero-top-row .spacer, .hero-top-row .route-chip { display: none; }
 	.home-grid { gap: 14dp; }
@@ -5863,7 +5822,6 @@ input.text-field.port {
 }
 @keyframes m-label-swap { 0% { opacity: 0.2; transform: translateY(3dp); } 100% { opacity: 1; transform: translateY(0dp); } }
 @keyframes m-label-swap-b { 0% { opacity: 0.2; transform: translateY(3dp); } 100% { opacity: 1; transform: translateY(0dp); } }
-@keyframes m-chip-step { 0% { opacity: 0.25; transform: translateY(4dp); } 100% { opacity: 1; transform: translateY(0dp); } }
 @keyframes m-refresh-spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
 @keyframes m-brand-glow { 0% { opacity: 0.75; transform: scale(1); } 100% { opacity: 1; transform: scale(1.04); } }
 @keyframes m-shimmer-x { 0% { opacity: 0.35; } 50% { opacity: 1; } 100% { opacity: 0.35; } }
@@ -6053,10 +6011,6 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 .swap-a .state-text, .hero-title.swap-a, .hero-sub.swap-a { animation: m-label-swap 0.24s cubic-out; }
 .swap-b .state-text, .hero-title.swap-b, .hero-sub.swap-b { animation: m-label-swap-b 0.24s cubic-out; }
 
-/* While the handshake runs, its three micro steps enter in order. */
-.micro-row.stepping .micro-chip { animation: m-chip-step 0.18s cubic-out; }
-.micro-row.stepping .micro-chip.c2 { animation: m-chip-step 0.18s cubic-out 0.06s; }
-.micro-row.stepping .micro-chip.c3 { animation: m-chip-step 0.18s cubic-out 0.12s; }
 
 .aurora-strip-a { animation: m-drift-a 7s sine-in-out infinite alternate; }
 .aurora-strip-b { animation: m-drift-b 9s sine-in-out infinite alternate; }
@@ -6105,8 +6059,6 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 	#tun-stop.hidden + .hero-text { margin-top: 38dp; }
 	.hero-title { margin-top: 0; line-height: 42dp; }
 	.hero-sub { margin-top: 6dp; line-height: 24dp; }
-	.micro-row { margin-top: 14dp; gap: 16dp; flex-wrap: nowrap; flex: none; }
-	.micro-chip { width: 204dp; height: 36dp; flex: none; }
 
 	/* Active route 516 x 172 at (824, 196). */
 	#route-card, .route-card { position: relative; flex: none; height: 172dp; padding: 0; gap: 0; }
@@ -6411,10 +6363,6 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 
 	.hero-title { font-size: 26dp; line-height: 32dp; margin-top: 4dp; letter-spacing: -0.6dp; }
 	.hero-sub { font-size: 13dp; line-height: 18dp; margin-top: 2dp; }
-	.micro-row { flex-wrap: nowrap; gap: 10dp; margin-top: 10dp; width: 100%; }
-	.micro-chip { flex: 1 1 0%; width: auto; min-width: 0; height: 30dp; padding: 0 10dp; border-radius: 15dp; justify-content: center; overflow: hidden; background: rgba(255,255,255,4%); border-color: rgba(255,255,255,7%); }
-	.micro-icon { width: 14dp; height: 14dp; margin-right: 6dp; }
-	.micro-label { font-size: 11dp; font-weight: 600; white-space: nowrap; }
 	#session-state, .state-pill { height: 28dp; padding: 0 12dp; }
 	.route-chip { height: 28dp; padding: 0 12dp; background: rgba(255,255,255,4%); font-size: 10dp; font-weight: 750; letter-spacing: 0.8dp; }
 	.route-chip-ico { width: 13dp; height: 13dp; margin-right: 5dp; }
@@ -6667,8 +6615,6 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 	#tun-stop.hidden + .hero-text { margin-top: 4dp; }
 	.hero-title { margin-top: 0dp; line-height: 32dp; }
 	.hero-sub { margin-top: 2dp; line-height: 18dp; }
-	.micro-row { margin-top: 8dp; gap: 10dp; }
-	.micro-chip { width: auto; flex: 1 1 0%; height: 30dp; padding: 0 10dp; justify-content: center; }
 	.col.side-col, .side-col { flex: 0 0 420dp; width: 420dp; gap: 12dp; }
 
 	#route-card, .route-card { height: 128dp; }
