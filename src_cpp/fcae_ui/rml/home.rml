@@ -15,20 +15,19 @@
 	<!-- Top bar: brand mark + wordmark, update pill, help/about button. -->
 	<div id="title-bar" class="topbar">
 		<div id="brand">
-			<div id="brand-mark"></div>
+			<div id="brand-mark"><span class="brand-rim"></span><span class="brand-orbit"></span><span class="brand-orbit-dot"></span></div>
 			<div class="brand-text">
 				<span id="app-name">FCAE VPN</span>
 				<span id="app-version">Aurora Orbit · v1.6.0</span>
 			</div>
 		</div>
 		<div class="spacer"></div>
-		<div class="topbar-centre">
+		<div class="topbar-right">
 			<div class="pill update-pill idle" id="update-pill" title="Check for updates" tab-index="auto">
+				<span class="update-bell"></span>
 				<span class="dot"></span>
 				<span class="label" id="update-label">CHECK</span>
 			</div>
-		</div>
-		<div class="topbar-right">
 			<div class="icon-button icon-help" title="About FCAE VPN" data-hint="Version, build and licence of this copy of FCAE VPN." tab-index="auto"></div>
 		</div>
 	</div>
@@ -299,7 +298,7 @@
 						</div>
 						<div class="route-main">
 							<div class="flag-tile">
-								<span class="ip-cc" id="exit-cc"></span>
+								<span class="ip-cc" id="exit-cc">-</span>
 							</div>
 							<div class="route-meta">
 								<span class="route-name" id="route-name">Active route</span>

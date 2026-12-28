@@ -15,7 +15,7 @@
 	<!-- Top bar: brand mark, wordmark, release state, About. -->
 	<div id="title-bar" class="topbar">
 		<div id="brand">
-			<div id="brand-mark"></div>
+			<div id="brand-mark"><span class="brand-rim"></span><span class="brand-orbit"></span><span class="brand-orbit-dot"></span></div>
 			<div class="brand-text">
 				<span id="app-name">FCAE VPN</span>
 				<span id="app-version">Aurora Orbit · v1.6.0</span>
@@ -24,6 +24,7 @@
 		<div class="spacer"></div>
 		<div class="topbar-right">
 			<div class="pill update-pill idle" id="update-pill" title="Check for updates" tab-index="auto">
+				<span class="update-bell"></span>
 				<span class="dot"></span>
 				<span class="label" id="update-label">CHECK</span>
 			</div>
@@ -60,7 +61,7 @@
 				<div id="log-panel">
 					<div class="log-line"><span class="log-time">12:04:28.114</span><span class="tag lvl-info">INFO</span><span class="log-src">config</span><span class="log-text">config loaded: FCAE_VPN.cfg</span></div>
 					<div class="log-line"><span class="log-time">12:04:28.131</span><span class="tag lvl-info">INFO</span><span class="log-src">app</span><span class="log-text">settings and profile ready</span></div>
-					<div class="log-line latest"><span class="log-time">12:04:28.142</span><span class="tag lvl-info">INFO</span><span class="log-text">waiting for a session</span></div>
+					<div class="log-line latest"><span class="log-time">12:04:28.142</span><span class="tag lvl-info">INFO</span><span class="log-src"></span><span class="log-text">waiting for a session</span></div>
 				</div>
 				<div id="log-footer">
 					<div id="log-status"><span class="caption" id="log-count">0 lines</span><span class="caption" id="log-follow"><span>following</span></span></div>

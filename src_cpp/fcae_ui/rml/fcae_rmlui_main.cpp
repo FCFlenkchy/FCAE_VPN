@@ -3738,9 +3738,13 @@ void UpdateExitIpCard(Rml::ElementDocument* document)
         && (exit_ip4[0] || exit_ip6[0] || exit_country[0]);
     SetExitIpText(ById(document, "exit-ip"), has_cached && exit_ip4[0] ? std::string(exit_ip4) : std::string("-"));
     SetExitIpText(ById(document, "exit-ip6"), has_cached && exit_ip6[0] ? std::string(exit_ip6) : std::string("-"));
-    SetExitIpText(ById(document, "exit-cc"), has_cached ? std::string(exit_country) : std::string());
+    // The route card's flag tile shows the exit country when one is known and
+    // a dash otherwise, matching the network card's unknown-state glyph -- an
+    // empty tile kept the cyan gradient and read as a blank blue pill.
+    SetExitIpText(ById(document, "exit-cc"),
+                  exit_country[0] != '\0' ? std::string(exit_country) : std::string("-"));
     const std::string flag = has_cached ? RegionUi::flag(RegionUi::upper(exit_country)) : std::string();
-    const std::string flag_text = !flag.empty() ? flag : std::string(u8"❔");
+    const std::string flag_text = !flag.empty() ? flag : std::string("-");
     SetExitIpText(ById(document, "exit-flag-glyph"), flag_text);
     if (Rml::Element* element = ById(document, "exit-flag"))
         // The unknown glyph is visible content too; only a real flag replaces
@@ -4402,7 +4406,7 @@ void BuildTransportDialog(Rml::ElementDocument* document)
 void UpdateBackgroundPicker(Rml::ElementDocument* document)
 {
     if (auto* preset = dynamic_cast<Rml::ElementFormControlSelect*>(ById(document, "background-preset"))) {
-        Rml::String markup = "<option value=\"p0\">Mountain</option><option value=\"p1\">None</option>";
+        Rml::String markup = "<option value=\"p0\">Aurora Peaks</option><option value=\"p1\">None</option>";
         Rml::String current = ui_background_mode() == 1 ? "p1" : "p0";
         for (int i=0; i<ui_background_image_count(); ++i) {
             Rml::String escaped;
@@ -5053,6 +5057,19 @@ void UpdateHome(Rml::ElementDocument* document)
             element->SetClass("swap-b", s_swap_phase);
         }
     }
+    // The route card's headline is the active route, not a placeholder: the
+    // same label the protocol editor lists, from the same source. It is written
+    // before the telemetry gate below -- the label comes from the transport
+    // configuration, not from telemetry, so a session with no telemetry (or a
+    // failed poll) must still show the real route instead of the placeholder.
+    {
+        const TransportLabels& labels = transport_labels_cached(false);
+        const int current = current_transport();
+        const Rml::String route_name = (current >= 0 && (size_t)current < labels.names.size())
+            ? labels.names[(size_t)current] : Rml::String("Auto-select");
+        if (Rml::Element* element = ById(document, "route-name"))
+            if (element->GetInnerRML() != route_name) element->SetInnerRML(route_name);
+    }
     if (!have)
         return;
 
@@ -5065,17 +5082,6 @@ void UpdateHome(Rml::ElementDocument* document)
     {
         const char* mode = g_app.mode == 1 ? "TUN" : "PROXY";
         if (element->GetInnerRML() != mode) element->SetInnerRML(mode);
-    }
-
-    // The route card's headline is the active route, not a placeholder: the
-    // same label the protocol editor lists, from the same source.
-    {
-        const TransportLabels& labels = transport_labels_cached(false);
-        const int current = current_transport();
-        const Rml::String route_name = (current >= 0 && (size_t)current < labels.names.size())
-            ? labels.names[(size_t)current] : Rml::String("Auto-select");
-        if (Rml::Element* element = ById(document, "route-name"))
-            if (element->GetInnerRML() != route_name) element->SetInnerRML(route_name);
     }
 
     // One formatter for both UIs, including values above GB. Keep the number
@@ -5475,11 +5481,13 @@ void UpdateLogs(Rml::ElementDocument* document, LogSelection* selection)
         row += "\">";
         row += tag;
         row += "</span>";
-        if (!source.empty()) {
-            row += "<span class=\"log-src\">";
+        // The source span is always emitted (empty when a line carries no
+        // [tag] prefix) so the message column sits at the same x on every row.
+        // Omitting it shifted source-less messages ~70dp to the left.
+        row += "<span class=\"log-src\">";
+        if (!source.empty())
             row += escape_log(source);
-            row += "</span>";
-        }
+        row += "</span>";
         row += "<span class=\"log-text\">";
         row += escape_log(display);
         row += "</span></div>";
@@ -5497,7 +5505,7 @@ void UpdateLogs(Rml::ElementDocument* document, LogSelection* selection)
         for (size_t k = 0; k < appended; ++k)
         {
             Rml::Element* row = panel->GetChild((int)((pool_head + k) % count));
-            // Rows always carry [time, tag, (source), text] in that order: the
+            // Rows always carry [time, tag, source, text] in that order: the
             // gate above checked the shape of the first and last row, and only
             // row_markup ever builds them, so the spans are read by position
             // instead of by class name (a class scan allocates a string per
@@ -5505,7 +5513,7 @@ void UpdateLogs(Rml::ElementDocument* document, LogSelection* selection)
             const int kids = row ? row->GetNumChildren() : 0;
             Rml::Element* time_span = kids >= 3 ? row->GetChild(0) : nullptr;
             Rml::Element* tag_span = kids >= 3 ? row->GetChild(1) : nullptr;
-            Rml::Element* src_span = kids == 4 ? row->GetChild(2) : nullptr;
+            Rml::Element* src_span = kids >= 4 ? row->GetChild(2) : nullptr;
             Rml::Element* text_span = kids >= 3 ? row->GetChild(kids - 1) : nullptr;
             auto* time_text = time_span ? dynamic_cast<Rml::ElementText*>(time_span->GetFirstChild()) : nullptr;
             auto* tag_text = tag_span ? dynamic_cast<Rml::ElementText*>(tag_span->GetFirstChild()) : nullptr;
@@ -5516,11 +5524,10 @@ void UpdateLogs(Rml::ElementDocument* document, LogSelection* selection)
             const char* tag = entry.level == 1 ? "WARN" : entry.level == 2 ? "ERR" : "INFO";
             std::string source, display;
             split_source(entry.text, source, display);
-            // A recycled row can only take a line with the same source
-            // presence: adding or dropping the source span would dirty
-            // layout, so such a line takes the full rebuild below instead.
-            if (!time_span || !tag_span || !text_span || !body_text
-                || (!source.empty()) != (src_span != nullptr))
+            // Every row now carries the source span, so a recycle only needs
+            // the four spans to exist; the source text inside may be empty (a
+            // source-less line) and is handled below.
+            if (!time_span || !tag_span || !src_span || !text_span || !body_text)
             {
                 all_fast = false;
                 break;
@@ -5539,31 +5546,40 @@ void UpdateLogs(Rml::ElementDocument* document, LogSelection* selection)
             }
             char time_buf[16];
             format_time(entry.ts_ms, time_buf, sizeof(time_buf));
-            // The source column sits before the message. A layout-free write
-            // never moves the message (nothing re-flows), so the only risk is
-            // the new tag overflowing the column's laid-out box and touching
-            // the message. Compare measured widths, not lengths: with the
-            // theme's fixed-width column, tags of different lengths that fit
-            // the box still recycle in place; a tag wider than the box (or a
-            // column with no laid-out width to clip it, before the theme's
-            // width lands) takes the rebuild that re-flows the row. A column
-            // the theme hides (mobile) has no laid-out width and cannot touch
-            // anything, so any source text is safe there.
-            const float src_box = src_span ? src_span->GetBox().GetSize(Rml::BoxArea::Border).x : 0.0f;
+            // The source span is always present now (empty for a source-less
+            // line), so the message column never shifts. A layout-free write
+            // never re-flows the row; the only risk is the new source text
+            // overflowing the column's laid-out box and touching the message.
+            // Compare measured widths, not lengths. Clearing to empty is a
+            // plain text write. A row that was built without a source text
+            // node cannot take a sourced line without re-flowing, so that one
+            // case takes the rebuild below.
+            const float src_box = src_span->GetBox().GetSize(Rml::BoxArea::Border).x;
             const bool src_laid_out = src_box > 0.5f;
-            bool src_ok = true;
-            if (src_span && src_laid_out && !source.empty())
+            bool wrote_src = true;
+            if (!source.empty())
             {
-                const float src_w = (float)Rml::ElementUtilities::GetStringWidth(
-                    src_text, Rml::StringView(source.data(), source.data() + source.size()));
-                src_ok = src_w <= src_box - 0.5f;
+                if (!src_text)
+                {
+                    all_fast = false;
+                    break;
+                }
+                if (src_laid_out)
+                {
+                    const float src_w = (float)Rml::ElementUtilities::GetStringWidth(
+                        src_text, Rml::StringView(source.data(), source.data() + source.size()));
+                    if (src_w > src_box - 0.5f)
+                    {
+                        all_fast = false;
+                        break;
+                    }
+                }
+                wrote_src = fast_text(src_text, row, source);
             }
-            if (!src_ok)
+            else if (src_text)
             {
-                all_fast = false;
-                break;
+                wrote_src = fast_text(src_text, row, source); // clears to ""
             }
-            const bool wrote_src = source.empty() ? true : fast_text(src_text, row, source);
             if (!fast_text(time_text, row, time_buf) || !fast_text(tag_text, row, tag)
                 || !wrote_src || !fast_text(body_text, row, display))
             {

@@ -15,18 +15,20 @@
 	<!-- Top bar: brand mark + wordmark, update pill. -->
 	<div id="title-bar" class="topbar">
 		<div id="brand">
-			<div id="brand-mark"></div>
+			<div id="brand-mark"><span class="brand-rim"></span><span class="brand-orbit"></span><span class="brand-orbit-dot"></span></div>
 			<div class="brand-text">
 				<span id="app-name">FCAE VPN</span>
 				<span id="app-version">Aurora Orbit · v1.6.0</span>
 			</div>
 		</div>
 		<div class="spacer"></div>
-		<div class="topbar-centre">
+		<div class="topbar-right">
 			<div class="pill update-pill idle" id="update-pill" title="Check for updates" tab-index="auto">
+				<span class="update-bell"></span>
 				<span class="dot"></span>
 				<span class="label" id="update-label">CHECK</span>
 			</div>
+			<div class="icon-button icon-help" title="About FCAE VPN" data-hint="Version, build and licence of this copy of FCAE VPN." tab-index="auto"></div>
 		</div>
 	</div>
 
@@ -62,6 +64,11 @@
 				<div role="button" class="subnav-item" id="subnav-4" tab-index="auto"><span class="subnav-accent"></span><span class="subnav-icon icon-cpu"></span><span class="subnav-label">Core</span><span class="subnav-badge"><span>v1.6</span></span></div>
 				<div role="button" class="subnav-item" id="subnav-5" tab-index="auto"><span class="subnav-accent"></span><span class="subnav-icon icon-terminal"></span><span class="subnav-label">Diagnostics</span><span class="subnav-chev icon-chevron-right"></span></div>
 				<div role="button" class="subnav-item" id="subnav-6" tab-index="auto"><span class="subnav-accent"></span><span class="subnav-icon icon-help"></span><span class="subnav-label">About</span><span class="subnav-chev icon-chevron-right"></span></div>
+				<div class="sidebar-live">
+					<span class="sidebar-live-title">Aurora motion</span>
+					<span class="sidebar-live-sub">Drifting now · drift 0.6×</span>
+					<span class="live-pill"><span class="live-dot"></span><span>LIVE</span></span>
+				</div>
 			</div>
 		</div>
 
@@ -109,6 +116,8 @@
 							<div class="card s-card glass tone-card" data-hint="Darkens the wallpaper and changes how opaque the glass panels are. The wallpaper stays visible around the interface.">
 								<div class="tone-head">
 									<span class="caption tone-head-title">Tone &amp; transparency</span>
+									<div class="spacer"></div>
+									<span class="live-pill"><span class="live-dot"></span><span>LIVE</span></span>
 								</div>
 								<div class="tone-row">
 									<div class="tone-top">

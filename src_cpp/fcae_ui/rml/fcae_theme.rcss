@@ -6685,3 +6685,200 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 	display: none;
 }
 
+/* ===========================================================================
+   Aurora Orbit fidelity pass (lead-integrated). Later rules win the cascade,
+   so the corrections the audit measured live here rather than rewriting the
+   6.7k-line body. Grouped: chrome / logs / home / settings.
+   =========================================================================== */
+
+/* ---- Top bar: the update pill belongs in the right cluster (lib.js:698-722),
+   not centred. .topbar-centre is gone from the markup; these land the pill and
+   help where the spec draws them. ------------------------------------------ */
+#title-bar .icon-button { margin-left: 0; }
+
+@media (min-width: 1100dp) and (min-height: 801dp) {
+	/* Spec content is centred at y=54, not 48 (pill 37+17, help 36+18, brand
+	   block 51): the padding plus the -6dp brand margin lands the row. */
+	#main > #title-bar { padding: 12dp 48dp 0 48dp; }
+	#brand { margin-top: -6dp; }
+}
+
+/* Icon buttons paint their bitmap in the padding box (RmlUi paints
+   decorator: image() there), so a content-box area + padding is what actually
+   shrinks the glyph to the spec's icSize = size * 0.46 (lib.js:406-416). */
+.icon-button.icon-help    { decorator: image( fcae://icon/help ) content-box; padding: 8dp; }
+.icon-button.icon-refresh { decorator: image( fcae://icon/refresh ) content-box; padding: 8dp; }
+.icon-button.icon-update  { decorator: image( fcae://icon/update ) content-box; padding: 8dp; }
+.icon-button.icon-close   { decorator: image( fcae://icon/close ) content-box; padding: 8dp; }
+.icon-button.icon-sound   { decorator: image( fcae://icon/sound-off ) content-box; padding: 8dp; }
+.icon-button.icon-sound.off { decorator: image( fcae://icon/sound-off ) content-box; padding: 8dp; opacity: 0.72; }
+.icon-button.icon-sound.on  { decorator: image( fcae://icon/sound-on ) content-box; padding: 8dp; opacity: 1; }
+.icon-button.icon-search  { decorator: image( fcae://icon/search ) content-box; padding: 8dp; }
+
+/* Mobile keeps the app sub-line (lib.js:749) -- the <=599 rule hid it. */
+@media (max-width: 719dp) {
+	#app-version { display: block; }
+}
+
+/* Mobile update button: the spec is a bell with a corner dot (lib.js:752-761),
+   not a bare dot in a circle. The bell is a bitmap; the dot is the cue. */
+#title-bar .update-pill .update-bell { display: none; }
+@media (max-width: 719dp) {
+	#title-bar .update-pill { position: relative; }
+	#title-bar .update-pill .update-bell { display: block; width: 16dp; height: 16dp; flex: none; decorator: image( fcae://icon/bell ) content-box; padding: 0; }
+	#title-bar .update-pill .dot { position: absolute; right: 5dp; top: 6dp; width: 7dp; height: 7dp; margin: 0; border-radius: 4dp; box-shadow: 0 0 8dp rgba(251, 191, 36, 80%); }
+	#title-bar .update-pill.idle { background: rgba(255, 255, 255, 6%); border-color: rgba(255, 255, 255, 12%); box-shadow: none; }
+	#title-bar .update-pill.idle .dot { display: none; }
+	#title-bar .update-pill.new, #title-bar .update-pill.available { background: rgba(251, 191, 36, 12%); border-color: rgba(251, 191, 36, 36%); box-shadow: 0 0 14dp rgba(251, 191, 36, 26%); }
+	#title-bar .update-pill.ok, #title-bar .update-pill.latest { background: rgba(52, 211, 153, 8%); border-color: rgba(52, 211, 153, 30%); box-shadow: none; }
+	#title-bar .update-pill.ok .dot, #title-bar .update-pill.latest .dot { display: none; }
+}
+
+/* ---- Logs ------------------------------------------------------------------ */
+
+/* "following" is mint; the earlier #log-count,#log-follow rule greyed both.
+   Re-assert the mint and the amber paused/scrolled state after it. */
+#log-follow { font-weight: 700; color: #34d399; }
+#log-follow.paused, #log-follow.scrolled { color: #fbbf24; }
+#log-count { min-width: 80dp; }
+
+/* One dot-to-label gap in the LIVE pill (the dot had margin AND the pill a gap). */
+.live-dot { margin-right: 0dp; }
+
+/* Footer buttons: 28dp / radius 10 on desktop, 24dp / radius 8 on mobile,
+   8dp apart (desktop.js:611-613, mobile.js:326-328). */
+@media (min-width: 720dp) {
+	.tool-button.compact { height: 28dp; padding: 0 12dp; border-radius: 10dp; font-size: 11.5dp; margin-right: 0; }
+	#log-jump { height: 28dp; width: 62dp; padding: 0 11dp; border-radius: 10dp; font-size: 11.5dp; }
+}
+@media (max-width: 719dp) {
+	.tool-button.compact { height: 24dp; padding: 0 10dp; border-radius: 8dp; font-size: 10.5dp; margin-right: 0; }
+	#log-jump { height: 24dp; width: 54dp; padding: 0 8dp; border-radius: 8dp; font-size: 10.5dp; }
+}
+#log-actions { gap: 8dp; }
+
+/* Mono column sizes + mobile time column (a 12-char timestamp at 9.5dp needs
+   ~70dp so the level never jams against it). */
+.log-time { font-size: 12dp; }
+.log-src { font-size: 12dp; }
+@media (max-width: 719dp) {
+	.log-time { width: 70dp; }
+}
+
+/* Latest-row highlight: the tinted row reads back to the card edge and the
+   time brightens (desktop.js:600-606). */
+.log-line.latest .log-time { color: #a8b8ce; }
+
+/* The console card carries the same glass shadow as every other card. */
+.console-card { box-shadow: 0 20dp 44dp rgba(2, 8, 18, 50%); }
+
+/* Page-head rhythm: overline/title/sub land on the spec lines and the console
+   top matches. */
+@media (min-width: 1100dp) {
+	.page-heading { gap: 0dp; }
+	.page-title { line-height: 38dp; }
+	.page-sub { margin-top: 0dp; }
+	#logs-head { margin: 12dp 0 10dp 0; }
+	#logs-body { gap: 14dp; }
+	#log-toolbar { min-height: 32dp; }
+}
+@media (max-width: 719dp) {
+	#logs-head { margin: 28dp 0 5dp 0; }
+	.page-heading { gap: 0dp; }
+	.overline { font-size: 10dp; line-height: 13dp; margin-bottom: 0dp; }
+	.page-title { font-size: 28dp; line-height: 34dp; letter-spacing: -0.6dp; }
+	.page-sub { font-size: 11.5dp; line-height: 18dp; margin-top: 0dp; }
+	#log-toolbar { min-height: 30dp; }
+	.console-head { height: 40dp; min-height: 40dp; padding: 0 16dp; gap: 8dp; }
+	.win-dots { gap: 6dp; }
+	.win-dot { width: 8dp; height: 8dp; border-radius: 4dp; }
+	.console-title { height: 40dp; line-height: 40dp; font-size: 10.5dp; }
+	.console-head .live-pill { height: 22dp; padding: 0 8dp; }
+	#log-panel { padding: 8dp 10dp 10dp 8dp; }
+	.log-line { padding: 2dp 4dp 2dp 10dp; margin-bottom: 14dp; }
+	.log-line .tag { font-size: 9.5dp; }
+	.log-text { font-size: 10dp; line-height: 16dp; }
+	#log-footer { height: 36dp; min-height: 36dp; padding: 0 16dp; }
+	#log-count, #log-follow { font-size: 10dp; }
+	#log-count { min-width: 68dp; }
+	.log-toolbar-label { font-size: 12dp; width: 84dp; }
+}
+
+/* ---- Home ------------------------------------------------------------------ */
+
+/* The hero aura blooms behind the portal (centre y=243), not the card centre. */
+@media (min-width: 1100dp) {
+	.hero-glow, .hero-glow-2 { top: 243dp; }
+}
+
+/* Mobile hero sits lower so the stack fills to the dock (mobile.js:50,130). */
+@media (max-width: 719dp) {
+	.portal { margin: 38dp auto 0 auto; }
+	#route-card .route-foot { right: 14dp; }
+}
+
+/* Route-card ping sits on the name row, not the caption row (desktop.js:272). */
+@media (min-width: 1100dp) {
+	#route-card .route-ping { top: 60dp; }
+}
+
+/* The unknown-exit flag is a dash on a quiet tile, not an emoji (desktop.js:297-303). */
+.flag-glyph { font-family: FCAEText; font-size: 13dp; font-weight: 800; color: #6b7e99; }
+
+/* Stat tile: fixed label column + right-aligned value column (desktop.js:320-323). */
+@media (min-width: 1100dp) {
+	.stat-grid .stat-label { flex: 0 0 86dp; font-size: 9.5dp; font-weight: 800; letter-spacing: 1.1dp; color: #6b7e99; }
+	.stat-grid .stat-value { flex: 1; text-align: right; font-size: 16dp; font-weight: 750; color: #f4f8ff; }
+}
+
+/* ---- Settings -------------------------------------------------------------- */
+
+/* The slider knob rides the fill's right end. The host only writes the fill's
+   width, so the knob -- absolutely positioned inside the fill with no left --
+   used to park at the track's left edge while the fill ran to the value. */
+.slider-fill .slider-grab { left: 100%; margin-left: -9dp; }
+
+/* Diagnostics ships a single column but inherited the right-column pin. */
+#settings-5 .s-cols-asym > .s-stack:last-child { flex: 1 1 0%; width: auto; max-width: 560dp; }
+
+/* Sidebar: accent bar flush to the row edge, chevron and badge on the right. */
+@media (min-width: 1100dp) {
+	.subnav-item { position: relative; padding: 0 12dp 0 21dp; }
+	.subnav-label { flex: 1 1 auto; min-width: 0; }
+	.subnav-accent { position: absolute; left: 0; top: 12dp; }
+	#settings-navigation .settings-subnav { flex: 1 1 auto; }
+	.sidebar-live-title { font-size: 13.5dp; font-weight: 700; color: #f4f8ff; }
+	.sidebar-live-sub { font-size: 11.5dp; font-weight: 500; color: #a8b8ce; }
+	#settings-navigation .sidebar-live .live-pill { align-self: flex-start; margin-top: 8dp; }
+}
+
+/* Mobile: cards centred in the page padding, and the category chips are glass
+   pills floating on the backdrop, not bare text in one container. */
+@media (max-width: 719dp) {
+	#main { padding-left: 18dp; padding-right: 18dp; }
+	#settings-0 .art-card #background-preset.text-field { flex: 0 0 120dp; width: 120dp; font-size: 12dp; }
+	#settings-0 .bg-add-row { justify-content: flex-start; }
+	#settings-0 .bg-add-row .spacer { display: none; }
+}
+@media (max-width: 1099dp) {
+	.settings-subnav { background: transparent; border-width: 0; border-radius: 0; padding: 0; gap: 8dp; }
+	.subnav-item { border-radius: 17dp; background: rgba(255, 255, 255, 4%); border-color: rgba(255, 255, 255, 12%); }
+	.subnav-item:hover { background: rgba(255, 255, 255, 8%); }
+}
+
+/* Toggle knob travel is symmetric (lib.js:470): 3dp off, w-knob-3 on. */
+.toggle .knob { left: 3dp; }
+.toggle.on .knob { left: 23dp; }
+/* sidebar-live stacks its title / sub / LIVE pill (it is a plain block inside
+   the flex-column subnav, so its spans otherwise flow inline). */
+#settings-navigation .sidebar-live { display: flex; flex-direction: column; align-items: flex-start; }
+
+/* Brand badge orbit (lib.js:339-379): inner rim + cyan orbit arc + glowing
+   orbit dot around the disc. RmlUi has no arc/conic primitive, so the arc is a
+   single-side border on an oversized circle, rotated onto the design's span;
+   the dot sits at the arc's tip. Child spans so the box never grows. */
+#brand-mark { position: relative; }
+#brand-mark .brand-rim { position: absolute; left: 7%; top: 7%; width: 86%; height: 86%; border-radius: 999dp; border-width: 1dp; border-color: rgba(255, 255, 255, 16%); }
+#brand-mark .brand-orbit { position: absolute; left: -5.5%; top: -5.5%; width: 111%; height: 111%; border-radius: 999dp; border-width: 1.2dp; border-color: transparent; border-right-color: #22d3ee; transform: rotate(-84deg); }
+#brand-mark .brand-orbit-dot { position: absolute; left: 96.3%; top: 46.3%; width: 9%; height: 9%; border-radius: 999dp; background: #e6fbff; box-shadow: 0 0 6dp rgba(34, 211, 238, 90%); }
+@media (max-width: 1099dp) { #brand-mark .brand-orbit-dot { left: 96%; top: 47%; } }
