@@ -77,6 +77,7 @@
 
 					<div class="portal">
 						<div id="hero-glow" class="hero-glow portal-aura" aria-hidden="true"></div>
+						<div id="hero-glow-2" class="hero-glow-2 portal-aura" aria-hidden="true"></div>
 						<div class="portal-glow" aria-hidden="true"></div>
 						<div class="orbit-ring outer" aria-hidden="true"></div>
 						<div class="orbit-ring dashed" aria-hidden="true"></div>

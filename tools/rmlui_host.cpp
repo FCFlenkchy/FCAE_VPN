@@ -406,6 +406,9 @@ public:
                     { "disc-busy", fcae_portal::kDiscBusy, fcae_portal::kDiscBusyW, fcae_portal::kDiscBusyH },
                     { "disc-connected", fcae_portal::kDiscConnected, fcae_portal::kDiscConnectedW, fcae_portal::kDiscConnectedH },
                     { "rings-dashed", fcae_portal::kRingsDashed, fcae_portal::kRingsDashedW, fcae_portal::kRingsDashedH },
+                    { "aura2-idle", fcae_portal::kAura2Idle, fcae_portal::kAura2IdleW, fcae_portal::kAura2IdleH },
+                    { "aura2-busy", fcae_portal::kAura2Busy, fcae_portal::kAura2BusyW, fcae_portal::kAura2BusyH },
+                    { "aura2-connected", fcae_portal::kAura2Connected, fcae_portal::kAura2ConnectedW, fcae_portal::kAura2ConnectedH },
                 };
                 for (const PortalImage& one : portal)
                 {

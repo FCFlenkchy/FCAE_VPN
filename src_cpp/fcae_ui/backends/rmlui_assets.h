@@ -180,6 +180,9 @@ inline bool load(const std::string& source, Image& out) {
         else if (source.find("disc-busy")!=std::string::npos) { rgba=fcae_portal::kDiscBusy; w=fcae_portal::kDiscBusyW; h=fcae_portal::kDiscBusyH; }
         else if (source.find("disc-connected")!=std::string::npos) { rgba=fcae_portal::kDiscConnected; w=fcae_portal::kDiscConnectedW; h=fcae_portal::kDiscConnectedH; }
         else if (source.find("rings-dashed")!=std::string::npos) { rgba=fcae_portal::kRingsDashed; w=fcae_portal::kRingsDashedW; h=fcae_portal::kRingsDashedH; }
+        else if (source.find("aura2-idle")!=std::string::npos) { rgba=fcae_portal::kAura2Idle; w=fcae_portal::kAura2IdleW; h=fcae_portal::kAura2IdleH; }
+        else if (source.find("aura2-busy")!=std::string::npos) { rgba=fcae_portal::kAura2Busy; w=fcae_portal::kAura2BusyW; h=fcae_portal::kAura2BusyH; }
+        else if (source.find("aura2-connected")!=std::string::npos) { rgba=fcae_portal::kAura2Connected; w=fcae_portal::kAura2ConnectedW; h=fcae_portal::kAura2ConnectedH; }
     }
     if (source.find("fcae://background/custom-")!=std::string::npos &&
         !ui_background_custom_pixels(rgba,w,h,generation)) return false;

@@ -1171,15 +1171,23 @@ select selectbox option:checked {
 	animation: pulse-glow 4s sine-in-out infinite alternate;
 }
 
+/* desktop.js:167 -- the second aura: a 380dp blue radial behind the disc,
+   cyan once the tunnel is up. Baked like the glow so its falloff is the
+   design's own three-stop radial rather than a flat coin. */
 .hero-glow-2 {
 	top: 50%;
 	left: 50%;
-	width: 260dp;
-	height: 260dp;
-	margin-left: -130dp;
-	margin-top: -130dp;
-	background: rgba(99, 102, 241, 14%);
+	width: 380dp;
+	height: 380dp;
+	margin-left: -190dp;
+	margin-top: -190dp;
+	background: transparent;
+	decorator: image( fcae://portal/aura2-idle );
+	opacity: 0.9;
 }
+#control.on .hero-glow-2, .hero-panel.on .hero-glow-2, .portal.on .hero-glow-2 { decorator: image( fcae://portal/aura2-connected ); }
+#control.busy .hero-glow-2, .hero-panel.busy .hero-glow-2, .portal.busy .hero-glow-2 { decorator: image( fcae://portal/aura2-busy ); }
+#control.error .hero-glow-2, .hero-panel.error .hero-glow-2, .portal.error .hero-glow-2 { decorator: image( fcae://portal/aura2-busy ); }
 
 #control.on .hero-glow, .hero-panel.on .hero-glow, .portal.on .hero-glow { decorator: image( fcae://portal/glow-connected ); opacity: 1; }
 #control.busy .hero-glow, .hero-panel.busy .hero-glow, .portal.busy .hero-glow { decorator: image( fcae://portal/glow-busy ); }
@@ -6132,7 +6140,7 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 	.col.side-col, .side-col { flex: 0 0 420dp; width: 420dp; gap: 12dp; }
 	#control, .hero-panel { min-height: 0; padding: 16dp 20dp; border-radius: 28dp; }
 	.hero-glow { width: 270dp; height: 270dp; margin-left: -135dp; margin-top: -135dp; }
-	.hero-glow-2 { width: 208dp; height: 208dp; margin-left: -104dp; margin-top: -104dp; }
+	.hero-glow-2 { width: 240dp; height: 240dp; margin-left: -120dp; margin-top: -120dp; }
 	.transport-row { gap: 10dp; }
 	.seg-control { padding: 0; background: transparent; border-width: 0; border-radius: 0; }
 	#protocol-button, #connection-info, #mode-combo { height: 40dp; padding: 0 12dp; border-radius: 13dp; }
