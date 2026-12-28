@@ -302,7 +302,7 @@
 								<span class="ip-cc" id="exit-cc"></span>
 							</div>
 							<div class="route-meta">
-								<span class="route-name">Active route</span>
+								<span class="route-name" id="route-name">Active route</span>
 								<span class="route-sub">Auto-select · Best ping · TUN · <span id="route-chain">Direct</span></span>
 							</div>
 							<div class="spacer"></div>

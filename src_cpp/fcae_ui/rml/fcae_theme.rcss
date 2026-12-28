@@ -264,7 +264,9 @@ body {
 	border-width: 1.5dp;
 	border-color: rgba(159, 232, 255, 55%);
 	border-radius: 999dp;
-	box-shadow: 0 0 16dp rgba(34, 211, 238, 40%), inset 0 0 10dp rgba(34, 211, 238, 22%);
+	/* Design logoBadge() (lib.js:339-373): a 1.24x cyan halo around the disc.
+	   The outer glow is the halo; the inset is the disc's inner sheen. */
+	box-shadow: 0 0 15dp rgba(34, 211, 238, 55%), inset 0 0 10dp rgba(34, 211, 238, 22%);
 	decorator: image( fcae://logo, contain );
 }
 
@@ -1405,24 +1407,29 @@ select selectbox option:checked {
 
 .satellite {
 	position: absolute;
+	/* RmlUi does not blockify absolutely-positioned inline elements, so a
+	   <span> satellite has no box and its disc never paints -- only the blur
+	   showed. display:block gives the 8dp disc a box so it renders at full
+	   luminance, matching the design's solid satellite dot. */
+	display: block;
 	width: 8dp;
 	height: 8dp;
 	border-radius: 4dp;
 	background: #f0fcff;
-	box-shadow: 0 0 12dp rgba(34, 211, 238, 90%);
+	box-shadow: 0 0 13dp rgba(34, 211, 238, 95%);
 	pointer-events: none;
 }
 
-/* desktop.js:186-189 -- satellite 1 sits at the end of the accent arc and
+/* desktop.js:170-177 -- satellite 1 sits at the end of the accent arc and
    glows in the state accent; satellite 2 sits at the end of the violet arc
    and glows violet (cyan once connected, when arc-b turns cyan). The design's
-   glow radius is size*1.6, so ~14dp for the 10dp dot and ~11dp for the 7dp. */
-.satellite.s1 { box-shadow: 0 0 14dp rgba(56, 189, 248, 90%); }
-.satellite.s2 { box-shadow: 0 0 11dp rgba(139, 92, 246, 90%); }
-.portal.busy .satellite.s1 { box-shadow: 0 0 14dp rgba(251, 191, 36, 90%); }
-.portal.on .satellite.s1 { box-shadow: 0 0 14dp rgba(52, 211, 153, 90%); }
-.portal.error .satellite.s1 { box-shadow: 0 0 14dp rgba(251, 113, 133, 90%); }
-.portal.on .satellite.s2 { box-shadow: 0 0 11dp rgba(34, 211, 238, 90%); }
+   glow radius is size*1.6, so ~16dp for the 10dp dot and ~11dp for the 7dp. */
+.satellite.s1 { box-shadow: 0 0 16dp rgba(56, 189, 248, 95%); }
+.satellite.s2 { box-shadow: 0 0 11dp rgba(139, 92, 246, 95%); }
+.portal.busy .satellite.s1 { box-shadow: 0 0 16dp rgba(251, 191, 36, 95%); }
+.portal.on .satellite.s1 { box-shadow: 0 0 16dp rgba(52, 211, 153, 95%); }
+.portal.error .satellite.s1 { box-shadow: 0 0 16dp rgba(251, 113, 133, 95%); }
+.portal.on .satellite.s2 { box-shadow: 0 0 11dp rgba(34, 211, 238, 95%); }
 
 /* Busy progress sweep: 232 deg from -90 deg (desktop.js:197), same baked
    segment-chain technique as the orbit arcs. The wrapper carries NO border:
@@ -1611,7 +1618,7 @@ select selectbox option:checked {
 .hero-title {
 	font-size: 31dp;
 	font-weight: 800;
-	letter-spacing: -0.7dp;
+	letter-spacing: 0.7dp;
 	line-height: 36dp;
 	color: #f4f8ff;
 	text-align: center;
@@ -3923,8 +3930,8 @@ input.text-field.port {
 /* Slim inline row above the console card (see the slab-free base rule). */
 #log-toolbar { min-height: 24dp; }
 .log-toolbar-label { font-size: 12.5dp; font-weight: 600; color: #a8b8ce; }
-.log-time { flex: none; width: 100dp; margin-right: 8dp; font-family: FCAECode; font-size: 11dp; color: #6b7e99; }
-.log-src { flex: none; width: 52dp; margin-right: 8dp; font-family: FCAECode; font-size: 11dp; color: #8ea3bf; overflow: hidden; white-space: nowrap; }
+.log-time { flex: none; width: 96dp; margin-right: 8dp; font-family: FCAECode; font-size: 11dp; color: #6b7e99; }
+.log-src { flex: none; width: 63dp; margin-right: 8dp; font-family: FCAECode; font-size: 11dp; color: #8ea3bf; overflow: hidden; white-space: nowrap; }
 @media (max-width: 719dp) {
 	.log-time { width: 68dp; margin-right: 5dp; font-size: 9.5dp; }
 	.log-src { display: none; }
@@ -5026,9 +5033,9 @@ input.text-field.port {
 .console-head .live-pill { position: relative; z-index: 2; margin-left: auto; }
 #log-footer { height: 48dp; min-height: 48dp; padding: 0 24dp; background: transparent; border-top-color: rgba(255,255,255,6%); }
 #log-count, #log-copied { font-family: FCAEText; font-size: 11.5dp; font-weight: 500; color: #6b7e99; }
-#log-panel { padding: 14dp 12dp 12dp 26dp; line-height: 25dp; }
+#log-panel { padding: 14dp 12dp 12dp 21dp; line-height: 25dp; }
 .log-line { display: flex; flex-direction: row; align-items: center; height: 25dp; padding: 0 4dp; line-height: 25dp; border-left-width: 0; }
-.log-line .tag { min-width: 62dp; padding: 0; margin-right: 8dp; border-width: 0; border-radius: 0; background: transparent; font-size: 11.5dp; font-weight: 700; letter-spacing: 0; text-align: left; }
+.log-line .tag { min-width: 60dp; padding: 0; margin-right: 8dp; border-width: 0; border-radius: 0; background: transparent; font-size: 11.5dp; font-weight: 700; letter-spacing: 0; text-align: left; }
 .tag.lvl-info { color: #38bdf8; }
 .tag.lvl-warn { color: #fbbf24; }
 .tag.lvl-err, .tag.lvl-error { color: #fb7185; }
@@ -5083,26 +5090,26 @@ input.text-field.port {
 @media (min-width: 720dp) {
 	/* Design frames (screens_dialogs.js dlgGlass): one fixed box per dialog,
 	   so heads, bodies and footers sit where the render draws them. */
-	#transport-dialog { width: 840dp; height: 760dp; max-width: 92%; }
-	#info-dialog { width: 640dp; height: 560dp; max-width: 92%; }
-	#connection-error-dialog { width: 560dp; height: 456dp; max-width: 92%; }
+	#transport-dialog { width: 840dp; height: 760dp; max-width: 92%; max-height: 92%; }
+	#info-dialog { width: 640dp; height: 560dp; max-width: 92%; max-height: 92%; }
+	#connection-error-dialog { width: 560dp; height: 456dp; max-width: 92%; max-height: 92%; }
 	/* The log-settings sheet sizes to its content: .dialog-body is `flex: 1`
 	   with `min-height: 0`, which collapses to nothing inside an auto-height
 	   box -- the fixed-height dialogs above never hit it, this one does. */
 	#log-settings-dialog { width: 560dp; max-width: 92%; }
 	#log-settings-dialog .dialog-body { flex: 0 0 auto; overflow-y: visible; }
-	#destination-dialog { width: 780dp; height: 660dp; max-width: 92%; }
-	#app-route-dialog { width: 780dp; height: 690dp; max-width: 92%; }
-	#fx-dialog { width: 720dp; height: 620dp; max-width: 92%; }
-	#fx-login-dialog { width: 600dp; height: 480dp; max-width: 92%; }
-	#fx-verify-dialog { width: 600dp; height: 440dp; max-width: 92%; }
-	#fx-captcha-dialog { width: 600dp; height: 500dp; max-width: 92%; }
-	#ur-dialog { width: 740dp; height: 640dp; max-width: 92%; }
-	#ur-login-dialog { width: 600dp; height: 580dp; max-width: 92%; }
-	#ur-verify-dialog { width: 600dp; height: 440dp; max-width: 92%; }
-	#core-config-dialog { width: 840dp; height: 600dp; max-width: 92%; }
-	#update-dialog.available { width: 600dp; height: 456dp; max-width: 92%; }
-	#update-dialog.failed { width: 560dp; height: 376dp; max-width: 92%; }
+	#destination-dialog { width: 780dp; height: 660dp; max-width: 92%; max-height: 92%; }
+	#app-route-dialog { width: 780dp; height: 690dp; max-width: 92%; max-height: 92%; }
+	#fx-dialog { width: 720dp; height: 620dp; max-width: 92%; max-height: 92%; }
+	#fx-login-dialog { width: 600dp; height: 480dp; max-width: 92%; max-height: 92%; }
+	#fx-verify-dialog { width: 600dp; height: 440dp; max-width: 92%; max-height: 92%; }
+	#fx-captcha-dialog { width: 600dp; height: 500dp; max-width: 92%; max-height: 92%; }
+	#ur-dialog { width: 740dp; height: 640dp; max-width: 92%; max-height: 92%; }
+	#ur-login-dialog { width: 600dp; height: 580dp; max-width: 92%; max-height: 92%; }
+	#ur-verify-dialog { width: 600dp; height: 440dp; max-width: 92%; max-height: 92%; }
+	#core-config-dialog { width: 840dp; height: 600dp; max-width: 92%; max-height: 92%; }
+	#update-dialog.available { width: 600dp; height: 456dp; max-width: 92%; max-height: 92%; }
+	#update-dialog.failed { width: 560dp; height: 376dp; max-width: 92%; max-height: 92%; }
 	button, .btn, .button-ghost, .frame-button { height: 40dp; border-radius: 14dp; background: rgba(255,255,255,6%); border-color: rgba(255,255,255,12%); font-size: 13.5dp; font-weight: 650; }
 	.icon-button { background: rgba(255,255,255,6%); border-color: rgba(255,255,255,12%); color: #a8b8ce; }
 	.pill { background: rgba(255,255,255,5%); border-color: rgba(255,255,255,12%); }
@@ -5444,7 +5451,7 @@ input.text-field.port {
 	.tun-stop-icon { width: 9dp; height: 9dp; }
 	#tun-stop-label { font-size: 11.5dp; }
 	#tun-stop-key { display: none; }
-	.hero-title { font-size: 27dp; font-weight: 800; letter-spacing: -0.6dp; line-height: 34dp; margin-top: 8dp; }
+	.hero-title { font-size: 27dp; font-weight: 800; letter-spacing: 0.6dp; line-height: 34dp; margin-top: 8dp; }
 	.hero-sub { font-size: 13dp; line-height: 18dp; margin-top: 4dp; }
 	.hero-top-row { justify-content: center; }
 	.hero-top-row .spacer, .hero-top-row .route-chip { display: none; }
@@ -5576,7 +5583,7 @@ input.text-field.port {
 	#sponsor-head .spacer { display: none; }
 	#sponsor-body { flex-direction: row; align-items: center; min-height: 30dp; padding-right: 150dp; }
 	#sponsor-art { flex-direction: row; align-items: center; gap: 10dp; }
-	.sponsor-logo { width: 22dp; height: 22dp; border-radius: 7dp; }
+	.sponsor-logo { width: 22dp; height: 22dp; border-radius: 7dp; background: #6366f1; decorator: horizontal-gradient( #6366f1 #ec4899 ); border-color: rgba(255,255,255,25%); }
 	.sponsor-logo .sponsor-star { width: 13dp; height: 13dp; }
 	#sponsor-title { font-size: 12.5dp; font-weight: 700; }
 
@@ -5839,8 +5846,8 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 .portal.busy .portal-ring-rim { animation: m-ring-glow 0.9s sine-in-out infinite alternate; }
 .portal.error .portal-ring-rim { animation: m-soft-pulse 1.2s sine-in-out infinite alternate; }
 .power-glyph, .hex-power { animation: m-glyph-breathe 3.6s sine-in-out infinite alternate; }
-.satellite { animation: m-dot-pulse 2.8s sine-in-out infinite alternate; }
-.satellite.s2 { animation: m-dot-pulse 3.6s sine-in-out infinite alternate; }
+/* desktop.js:170-174 draws the satellites as steady dots, not pulsing ones;
+   the pulse made the render catch them at half opacity and read dim. */
 .live-dot { animation: m-live-pulse 2.2s sine-in-out infinite; }
 .live-pill { animation: m-live-border 2.6s sine-in-out infinite alternate; }
 .update-pill.busy .dot, .update-pill.checking .dot { animation: m-dot-pulse 0.7s sine-in-out infinite alternate; }
@@ -5987,7 +5994,7 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 	#tun-stop { flex: none; margin: 6dp auto 0 auto; height: 30dp; }
 	.hero-text { flex: none; margin-top: 6dp; }
 	#tun-stop.hidden + .hero-text { margin-top: 36dp; }
-	.hero-title { margin-top: 0; font-size: 27dp; line-height: 34dp; letter-spacing: -0.6dp; }
+	.hero-title { margin-top: 0; font-size: 27dp; line-height: 34dp; letter-spacing: 0.6dp; }
 	.hero-sub { margin-top: 2dp; font-size: 13dp; line-height: 20dp; }
 
 	/* Active route strip 346 x 68. */
@@ -6019,7 +6026,7 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 	#sponsor-card, .sponsor-card { position: relative; flex: none; width: 100%; height: 38dp; min-height: 38dp; padding: 0; gap: 0; border-radius: 19dp; background: rgba(8, 21, 39, 72%); }
 	#sponsor-card #sponsor-body { position: absolute; left: 9dp; top: 0; height: 38dp; width: auto; right: 150dp; padding: 0; gap: 9dp; align-items: center; background: transparent; border-width: 0; border-radius: 0; overflow: visible; }
 	#sponsor-card #sponsor-art { gap: 9dp; align-items: center; }
-	#sponsor-card .sponsor-logo { width: 22dp; height: 22dp; border-radius: 7dp; }
+	#sponsor-card .sponsor-logo { width: 22dp; height: 22dp; border-radius: 7dp; background: #6366f1; decorator: horizontal-gradient( #6366f1 #ec4899 ); border-color: rgba(255,255,255,25%); }
 	#sponsor-card .sponsor-star { width: 12dp; height: 12dp; }
 	#sponsor-card #sponsor-title { font-size: 12dp; font-weight: 650; line-height: 16dp; white-space: nowrap; }
 	#sponsor-card #sponsor-head { position: absolute; left: 196dp; right: 12dp; top: 0; width: auto; height: 38dp; align-items: center; justify-content: flex-end; gap: 4dp; }
@@ -6195,7 +6202,7 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 	#tun-stop-label { font-size: 11.5dp; }
 	.tun-stop-key { height: 18dp; padding: 0 6dp; border-radius: 9dp; font-size: 7.5dp; letter-spacing: 0.5dp; }
 
-	.hero-title { font-size: 26dp; line-height: 32dp; margin-top: 4dp; letter-spacing: -0.6dp; }
+	.hero-title { font-size: 26dp; line-height: 32dp; margin-top: 4dp; letter-spacing: 0.6dp; }
 	.hero-sub { font-size: 13dp; line-height: 18dp; margin-top: 2dp; }
 	#session-state, .state-pill { height: 28dp; padding: 0 12dp; }
 	.route-chip { height: 28dp; padding: 0 12dp; background: rgba(255,255,255,4%); font-size: 10dp; font-weight: 750; letter-spacing: 0.8dp; }

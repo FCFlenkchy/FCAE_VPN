@@ -216,7 +216,6 @@ void TickHint(Rml::ElementDocument* document, double now);
 // changes, not only when a document is first loaded.
 void RefreshBindings();
 void UpdateScrim(Rml::ElementDocument* document);
-void UpdateActivity(Rml::ElementDocument* document);
 
 // Defined with the rest of the page updates below; the click handler needs it.
 void UpdateHomeControls(Rml::ElementDocument* document);
@@ -237,7 +236,6 @@ void ScrollLogToTail(Rml::Element* panel);
 // changes, not only when a document is first loaded.
 void RefreshBindings();
 void UpdateScrim(Rml::ElementDocument* document);
-void UpdateActivity(Rml::ElementDocument* document);
 void UpdateLogFollow(Rml::ElementDocument* document);
 void ScrollLogToTail(Rml::Element* panel);
 
@@ -533,8 +531,11 @@ void NavCapsuleTick(Rml::ElementDocument* document, int page, const Rml::Vector2
     {
         state.viewport_w = viewport.x;
         state.viewport_h = viewport.y;
+        // A resize re-lays out in Context::Update(), which has not run yet:
+        // the boxes read here are the previous viewport's. Snap after the
+        // update instead of placing the capsule from stale geometry.
         if (state.phase == 0)
-            state.phase = 3;
+            state.phase = 4;
     }
     switch (state.phase)
     {
@@ -570,6 +571,16 @@ void NavCapsuleTick(Rml::ElementDocument* document, int page, const Rml::Vector2
 void NavCapsuleAfterUpdate()
 {
     NavCapsuleState& state = g_nav_capsule;
+    if (state.phase == 4 && state.capsule)
+    {
+        // Resized: the layout just ran, so the boxes are this viewport's.
+        if (const NavCapsuleSlot target = NavCapsuleGeometry(g_state.page); target.valid)
+        {
+            NavCapsuleSnap(target);
+            state.phase = 0;
+        }
+        return;
+    }
     if (state.phase != 1 || !state.capsule)
         return;
     if (const NavCapsuleSlot origin = NavCapsuleGeometry(state.pending_from); origin.valid)
@@ -1672,6 +1683,11 @@ public:
         if (document && pages[page] == document)
             return true;
         const int previous_page = document ? g_state.page : -1;
+        if (previous_page == 1 && page != 1)
+            // A mid-flight ease belongs to a document that is going behind
+            // the new one; restarting it on the next visit from the last
+            // written value, not from a stale ease.
+            ResetRateCounters();
         fx_last_location = ur_last_region = "\001";
         if (document)
         {
@@ -2101,16 +2117,6 @@ private:
     void WireSponsorControls()
     {
         sponsor_controls.clear();
-        if (Rml::Element* update = ById(document, "sponsor-update"))
-        {
-            update->AddEventListener("click", this);
-            sponsor_controls.push_back(update);
-        }
-        if (Rml::Element* refresh = ById(document, "sponsor-refresh"))
-        {
-            refresh->AddEventListener("click", this);
-            sponsor_controls.push_back(refresh);
-        }
         if (Rml::Element* audio = ById(document, "sponsor-audio"))
         {
             audio->AddEventListener("click", this);
@@ -2747,7 +2753,7 @@ private:
             while (hit && hit != control) hit = hit->GetParentNode();
             if (hit != control)
                 continue;
-            if (control->GetId() == "sponsor-update" || control->GetId() == "update-pill" || control->GetId() == "update-check")
+            if (control->GetId() == "update-pill" || control->GetId() == "update-check")
             {
                 // Read the same result the pill is displaying. Available and
                 // Failed open their dialog directly; Idle and Latest start a
@@ -2767,8 +2773,6 @@ private:
                 }
                 ui_request_redraw();
             }
-            else if (control->GetId() == "sponsor-refresh")
-                fcae_sponsor_refresh_manifest_now_async();
             else if (control->GetId() == "sponsor-cta" || control->GetId() == "sponsor-body")
                 ui_open_sponsor_link(control->GetId() == "sponsor-cta");
             else
@@ -5105,47 +5109,7 @@ void UpdateHome(Rml::ElementDocument* document)
         }
     }
 
-    UpdateActivity(document);
     UpdateSponsorCard(document);
-}
-
-// The four most recent log lines, on the Home page. Same source as the Logs
-// page: g_app's log ring, so the two never disagree.
-void UpdateActivity(Rml::ElementDocument* document)
-{
-    Rml::Element* list = ById(document, "activity");
-    if (!list)
-        return;
-
-    static uint64_t revision = ~0ull;
-    static std::vector<std::pair<int, std::string>> lines;
-    g_app.sync_logs(revision, lines);
-
-    static uint64_t rendered = ~0ull;
-    static Rml::ElementDocument* rendered_document = nullptr;
-    if (revision == rendered && rendered_document == document)
-        return;
-    rendered = revision;
-    rendered_document = document;
-
-    // Newest first, and only the last few: this is a glance, not the log.
-    Rml::String markup;
-    const int count = (int)lines.size();
-    for (int i = count - 1; i >= 0 && i >= count - 4; --i)
-    {
-        Rml::String escaped;
-        for (char c : lines[i].second)
-        {
-            if (c == '<') escaped += "&lt;";
-            else if (c == '>') escaped += "&gt;";
-            else if (c == '&') escaped += "&amp;";
-            else escaped += c;
-        }
-        markup += "<div class=\"activity-line\"><span class=\"activity-text\">";
-        markup += escaped;
-        markup += "</span></div>";
-    }
-    list->SetInnerRML(markup);
 }
 
 void UpdateLogFooter(Rml::ElementDocument* document, size_t total);
@@ -5317,14 +5281,23 @@ void UpdateLogs(Rml::ElementDocument* document, LogSelection* selection)
     if (previous_lines > 0 && !previous_tail.empty())
     {
         const size_t lookback = std::min<size_t>(std::min<size_t>(previous_lines, 16), lines.size());
+        // The previous tail is the only anchor, and it is not unique: a new
+        // line can carry the same text as the last written one (repeated
+        // heartbeats are the norm). Counting matches, not taking the first,
+        // keeps the ambiguity visible: two or more matches means the anchor
+        // may be a new line, so `appended` is unknown and the full rebuild
+        // below is the only correct write. A single match is unambiguous.
+        size_t matches = 0;
         for (size_t k = 1; k <= lookback; ++k)
         {
             if (lines[lines.size() - k].text == previous_tail)
             {
                 appended = k - 1;
-                break;
+                ++matches;
             }
         }
+        if (matches != 1)
+            appended = 0;
     }
     const size_t evicted = (appended > 0 && previous_lines + appended >= lines.size())
         ? previous_lines + appended - lines.size() : 0;
@@ -6062,6 +6035,18 @@ void Frame(double)
     if (ui_runtime_ready()) {
         ui_handoff_tick();
         ui_process_background_selection();
+        // The sponsor manifest refreshes on the engine's schedule, not on a
+        // button: the design's sponsor card has no refresh control, so the
+        // due check runs here, the same way the ImGui layer runs it.
+        static double s_sponsor_manifest_check = 0.0;
+        const double now = fcae_rmlui::Now();
+        if (now >= s_sponsor_manifest_check)
+        {
+            const uint64_t remaining = fcae_sponsor_manifest_refresh_remaining_secs();
+            if (remaining == 0)
+                fcae_sponsor_refresh_manifest_async();
+            s_sponsor_manifest_check = now + (remaining == 0 ? 60.0 : (double)remaining);
+        }
     }
     // The log's selection ends when the button comes up, wherever it came up:
     // a release outside the panel reaches no element here, so it cannot be
