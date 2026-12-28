@@ -959,6 +959,7 @@
 	<!-- Floating pill navigation dock -->
 	<div id="nav-frame" class="dock-wrap"></div>
 	<div id="nav" class="dock">
+		<div id="nav-capsule" class="nav-capsule" aria-hidden="true"></div>
 		<div class="nav-button selected" id="nav-settings" title="Settings" tab-index="auto"><span class="nav-icon nav-icon-settings"></span><span class="nav-label">Settings</span></div>
 		<div class="nav-button" id="nav-home" title="Home" tab-index="auto"><span class="nav-icon nav-icon-home"></span><span class="nav-label">Home</span></div>
 		<div class="nav-button last" id="nav-logs" title="Logs" tab-index="auto"><span class="nav-icon nav-icon-logs"></span><span class="nav-label">Logs</span></div>

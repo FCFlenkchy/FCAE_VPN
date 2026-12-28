@@ -49,6 +49,7 @@ extern "C" void fcae_ui_diagnostic(uint32_t event, uint32_t value);
 #include <cstring>
 #include <string>
 #include <set>
+#include <unordered_map>
 #include <atomic>
 #include <mutex>
 #include <thread>
@@ -75,6 +76,7 @@ namespace {
 class SettingsBinder;
 class TextCommitter;
 struct Binding;
+void ResetRateCounters();
 
 // The definitions are below Pages; these are the only members it calls.
 void BindDocument(Rml::ElementDocument* document, bool fresh);
@@ -115,6 +117,10 @@ bool g_hex_dragged = false;
 bool g_hex_tun_session = true;
 bool g_hex_spin = false;
 bool g_hex_drag_consumed = false;
+// Alternates press-a / press-b on every portal press: RmlUi only starts an
+// animation when the computed rule changes, so two identical keyframes let
+// each press replay the ripple even though the class was never removed.
+bool g_hex_press_phase = false;
 double g_hex_angle = 0.0;
 double g_hex_vel = 0.0;
 double g_hex_last_t = 0.0;
@@ -252,6 +258,126 @@ bool s_log_wheel = false;
 int s_log_wheel_frames = 0;
 void SyncLogFollow(Rml::ElementDocument* document);
 
+// ---------------------------------------------------------------------------
+// Element lookup cache.
+//
+// RmlUi resolves an id with a breadth-first walk of the whole document
+// (ElementUtilities::GetElementById builds a queue on every call) and a
+// selector by parsing it and recursing over the tree. The pages are large --
+// Settings alone declares 270 ids -- and the per-frame writers ask for the
+// same handful of elements sixty times a second, so every id and selector is
+// resolved once per document and remembered here. RmlUi keeps a cached page's
+// static elements alive for the life of the document, and everything C++
+// builds (protocol rows, account lists, log lines) carries data-* attributes
+// instead of ids, so a remembered pointer stays valid until the document is
+// reloaded. InvalidateDocumentLookup() runs at that moment and Close() drops
+// every slot.
+// ---------------------------------------------------------------------------
+uint64_t LookupHash(const char* text)
+{
+    uint64_t hash = 1469598103934665603ull;
+    for (const unsigned char* p = (const unsigned char*)text; *p; ++p) {
+        hash ^= *p;
+        hash *= 1099511628211ull;
+    }
+    return hash;
+}
+
+struct DocumentLookup
+{
+    Rml::ElementDocument* document = nullptr;
+    std::unordered_map<uint64_t, Rml::Element*> ids;
+    std::unordered_map<uint64_t, Rml::Element*> selectors;
+    std::vector<Rml::Element*> surfaces;
+    bool surfaces_resolved = false;
+
+    void Clear()
+    {
+        ids.clear();
+        selectors.clear();
+        surfaces.clear();
+        surfaces_resolved = false;
+    }
+};
+
+// The three cached pages, plus one spare while a page is being replaced.
+constexpr size_t kDocumentLookupSlots = 4;
+std::vector<DocumentLookup> g_document_lookups;
+
+DocumentLookup& LookupFor(Rml::ElementDocument* document)
+{
+    for (DocumentLookup& slot : g_document_lookups)
+        if (slot.document == document)
+            return slot;
+    if (g_document_lookups.size() >= kDocumentLookupSlots)
+        g_document_lookups.erase(g_document_lookups.begin());
+    g_document_lookups.emplace_back();
+    g_document_lookups.back().document = document;
+    return g_document_lookups.back();
+}
+
+void InvalidateDocumentLookup(Rml::ElementDocument* document)
+{
+    for (DocumentLookup& slot : g_document_lookups)
+        if (slot.document == document)
+            slot.Clear();
+}
+
+void ClearDocumentLookups()
+{
+    g_document_lookups.clear();
+}
+
+// A missing element is cached as nullptr: a page that does not carry an id
+// should not pay a full walk for it every frame either.
+Rml::Element* ById(Rml::ElementDocument* document, const char* id)
+{
+    if (!document || !id)
+        return nullptr;
+    DocumentLookup& lookup = LookupFor(document);
+    const uint64_t key = LookupHash(id);
+    const auto found = lookup.ids.find(key);
+    if (found != lookup.ids.end())
+        return found->second;
+    Rml::Element* element = document->GetElementById(id);
+    lookup.ids.emplace(key, element);
+    return element;
+}
+
+Rml::Element* ById(Rml::ElementDocument* document, const std::string& id)
+{
+    return ById(document, id.c_str());
+}
+
+Rml::Element* BySelector(Rml::ElementDocument* document, const char* selector)
+{
+    if (!document || !selector)
+        return nullptr;
+    DocumentLookup& lookup = LookupFor(document);
+    const uint64_t key = LookupHash(selector);
+    const auto found = lookup.selectors.find(key);
+    if (found != lookup.selectors.end())
+        return found->second;
+    Rml::Element* element = document->QuerySelector(selector);
+    lookup.selectors.emplace(key, element);
+    return element;
+}
+
+// The glass surfaces UpdateScrim() tints. Resolved once per document: the
+// selector used to be parsed and matched over the whole tree whenever the
+// wallpaper setting moved.
+const std::vector<Rml::Element*>& ScrimSurfaces(Rml::ElementDocument* document)
+{
+    DocumentLookup& lookup = LookupFor(document);
+    if (!lookup.surfaces_resolved) {
+        Rml::ElementList found;
+        document->QuerySelectorAll(found, ".card, #sponsor-card, #wedge, #log-panel");
+        lookup.surfaces.assign(found.begin(), found.end());
+        lookup.surfaces_resolved = true;
+    }
+    return lookup.surfaces;
+}
+
 const char* PageDocument(int page)
 {
     switch (page)
@@ -274,6 +400,183 @@ int NavPage(const Rml::Element* element)
     if (id == "nav-home") return 1;
     if (id == "nav-logs") return 2;
     return -1;
+}
+
+// ---------------------------------------------------------------------------
+// Bottom-dock selection capsule.
+//
+// Each tab document carries its own #nav-capsule drawn behind the buttons.
+// Switching tabs places it, without a transition, on the slot of the tab
+// being left and then glides it to the incoming tab's button with the
+// design's 320 ms quintic-out. Geometry is read from the buttons themselves,
+// so the dock stays exact at every width instead of hard-coding offsets.
+// ---------------------------------------------------------------------------
+struct NavCapsuleSlot
+{
+    bool valid = false;
+    float left = 0.0f, top = 0.0f, width = 0.0f, height = 0.0f;
+};
+
+struct NavCapsuleState
+{
+    Rml::ElementDocument* document = nullptr;
+    Rml::Element* capsule = nullptr;
+    Rml::Element* nav = nullptr;
+    int pending_from = -1;
+    // 0 synced - 1 waiting to place on the tab being left - 2 placed there,
+    // glide next tick - 3 place the target at once.
+    int phase = 0;
+    NavCapsuleSlot origin;
+    int viewport_w = -1, viewport_h = -1;
+};
+
+NavCapsuleState g_nav_capsule;
+
+void NavCapsuleReset()
+{
+    g_nav_capsule = NavCapsuleState{};
+}
+
+NavCapsuleSlot NavCapsuleGeometry(int page)
+{
+    NavCapsuleSlot slot;
+    if (!g_nav_capsule.document || !g_nav_capsule.nav || page < 0 || page > 2)
+        return slot;
+    const char* id = page == 0 ? "nav-settings" : page == 2 ? "nav-logs" : "nav-home";
+    Rml::Element* button = g_nav_capsule.document->GetElementById(id);
+    if (!button)
+        return slot;
+    const Rml::Vector2f size = button->GetBox().GetSize(Rml::BoxArea::Border);
+    if (!(size.x > 1.0f && size.y > 1.0f))
+        return slot;
+    const Rml::Vector2f nav_origin = g_nav_capsule.nav->GetAbsoluteOffset(Rml::BoxArea::Border);
+    const Rml::Vector2f button_origin = button->GetAbsoluteOffset(Rml::BoxArea::Border);
+    const Rml::Box& nav_box = g_nav_capsule.nav->GetBox();
+    // Absolute left/top resolve from the containing block's padding box.
+    slot.left = button_origin.x - nav_origin.x - nav_box.GetEdge(Rml::BoxArea::Border, Rml::BoxEdge::Left);
+    slot.top = button_origin.y - nav_origin.y - nav_box.GetEdge(Rml::BoxArea::Border, Rml::BoxEdge::Top);
+    slot.width = size.x;
+    slot.height = size.y;
+    slot.valid = true;
+    return slot;
+}
+
+// Layout properties set inline do not run CSS transitions (RmlUi starts those
+// on a definition change), so the capsule's motion is driven through RmlUi's
+// own property animation API: it interpolates left/width and keeps them laid
+// out each frame. A 10 ms constant animation is how a running glide is
+// cancelled when the capsule has to jump (tab switched mid-flight).
+void NavCapsuleSnap(const NavCapsuleSlot& slot)
+{
+    Rml::Element* capsule = g_nav_capsule.capsule;
+    if (!capsule || !slot.valid)
+        return;
+    capsule->SetClass("ready", true);
+    Rml::Property left(slot.left, Rml::Unit::PX);
+    Rml::Property width(slot.width, Rml::Unit::PX);
+    const Rml::Tween linear(Rml::Tween::Linear, Rml::Tween::Out);
+    capsule->Animate(Rml::PropertyId::Left, left, 0.01f, linear, 1, false, 0.0f, &left);
+    capsule->Animate(Rml::PropertyId::Width, width, 0.01f, linear, 1, false, 0.0f, &width);
+    capsule->SetProperty(Rml::PropertyId::Left, left);
+    capsule->SetProperty(Rml::PropertyId::Width, width);
+    capsule->SetProperty(Rml::PropertyId::Top, Rml::Property(slot.top, Rml::Unit::PX));
+    capsule->SetProperty(Rml::PropertyId::Height, Rml::Property(slot.height, Rml::Unit::PX));
+}
+
+void NavCapsuleGlide(const NavCapsuleSlot& from, const NavCapsuleSlot& to)
+{
+    Rml::Element* capsule = g_nav_capsule.capsule;
+    if (!capsule || !from.valid || !to.valid)
+        return;
+    capsule->SetClass("ready", true);
+    Rml::Property start_left(from.left, Rml::Unit::PX);
+    Rml::Property start_width(from.width, Rml::Unit::PX);
+    const Rml::Tween tween(Rml::Tween::Quintic, Rml::Tween::Out);
+    capsule->Animate(Rml::PropertyId::Left, Rml::Property(to.left, Rml::Unit::PX), 0.32f, tween, 1, false, 0.0f, &start_left);
+    capsule->Animate(Rml::PropertyId::Width, Rml::Property(to.width, Rml::Unit::PX), 0.32f, tween, 1, false, 0.0f, &start_width);
+    capsule->SetProperty(Rml::PropertyId::Top, Rml::Property(to.top, Rml::Unit::PX));
+    capsule->SetProperty(Rml::PropertyId::Height, Rml::Property(to.height, Rml::Unit::PX));
+}
+
+void NavCapsuleAdopt(Rml::ElementDocument* document)
+{
+    if (g_nav_capsule.document == document)
+        return;
+    NavCapsuleReset();
+    if (!document)
+        return;
+    g_nav_capsule.document = document;
+    g_nav_capsule.capsule = ById(document, "nav-capsule");
+    if (g_nav_capsule.capsule)
+        g_nav_capsule.nav = g_nav_capsule.capsule->GetParentNode();
+    g_nav_capsule.phase = 3;
+}
+
+void NavCapsuleOnShow(Rml::ElementDocument* document, int from_page, int page)
+{
+    NavCapsuleAdopt(document);
+    g_nav_capsule.pending_from = from_page;
+    g_nav_capsule.phase = (from_page >= 0 && from_page != page) ? 1 : 3;
+}
+
+// Before RmlUi's update: place the capsule. A cached document still has the
+// boxes of its last layout, so the origin is set in the frame of the switch
+// and the glide starts on the very next update.
+void NavCapsuleTick(Rml::ElementDocument* document, int page, const Rml::Vector2i& viewport)
+{
+    NavCapsuleAdopt(document);
+    NavCapsuleState& state = g_nav_capsule;
+    if (!document || !state.capsule || !state.nav)
+        return;
+    if (viewport.x != state.viewport_w || viewport.y != state.viewport_h)
+    {
+        state.viewport_w = viewport.x;
+        state.viewport_h = viewport.y;
+        if (state.phase == 0)
+            state.phase = 3;
+    }
+    switch (state.phase)
+    {
+    case 1:
+        if (const NavCapsuleSlot origin = NavCapsuleGeometry(state.pending_from); origin.valid)
+        {
+            NavCapsuleSnap(origin);
+            state.origin = origin;
+            state.phase = 2;
+        }
+        break;
+    case 2:
+        if (const NavCapsuleSlot target = NavCapsuleGeometry(page); target.valid)
+        {
+            NavCapsuleGlide(state.origin, target);
+            state.phase = 0;
+        }
+        break;
+    case 3:
+        if (const NavCapsuleSlot target = NavCapsuleGeometry(page); target.valid)
+        {
+            NavCapsuleSnap(target);
+            state.phase = 0;
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+// After the update: a freshly loaded document only has button boxes once
+// RmlUi has laid it out, so the origin slot is placed here on that first frame.
+void NavCapsuleAfterUpdate()
+{
+    NavCapsuleState& state = g_nav_capsule;
+    if (state.phase != 1 || !state.capsule)
+        return;
+    if (const NavCapsuleSlot origin = NavCapsuleGeometry(state.pending_from); origin.valid)
+    {
+        NavCapsuleSnap(origin);
+        state.origin = origin;
+        state.phase = 2;
+    }
 }
 
 // The document currently on screen. Pages keeps one parsed document per tab
@@ -299,7 +602,7 @@ public:
         g_app.auto_scroll = true;
         s_log_follow = true;
         s_log_wheel = false;
-        if (Rml::Element* panel = document->GetElementById("log-panel"))
+        if (Rml::Element* panel = ById(document, "log-panel"))
             ScrollLogToTail(panel);
         UpdateLogFollow(document);
         ui_request_redraw();
@@ -733,7 +1036,7 @@ public:
         // so checking the target itself keeps content presses from closing it.
         if (target && target->GetId() == "log-settings-overlay")
         {
-            if (Rml::Element* overlay = document->GetElementById("log-settings-overlay"))
+            if (Rml::Element* overlay = ById(document, "log-settings-overlay"))
                 overlay->SetClass("hidden", true);
             event.StopPropagation();
             ui_request_redraw();
@@ -752,7 +1055,7 @@ public:
         if (button->GetId() == "log-settings-open" || button->GetId() == "log-settings-close"
             || button->GetId() == "log-settings-done")
         {
-            if (Rml::Element* overlay = document->GetElementById("log-settings-overlay"))
+            if (Rml::Element* overlay = ById(document, "log-settings-overlay"))
                 overlay->SetClass("hidden", button->GetId() != "log-settings-open");
             event.StopPropagation();
             ui_request_redraw();
@@ -798,7 +1101,7 @@ public:
     {
         document_ = document;
         for (const char* id : { "background-preset", "background-images", "background-add" })
-            if (Rml::Element* element = document->GetElementById(id))
+            if (Rml::Element* element = ById(document, id))
                 element->AddEventListener(id == Rml::String("background-preset") ? "change" : "click", this);
     }
 
@@ -869,10 +1172,10 @@ private:
 class ConnectionErrorDialog : public Rml::EventListener {
 public:
     void Wire(Rml::ElementDocument* document) {
-        overlay = document->GetElementById("connection-error-overlay");
-        close = document->GetElementById("connection-error-close");
-        head_close = document->GetElementById("connection-error-x");
-        detail = document->GetElementById("connection-error-detail");
+        overlay = ById(document, "connection-error-overlay");
+        close = ById(document, "connection-error-close");
+        head_close = ById(document, "connection-error-x");
+        detail = ById(document, "connection-error-detail");
         visible = false;
         if (overlay) {
             overlay->AddEventListener("click", this);
@@ -921,15 +1224,15 @@ private:
 class UpdateDialog : public Rml::EventListener {
 public:
     void Wire(Rml::ElementDocument* document) {
-        overlay = document->GetElementById("update-overlay");
-        dialog = document->GetElementById("update-dialog");
-        title = document->GetElementById("update-dialog-title");
-        detail = document->GetElementById("update-dialog-detail");
-        raw = document->GetElementById("update-dialog-raw");
-        open_button = document->GetElementById("update-dialog-open");
-        retry_button = document->GetElementById("update-dialog-retry");
-        close_button = document->GetElementById("update-dialog-close");
-        head_close = document->GetElementById("update-dialog-x");
+        overlay = ById(document, "update-overlay");
+        dialog = ById(document, "update-dialog");
+        title = ById(document, "update-dialog-title");
+        detail = ById(document, "update-dialog-detail");
+        raw = ById(document, "update-dialog-raw");
+        open_button = ById(document, "update-dialog-open");
+        retry_button = ById(document, "update-dialog-retry");
+        close_button = ById(document, "update-dialog-close");
+        head_close = ById(document, "update-dialog-x");
         if (overlay) {
             overlay->AddEventListener("click", this);
             overlay->AddEventListener("keydown", this);
@@ -1091,7 +1394,7 @@ private:
 };
 
 void UpdateBrandColour(Rml::ElementDocument* document) {
-    Rml::Element* brand = document->GetElementById("app-name");
+    Rml::Element* brand = ById(document, "app-name");
     if (!brand) return;
     // Connection state is reported by the status panel, not by recolouring
     // the brand. Keep the header consistent with the ImGui layer.
@@ -1109,11 +1412,11 @@ class DestinationSettings : public Rml::EventListener {
     int editing = -1;
     std::string original;
     std::string get(const char* id) const {
-        auto* e=dynamic_cast<Rml::ElementFormControl*>(doc->GetElementById(id));
+        auto* e=dynamic_cast<Rml::ElementFormControl*>(ById(doc, id));
         return e ? e->GetValue().c_str() : "";
     }
     void set(const char* id, const std::string& value) {
-        if (auto* e=dynamic_cast<Rml::ElementFormControl*>(doc->GetElementById(id)))
+        if (auto* e=dynamic_cast<Rml::ElementFormControl*>(ById(doc, id)))
             if (e->GetValue() != value) e->SetValue(value);
     }
     static void write_text(Rml::Element* e, const std::string& text) {
@@ -1127,10 +1430,10 @@ class DestinationSettings : public Rml::EventListener {
         while(at<text.size()) { auto end=text.find('\n',at); if(end==std::string::npos)end=text.size(); out.push_back(text.substr(at,end-at)); at=end+1; }
         return out;
     }
-    void message(const std::string& value) { write_text(doc->GetElementById("destination-message"), escape(value)); }
-    void reset() { editing=-1; original.clear(); set("destination-target",""); set("destination-ports",""); if(auto* e=doc->GetElementById("destination-save"))e->SetInnerRML("<span>Add rule</span>"); if(auto* e=doc->GetElementById("destination-cancel"))e->SetClass("hidden",true); }
+    void message(const std::string& value) { write_text(ById(doc, "destination-message"), escape(value)); }
+    void reset() { editing=-1; original.clear(); set("destination-target",""); set("destination-ports",""); if(auto* e=ById(doc, "destination-save"))e->SetInnerRML("<span>Add rule</span>"); if(auto* e=ById(doc, "destination-cancel"))e->SetClass("hidden",true); }
     void draw() {
-        auto* list=doc->GetElementById("destination-rules"); if(!list)return;
+        auto* list=ById(doc, "destination-rules"); if(!list)return;
         std::string html; auto values=rows();
         for(size_t i=0;i<values.size();++i) {
             auto a=values[i].find('|'), b=a==std::string::npos?a:values[i].find('|',a+1), c=b==std::string::npos?b:values[i].find('|',b+1);
@@ -1151,10 +1454,10 @@ class DestinationSettings : public Rml::EventListener {
     }
 public:
     void Wire(Rml::ElementDocument* document) {
-        doc=document; editing=-1; original.clear(); if(!doc->GetElementById("destination-mode"))return;
+        doc=document; editing=-1; original.clear(); if(!ById(doc, "destination-mode"))return;
         set("destination-mode",std::to_string(g_app.destination_mode));
-        for(const char* id:{"destination-open","destination-close","destination-mode-save","destination-save","destination-cancel","destination-rules"}) if(auto* e=doc->GetElementById(id))e->AddEventListener("click",this);
-        if(auto* e=doc->GetElementById("destination-kind"))e->AddEventListener("change",this);
+        for(const char* id:{"destination-open","destination-close","destination-mode-save","destination-save","destination-cancel","destination-rules"}) if(auto* e=ById(doc, id))e->AddEventListener("click",this);
+        if(auto* e=ById(doc, "destination-kind"))e->AddEventListener("change",this);
         if(!fcae_destination_routing_available())message("Destination routing is unavailable in this build; Off remains available.");
         draw();
     }
@@ -1162,15 +1465,15 @@ public:
         auto* clicked=ev.GetTargetElement(); if(!clicked)return;
         auto id=clicked->GetId();
         if(id=="destination-kind") {
-            if(auto* row=doc->GetElementById("destination-target-row")) row->SetClass("hidden", get("destination-kind")=="port");
+            if(auto* row=ById(doc, "destination-target-row")) row->SetClass("hidden", get("destination-kind")=="port");
             return;
         }
         if(id=="destination-open") {
-            reset(); set("destination-mode",std::to_string(g_app.destination_mode)); if(auto* row=doc->GetElementById("destination-target-row"))row->SetClass("hidden",get("destination-kind")=="port"); draw();
+            reset(); set("destination-mode",std::to_string(g_app.destination_mode)); if(auto* row=ById(doc, "destination-target-row"))row->SetClass("hidden",get("destination-kind")=="port"); draw();
             message(fcae_destination_routing_available()?"":"Destination routing is unavailable in this build; Off remains available.");
-            doc->GetElementById("destination-overlay")->SetClass("hidden",false);
+            ById(doc, "destination-overlay")->SetClass("hidden",false);
         } else if(id=="destination-close") {
-            reset(); doc->GetElementById("destination-overlay")->SetClass("hidden",true);
+            reset(); ById(doc, "destination-overlay")->SetClass("hidden",true);
         } else if(id=="destination-mode-save") {
             const auto value=get("destination-mode"); int mode=value=="1"?1:value=="2"?2:0; int old=g_app.destination_mode;
             char error[1024]={};
@@ -1197,7 +1500,7 @@ public:
                 if(!fcae_destination_routing_available()){message("Destination routing is unavailable in this build.");break;}
                 int index=e->GetAttribute<int>(edit?"data-destination-edit":"data-destination-remove",-1);auto all=rows();if(index<0||(size_t)index>=all.size())break;
                 if(remove){all.erase(all.begin()+index);std::string next;for(auto& row:all)next+=row+"\n";snprintf(g_app.destination_rows,sizeof(g_app.destination_rows),"%s",next.c_str());ui_save_config();reset();message("Rule removed.");draw();}
-                else {auto row=all[(size_t)index];auto a=row.find('|'), b=a==std::string::npos?a:row.find('|',a+1), c=b==std::string::npos?b:row.find('|',b+1);if(c==std::string::npos){message("Invalid saved rule.");break;} editing=index;original=row;set("destination-kind",row.substr(0,a));set("destination-protocol",row.substr(a+1,b-a-1));set("destination-ports",row.substr(b+1,c-b-1));set("destination-target",row.substr(c+1));if(auto* save=doc->GetElementById("destination-save"))save->SetInnerRML("<span>Save rule</span>");if(auto* cancel=doc->GetElementById("destination-cancel"))cancel->SetClass("hidden",false);if(auto* target=doc->GetElementById("destination-target-row"))target->SetClass("hidden",get("destination-kind")=="port");message("");}
+                else {auto row=all[(size_t)index];auto a=row.find('|'), b=a==std::string::npos?a:row.find('|',a+1), c=b==std::string::npos?b:row.find('|',b+1);if(c==std::string::npos){message("Invalid saved rule.");break;} editing=index;original=row;set("destination-kind",row.substr(0,a));set("destination-protocol",row.substr(a+1,b-a-1));set("destination-ports",row.substr(b+1,c-b-1));set("destination-target",row.substr(c+1));if(auto* save=ById(doc, "destination-save"))save->SetInnerRML("<span>Save rule</span>");if(auto* cancel=ById(doc, "destination-cancel"))cancel->SetClass("hidden",false);if(auto* target=ById(doc, "destination-target-row"))target->SetClass("hidden",get("destination-kind")=="port");message("");}
                 break;
             }
         }
@@ -1346,6 +1649,7 @@ public:
         // Asking for the page that is already on screen changes nothing.
         if (document && pages[page] == document)
             return true;
+        const int previous_page = document ? g_state.page : -1;
         fx_last_location = ur_last_region = "\001";
         if (document)
         {
@@ -1358,7 +1662,7 @@ public:
                                    "destination-overlay", "app-route-overlay", "core-config-overlay",
                                    "fx-captcha-overlay", "fx-verify-overlay", "fx-login-overlay", "fx-overlay",
                                    "ur-verify-overlay", "ur-login-overlay", "ur-overlay"})
-                if (Rml::Element* overlay = document->GetElementById(id))
+                if (Rml::Element* overlay = ById(document, id))
                     overlay->SetClass("hidden", true);
             info_open = false;
             document->Hide();
@@ -1377,6 +1681,9 @@ public:
         if (!cached)
         {
             cached = context->LoadDocument(directory + "/" + PageDocument(page));
+            // A fresh document can land on the address the last closed one
+            // held; its elements are new, so nothing remembered may survive.
+            InvalidateDocumentLookup(cached);
             // These strings mirror what a cached document's selects already
             // hold. Clearing them on every visit made the first frame back
             // rebuild the whole Psiphon region list (hundreds of options) and
@@ -1399,6 +1706,7 @@ public:
         document->PushToBack();
         document->Show();
         g_active_document = document;
+        NavCapsuleOnShow(document, previous_page, page);
         document->SetClass("high-contrast", g_app.high_contrast);
         document->AddEventListener("keydown", &g_emoji_editor_keys, true);
         document->AddEventListener("keydown", &g_back_keys, true);
@@ -1422,22 +1730,22 @@ public:
         UpdateScrim(document);
         WireSettingsScroll();
         destination_settings.Wire(document);
-        for(const char* id:{"app-route-open","app-route-close","app-route-apply","app-route-refresh","app-route-add","app-route-list","app-route-tile","app-route-widgets"})if(auto* e=document->GetElementById(id))e->AddEventListener("click",this);
+        for(const char* id:{"app-route-open","app-route-close","app-route-apply","app-route-refresh","app-route-add","app-route-list","app-route-tile","app-route-widgets"})if(auto* e=ById(document, id))e->AddEventListener("click",this);
 #if defined(FCAE_IOS) || defined(__IPHONE_OS_VERSION_MIN_REQUIRED)
-        if(auto* e=document->GetElementById("app-route-manual"))e->SetClass("hidden",false);
+        if(auto* e=ById(document, "app-route-manual"))e->SetClass("hidden",false);
 #endif
-        for(const char* id:{"fx-open","fx-close","fx-add","fx-signup","fx-continue","fx-captcha-continue","fx-login-cancel","fx-verify-cancel","fx-captcha-close","fx-location-save","fx-login","fx-verify","fx-resend","fx-cancel-verification","fx-captcha-submit","fx-accounts"})if(auto* e=document->GetElementById(id))e->AddEventListener("click",this);
+        for(const char* id:{"fx-open","fx-close","fx-add","fx-signup","fx-continue","fx-captcha-continue","fx-login-cancel","fx-verify-cancel","fx-captcha-close","fx-location-save","fx-login","fx-verify","fx-resend","fx-cancel-verification","fx-captcha-submit","fx-accounts"})if(auto* e=ById(document, id))e->AddEventListener("click",this);
         for (const char* id : {"ur-open","ur-close","ur-save","ur-refresh","ur-add","ur-signup","ur-continue","ur-login-cancel","ur-verify-cancel","ur-login","ur-code-login","ur-verify","ur-resend","ur-accounts"})
-            if(auto* e=document->GetElementById(id))e->AddEventListener("click",this);
-        if (auto* save=document->GetElementById("firefox-relay-save")) {
+            if(auto* e=ById(document, id))e->AddEventListener("click",this);
+        if (auto* save=ById(document, "firefox-relay-save")) {
             save->AddEventListener("click",this);
             std::string value;
             if (ui_firefox_relay_get(value)) {
-                if(auto* input=dynamic_cast<Rml::ElementFormControl*>(document->GetElementById("firefox-relay-url")))input->SetValue(value);
-            } else if(auto* message=document->GetElementById("firefox-relay-message")) message->SetInnerRML("Could not load the relay URL.");
+                if(auto* input=dynamic_cast<Rml::ElementFormControl*>(ById(document, "firefox-relay-url")))input->SetValue(value);
+            } else if(auto* message=ById(document, "firefox-relay-message")) message->SetInnerRML("Could not load the relay URL.");
         }
         for (const char* id : {"core-config-open", "core-config-close", "core-test-all", "core-config-list", "core-config-overlay", "core-tab-saved", "core-tab-listeners", "core-add", "core-editor-save", "core-editor-cancel", "core-paste", "core-import", "core-import-submit", "core-import-cancel", "core-group-save", "core-group-remove", "core-group-confirm-remove", "core-group-confirm-cancel"})
-            if (Rml::Element* e = document->GetElementById(id)) e->AddEventListener("click", this);
+            if (Rml::Element* e = ById(document, id)) e->AddEventListener("click", this);
         return true;
     }
 
@@ -1447,27 +1755,27 @@ public:
 
     void SetCorePage(const char* page) {
         for (const char* id : {"core-test-all", "core-add", "core-paste", "core-import"})
-            if (auto* e=document->GetElementById(id)) e->SetClass("hidden", Rml::String(page)!="core-library-page");
+            if (auto* e=ById(document, id)) e->SetClass("hidden", Rml::String(page)!="core-library-page");
         for (const char* id : {"core-library-page", "core-listeners-page", "core-editor-page", "core-import-page"})
-            if (auto* e=document->GetElementById(id)) e->SetClass("hidden", Rml::String(id)!=page);
-        if (auto* e=document->GetElementById("core-tab-saved")) e->SetClass("selected", Rml::String(page)=="core-library-page");
-        if (auto* e=document->GetElementById("core-tab-listeners")) e->SetClass("selected", Rml::String(page)=="core-listeners-page");
+            if (auto* e=ById(document, id)) e->SetClass("hidden", Rml::String(id)!=page);
+        if (auto* e=ById(document, "core-tab-saved")) e->SetClass("selected", Rml::String(page)=="core-library-page");
+        if (auto* e=ById(document, "core-tab-listeners")) e->SetClass("selected", Rml::String(page)=="core-listeners-page");
     }
     void OpenCoreEditor(int row) {
         core_editor_row=row;
         core_editor_original = row >= 0 && (size_t)row < g_app.core_configs.size() ? g_app.core_configs[(size_t)row] : AppState::CoreConfigEntry{};
         auto set=[&](const char* id, const std::string& value) {
-            if (auto* e=dynamic_cast<Rml::ElementFormControl*>(document->GetElementById(id))) e->SetValue(value);
+            if (auto* e=dynamic_cast<Rml::ElementFormControl*>(ById(document, id))) e->SetValue(value);
         };
         set("core-editor-name", core_editor_original.name);
         set("core-editor-backend", std::to_string(core_editor_original.backend));
         set("core-editor-text", core_editor_original.text);
-        if (auto* e=document->GetElementById("core-editor-error")) e->SetInnerRML("");
+        if (auto* e=ById(document, "core-editor-error")) e->SetInnerRML("");
         SetCorePage("core-editor-page");
     }
     void SaveCoreEditor() {
         auto get=[&](const char* id) -> std::string {
-            auto* e=dynamic_cast<Rml::ElementFormControl*>(document->GetElementById(id));
+            auto* e=dynamic_cast<Rml::ElementFormControl*>(ById(document, id));
             return e ? std::string(e->GetValue().c_str()) : std::string();
         };
         std::string error;
@@ -1485,7 +1793,7 @@ public:
         }
         Rml::String safe;
         for (char c : error) { if (c=='&') safe+="&amp;"; else if (c=='<') safe+="&lt;"; else if (c=='>') safe+="&gt;"; else safe+=c; }
-        if (auto* e=document->GetElementById("core-editor-error")) e->SetInnerRML(safe);
+        if (auto* e=ById(document, "core-editor-error")) e->SetInnerRML(safe);
     }
     // Key by group name rather than row index: removing an earlier group must
     // never transfer its expanded state to a different subscription.
@@ -1499,12 +1807,12 @@ public:
         core_group_original=row>=0 && (size_t)row<g_app.core_groups.size() ? g_app.core_groups[(size_t)row] : AppState::CoreGroupEntry{};
         for (const auto& field : {std::pair<const char*,std::string>{"core-import-url",core_group_original.url},
                                   {"core-import-name",core_group_original.name}})
-            if (auto* e=dynamic_cast<Rml::ElementFormControl*>(document->GetElementById(field.first))) e->SetValue(field.second);
-        if (auto* e=document->GetElementById("core-import-error")) e->SetInnerRML("");
-        if (auto* e=document->GetElementById("core-group-confirm")) e->SetClass("hidden",true);
+            if (auto* e=dynamic_cast<Rml::ElementFormControl*>(ById(document, field.first))) e->SetValue(field.second);
+        if (auto* e=ById(document, "core-import-error")) e->SetInnerRML("");
+        if (auto* e=ById(document, "core-group-confirm")) e->SetClass("hidden",true);
         for (const char* id : {"core-group-save","core-group-remove"})
-            if (auto* e=document->GetElementById(id)) e->SetClass("hidden",row<0);
-        if (auto* e=document->GetElementById("core-import-submit")) e->SetInnerRML(row<0?"<span>Import</span>":"<span>Refresh</span>");
+            if (auto* e=ById(document, id)) e->SetClass("hidden",row<0);
+        if (auto* e=ById(document, "core-import-submit")) e->SetInnerRML(row<0?"<span>Import</span>":"<span>Refresh</span>");
         SetCorePage("core-import-page");
     }
     bool CoreGroupUnchanged() const {
@@ -1515,14 +1823,14 @@ public:
     void GroupError(const std::string& error) {
         Rml::String safe;
         for (char c:error) { if(c=='&') safe+="&amp;"; else if(c=='<') safe+="&lt;"; else if(c=='>') safe+="&gt;"; else safe+=c; }
-        if (auto* e=document->GetElementById("core-import-error")) e->SetInnerRML(safe);
+        if (auto* e=ById(document, "core-import-error")) e->SetInnerRML(safe);
     }
 
     void SyncCoreTests() {
         if (!document) return;
         ui_core_import_tick();
-        auto* overlay = document->GetElementById("core-config-overlay");
-        auto* list = document->GetElementById("core-config-list");
+        auto* overlay = ById(document, "core-config-overlay");
+        auto* list = ById(document, "core-config-list");
         if (!overlay || !list || overlay->IsClassSet("hidden")) return;
         for (auto it=expanded_core_groups.begin(); it!=expanded_core_groups.end();) {
             const bool still_exists=std::any_of(g_app.core_groups.begin(),g_app.core_groups.end(),
@@ -1595,7 +1903,7 @@ public:
         }
         if (markup.empty()) markup = "<div class=\"dialog-hint\">No configs found.</div>";
         if (list->GetInnerRML()!=markup) list->SetInnerRML(markup);
-        if (auto* status=document->GetElementById("core-test-status")) {
+        if (auto* status=ById(document, "core-test-status")) {
             // No "Testing..." here either: a running batch greys its own
             // buttons (see test_gated below), and a line of text saying the same
             // thing a second time is what this replaces. What is left is the
@@ -1605,7 +1913,7 @@ public:
             for (char ch : value) { if (ch=='&') escaped+="&amp;"; else if (ch=='<') escaped+="&lt;"; else if (ch=='>') escaped+="&gt;"; else escaped+=ch; }
             value = escaped;
             if (status->GetInnerRML()!=value) status->SetInnerRML(value);
-            auto* library=document->GetElementById("core-library-page");
+            auto* library=ById(document, "core-library-page");
             status->SetClass("hidden", value.empty() || !library || library->IsClassSet("hidden"));
         }
     }
@@ -1620,27 +1928,27 @@ public:
 
     void SyncAppRouting() {
         if(!document)return;
-        auto* overlay=document->GetElementById("app-route-overlay");
+        auto* overlay=ById(document, "app-route-overlay");
         if(!overlay||overlay->IsClassSet("hidden"))return;
         auto state=ui_app_routing_snapshot();
         auto esc=[](const std::string& v){std::string o;for(char c:v){if(c=='&')o+="&amp;";else if(c=='<')o+="&lt;";else if(c=='>')o+="&gt;";else o+=c;}return o;};
-        if(auto* draft=document->GetElementById("app-route-draft")) draft->SetClass("hidden", !state.draft_only);
-        if(auto* controls=document->GetElementById("app-route-android"))controls->SetClass("hidden",!state.android_controls);
-        if(auto* e=document->GetElementById("app-route-tile"))e->SetInnerRML(state.tile?"<span>Quick Settings tile: On</span>":"<span>Quick Settings tile: Off</span>");
-        if(auto* e=document->GetElementById("app-route-widgets"))e->SetInnerRML(state.widgets?"<span>Home-screen widgets: On</span>":"<span>Home-screen widgets: Off</span>");
-        if(auto* mode=dynamic_cast<Rml::ElementFormControl*>(document->GetElementById("app-route-mode")))if(app_route_last_mode!=state.mode){mode->SetValue(std::to_string(state.mode));app_route_last_mode=state.mode;}
-        if(auto* message=document->GetElementById("app-route-message")){std::string text=state.loading?"Loading applications...":!state.loaded?"Loading saved policy...":!state.editable?"App routing enforcement is unavailable on this platform.":state.message;auto safe=esc(text);if(message->GetInnerRML()!=safe)message->SetInnerRML(safe);}
-        auto* input=dynamic_cast<Rml::ElementFormControl*>(document->GetElementById("app-route-search"));std::string query=input?input->GetValue().c_str():"";for(char& c:query)if(c>='A'&&c<='Z')c+='a'-'A';
+        if(auto* draft=ById(document, "app-route-draft")) draft->SetClass("hidden", !state.draft_only);
+        if(auto* controls=ById(document, "app-route-android"))controls->SetClass("hidden",!state.android_controls);
+        if(auto* e=ById(document, "app-route-tile"))e->SetInnerRML(state.tile?"<span>Quick Settings tile: On</span>":"<span>Quick Settings tile: Off</span>");
+        if(auto* e=ById(document, "app-route-widgets"))e->SetInnerRML(state.widgets?"<span>Home-screen widgets: On</span>":"<span>Home-screen widgets: Off</span>");
+        if(auto* mode=dynamic_cast<Rml::ElementFormControl*>(ById(document, "app-route-mode")))if(app_route_last_mode!=state.mode){mode->SetValue(std::to_string(state.mode));app_route_last_mode=state.mode;}
+        if(auto* message=ById(document, "app-route-message")){std::string text=state.loading?"Loading applications...":!state.loaded?"Loading saved policy...":!state.editable?"App routing enforcement is unavailable on this platform.":state.message;auto safe=esc(text);if(message->GetInnerRML()!=safe)message->SetInnerRML(safe);}
+        auto* input=dynamic_cast<Rml::ElementFormControl*>(ById(document, "app-route-search"));std::string query=input?input->GetValue().c_str():"";for(char& c:query)if(c>='A'&&c<='Z')c+='a'-'A';
         std::string html;size_t shown=0;std::vector<std::string> ids(state.apps.size());
         for(size_t i=0;i<state.apps.size();++i){const auto& app=state.apps[i];std::string key=app.search+"\n"+app.id;for(char& c:key)if(c>='A'&&c<='Z')c+='a'-'A';if(!query.empty()&&key.find(query)==std::string::npos)continue;if(shown++>=200)break;ids[i]=app.id;html+="<div class=\"ur-account\"><span>"+esc(app.label.empty()?app.id:app.label)+"</span><button data-app-toggle=\""+std::to_string(i)+"\""+(state.editable?"":" disabled=\"disabled\"")+"><span>"+(app.selected?"Selected":"Select")+"</span></button></div>";}
         if(shown>200)html+="<span class=\"dialog-hint\">More results: refine your search.</span>";
         if(html.empty()&&!state.loading)html="<span class=\"dialog-hint\">No matching apps.</span>";
-        if(auto* list=document->GetElementById("app-route-list"))if(list->GetInnerRML()!=html){list->SetInnerRML(html);app_route_rendered_ids=std::move(ids);}
+        if(auto* list=ById(document, "app-route-list"))if(list->GetInnerRML()!=html){list->SetInnerRML(html);app_route_rendered_ids=std::move(ids);}
     }
 
     void SyncPsiphonRegions() {
         if(!document) return;
-        if (auto* select=dynamic_cast<Rml::ElementFormControlSelect*>(document->GetElementById("psiphon-regions"))) {
+        if (auto* select=dynamic_cast<Rml::ElementFormControlSelect*>(ById(document, "psiphon-regions"))) {
                 std::string html;
                 const auto escape=[](const std::string& value) { std::string result; for(char c:value) {
                     if(c=='&')result+="&amp;"; else if(c=='<')result+="&lt;"; else if(c=='>')result+="&gt;";
@@ -1659,46 +1967,46 @@ public:
 
     void SyncFirefox() {
         if(!document)return;
-        auto* overlay=document->GetElementById("fx-overlay");
+        auto* overlay=ById(document, "fx-overlay");
         if(!overlay||overlay->IsClassSet("hidden"))return;
         auto state=ui_firefox_snapshot();
         auto esc=[](const std::string& v){std::string o;for(char c:v){if(c=='&')o+="&amp;";else if(c=='<')o+="&lt;";else if(c=='>')o+="&gt;";else if(c=='\"')o+="&quot;";else o+=c;}return o;};
         if(fx_auth_waiting && !state.busy) {
-            if(state.verification || state.unblock){document->GetElementById("fx-login-overlay")->SetClass("hidden",true);document->GetElementById("fx-verify-overlay")->SetClass("hidden",false);}
-            else if(state.completed){document->GetElementById("fx-login-overlay")->SetClass("hidden",true);document->GetElementById("fx-verify-overlay")->SetClass("hidden",true);}
+            if(state.verification || state.unblock){ById(document, "fx-login-overlay")->SetClass("hidden",true);ById(document, "fx-verify-overlay")->SetClass("hidden",false);}
+            else if(state.completed){ById(document, "fx-login-overlay")->SetClass("hidden",true);ById(document, "fx-verify-overlay")->SetClass("hidden",true);}
             fx_auth_waiting=false;
         }
-        if(auto* e=document->GetElementById("fx-continue"))e->SetClass("hidden",!state.verification&&!state.unblock);
-        if(auto* e=document->GetElementById("fx-captcha-continue"))e->SetClass("hidden",!state.captcha);
-        for(const char* id:{"fx-status","fx-login-status","fx-verify-status","fx-captcha-status"})if(auto* e=document->GetElementById(id)){auto text=esc(state.busy?"Working...":state.status);if(e->GetInnerRML()!=text)e->SetInnerRML(text);}
-        if(auto* e=document->GetElementById("fx-code"))e->SetClass("hidden",state.email_link);
-        if(auto* e=document->GetElementById("fx-resend"))e->SetClass("hidden",state.email_link||state.totp);
-        if(auto* e=document->GetElementById("fx-verify-help"))e->SetInnerRML(state.email_link?"Open the confirmation link emailed by Mozilla, then continue.":state.totp?"Enter the code from your authenticator app.":state.unblock?"Enter the unblock code Mozilla emailed you.":"Enter the verification code Mozilla emailed you.");
-        if(auto* accounts=document->GetElementById("fx-accounts")){
+        if(auto* e=ById(document, "fx-continue"))e->SetClass("hidden",!state.verification&&!state.unblock);
+        if(auto* e=ById(document, "fx-captcha-continue"))e->SetClass("hidden",!state.captcha);
+        for(const char* id:{"fx-status","fx-login-status","fx-verify-status","fx-captcha-status"})if(auto* e=ById(document, id)){auto text=esc(state.busy?"Working...":state.status);if(e->GetInnerRML()!=text)e->SetInnerRML(text);}
+        if(auto* e=ById(document, "fx-code"))e->SetClass("hidden",state.email_link);
+        if(auto* e=ById(document, "fx-resend"))e->SetClass("hidden",state.email_link||state.totp);
+        if(auto* e=ById(document, "fx-verify-help"))e->SetInnerRML(state.email_link?"Open the confirmation link emailed by Mozilla, then continue.":state.totp?"Enter the code from your authenticator app.":state.unblock?"Enter the unblock code Mozilla emailed you.":"Enter the verification code Mozilla emailed you.");
+        if(auto* accounts=ById(document, "fx-accounts")){
             std::string html;std::vector<std::string> ids;for(size_t i=0;i<state.accounts.size();++i){const auto& a=state.accounts[i];ids.push_back(a.id);html+="<div class=\"ur-account\"><span>"+esc(a.email.empty()?a.id:a.email)+"</span><div class=\"dialog-hint\">Usage: "+esc(a.usage.empty()?"Unavailable":a.usage)+"</div> ";html+=a.id==state.selected?"<span>Selected</span> ":"<button data-fx-select=\""+std::to_string(i)+"\"><span>Use</span></button> ";html+="<button data-fx-remove=\""+std::to_string(i)+"\"><span>Remove</span></button></div>";}if(html.empty())html="<span class=\"dialog-hint\">No saved Firefox accounts.</span>";if(accounts->GetInnerRML()!=html){accounts->SetInnerRML(html);fx_rendered_ids=std::move(ids);}
         }
-        if(auto* location=dynamic_cast<Rml::ElementFormControlSelect*>(document->GetElementById("fx-location"))){std::string html;for(const auto& item:state.locations)html+="<option value=\""+esc(item.first)+"\">"+esc(RegionUi::display(item.first,item.second))+"</option>";if(!state.location.empty() && std::none_of(state.locations.begin(),state.locations.end(),[&](const auto& item){return item.first==state.location;}))html+="<option value=\""+esc(state.location)+"\">"+esc(state.location)+" (saved location)</option>";if(html.empty())html="<option value=\"\">Auto</option>";if(fx_location_html!=html){location->RemoveAll();location->SetInnerRML(html);fx_location_html=html;fx_last_location="\001";}if(fx_last_location!=state.location){location->SetValue(state.location);fx_last_location=state.location;}}
-        auto* captcha=document->GetElementById("fx-captcha-overlay");if(state.captcha && state.captcha!=fx_dismissed_captcha){captcha->SetClass("hidden",false);if(auto* image=document->GetElementById("fx-captcha-image")){std::string html="<img src=\"fcae://firefox-captcha-"+std::to_string(state.captcha)+"\" />";if(image->GetInnerRML()!=html)image->SetInnerRML(html);}}else captcha->SetClass("hidden",true);
+        if(auto* location=dynamic_cast<Rml::ElementFormControlSelect*>(ById(document, "fx-location"))){std::string html;for(const auto& item:state.locations)html+="<option value=\""+esc(item.first)+"\">"+esc(RegionUi::display(item.first,item.second))+"</option>";if(!state.location.empty() && std::none_of(state.locations.begin(),state.locations.end(),[&](const auto& item){return item.first==state.location;}))html+="<option value=\""+esc(state.location)+"\">"+esc(state.location)+" (saved location)</option>";if(html.empty())html="<option value=\"\">Auto</option>";if(fx_location_html!=html){location->RemoveAll();location->SetInnerRML(html);fx_location_html=html;fx_last_location="\001";}if(fx_last_location!=state.location){location->SetValue(state.location);fx_last_location=state.location;}}
+        auto* captcha=ById(document, "fx-captcha-overlay");if(state.captcha && state.captcha!=fx_dismissed_captcha){captcha->SetClass("hidden",false);if(auto* image=ById(document, "fx-captcha-image")){std::string html="<img src=\"fcae://firefox-captcha-"+std::to_string(state.captcha)+"\" />";if(image->GetInnerRML()!=html)image->SetInnerRML(html);}}else captcha->SetClass("hidden",true);
     }
 
     void SyncUr() {
-        auto* overlay=document ? document->GetElementById("ur-overlay") : nullptr;
+        auto* overlay=document ? ById(document, "ur-overlay") : nullptr;
         if(!overlay || overlay->IsClassSet("hidden")) return;
         const auto state=ui_ur_snapshot();
         if(ur_auth_waiting && !state.busy) {
-            if(state.verify) {document->GetElementById("ur-login-overlay")->SetClass("hidden",true);document->GetElementById("ur-verify-overlay")->SetClass("hidden",false);ur_auth_waiting=false;}
-            else if(state.status=="Done.") {document->GetElementById("ur-login-overlay")->SetClass("hidden",true);document->GetElementById("ur-verify-overlay")->SetClass("hidden",true);ur_auth_waiting=false;}
+            if(state.verify) {ById(document, "ur-login-overlay")->SetClass("hidden",true);ById(document, "ur-verify-overlay")->SetClass("hidden",false);ur_auth_waiting=false;}
+            else if(state.status=="Done.") {ById(document, "ur-login-overlay")->SetClass("hidden",true);ById(document, "ur-verify-overlay")->SetClass("hidden",true);ur_auth_waiting=false;}
             else ur_auth_waiting=false;
         }
         auto esc=[](const std::string& value){std::string out; for(char c:value){if(c=='&')out+="&amp;";else if(c=='<')out+="&lt;";else if(c=='>')out+="&gt;";else if(c=='\"')out+="&quot;";else out+=c;}return out;};
-        if(auto* e=document->GetElementById("ur-continue"))e->SetClass("hidden",!state.verify);
-        if(auto* status=document->GetElementById("ur-status")) {
+        if(auto* e=ById(document, "ur-continue"))e->SetClass("hidden",!state.verify);
+        if(auto* status=ById(document, "ur-status")) {
             std::string text=state.busy?"Working...":state.status;
             if(state.verify) text += " Enter the email verification code.";
             const auto safe=esc(text); if(status->GetInnerRML()!=safe)status->SetInnerRML(safe);
         }
-        for(const char* id:{"ur-login-status","ur-verify-status"})if(auto* status=document->GetElementById(id)){const auto text=esc(state.busy?"Working...":state.status);if(status->GetInnerRML()!=text)status->SetInnerRML(text);}
-        if(auto* accounts=document->GetElementById("ur-accounts")) {
+        for(const char* id:{"ur-login-status","ur-verify-status"})if(auto* status=ById(document, id)){const auto text=esc(state.busy?"Working...":state.status);if(status->GetInnerRML()!=text)status->SetInnerRML(text);}
+        if(auto* accounts=ById(document, "ur-accounts")) {
             std::string html; std::vector<std::string> ids;
             for(size_t i=0;i<state.accounts.size();++i) {
                 const auto& account=state.accounts[i]; ids.push_back(account.id); bool selected=account.id==state.selected;
@@ -1709,7 +2017,7 @@ public:
             if(html.empty())html="<span class=\"dialog-hint\">No accounts saved.</span>";
             if(accounts->GetInnerRML()!=html){accounts->SetInnerRML(html);ur_rendered_ids=std::move(ids);}
         }
-        if(auto* region=dynamic_cast<Rml::ElementFormControlSelect*>(document->GetElementById("ur-region"))) {
+        if(auto* region=dynamic_cast<Rml::ElementFormControlSelect*>(ById(document, "ur-region"))) {
             std::string html="<option value=\"\">Auto</option>";
             for(const auto& item:state.regions)if(!item.first.empty())html+="<option value=\""+esc(item.first)+"\">"+esc(RegionUi::display(item.first,item.second))+"</option>";
             if(!state.region.empty() && std::none_of(state.regions.begin(),state.regions.end(),[&](const auto& item){return item.first==state.region;}))
@@ -1718,12 +2026,12 @@ public:
             if(ur_last_region!=state.region) {region->SetValue(state.region);ur_last_region=state.region;}
         }
         if(ur_last_transport!=state.transport) {
-            if(auto* tr=dynamic_cast<Rml::ElementFormControl*>(document->GetElementById("ur-transport"))) {
+            if(auto* tr=dynamic_cast<Rml::ElementFormControl*>(ById(document, "ur-transport"))) {
                 const char* modes[]={"auto","h1","h3","dns","dnspump"};tr->SetValue(modes[std::clamp(state.transport,0,4)]);
             }
             ur_last_transport=state.transport;
         }
-        for(const char* id:{"ur-save","ur-refresh","ur-login","ur-code-login","ur-verify","ur-resend"})if(auto* button=document->GetElementById(id)) {
+        for(const char* id:{"ur-save","ur-refresh","ur-login","ur-code-login","ur-verify","ur-resend"})if(auto* button=ById(document, id)) {
             if(state.busy)button->SetAttribute("disabled","disabled");else button->RemoveAttribute("disabled");
         }
     }
@@ -1733,6 +2041,8 @@ public:
     void Close()
     {
         log_selection.Collect(nullptr);
+        NavCapsuleReset();
+        ResetRateCounters();
         ResetSettingsBindings();
         for (Rml::ElementDocument*& cached : pages)
         {
@@ -1744,6 +2054,7 @@ public:
         }
         document = nullptr;
         g_active_document = nullptr;
+        ClearDocumentLookups();
         nav_order.clear();
     }
 
@@ -1768,35 +2079,35 @@ private:
     void WireSponsorControls()
     {
         sponsor_controls.clear();
-        if (Rml::Element* update = document->GetElementById("sponsor-update"))
+        if (Rml::Element* update = ById(document, "sponsor-update"))
         {
             update->AddEventListener("click", this);
             sponsor_controls.push_back(update);
         }
-        if (Rml::Element* refresh = document->GetElementById("sponsor-refresh"))
+        if (Rml::Element* refresh = ById(document, "sponsor-refresh"))
         {
             refresh->AddEventListener("click", this);
             sponsor_controls.push_back(refresh);
         }
-        if (Rml::Element* audio = document->GetElementById("sponsor-audio"))
+        if (Rml::Element* audio = ById(document, "sponsor-audio"))
         {
             audio->AddEventListener("click", this);
             sponsor_controls.push_back(audio);
         }
         for (const char* id : { "sponsor-cta", "sponsor-body" }) {
-            if (Rml::Element* control = document->GetElementById(id)) {
+            if (Rml::Element* control = ById(document, id)) {
                 control->AddEventListener("click", this);
                 sponsor_controls.push_back(control);
             }
         }
         // The pill beside the numbers is a button too.
-        if (Rml::Element* pill = document->GetElementById("update-pill"))
+        if (Rml::Element* pill = ById(document, "update-pill"))
         {
             pill->AddEventListener("click", this);
             sponsor_controls.push_back(pill);
         }
         // Settings -> Connection -> "Check for updates" runs the same check.
-        if (Rml::Element* check = document->GetElementById("update-check"))
+        if (Rml::Element* check = ById(document, "update-check"))
         {
             check->AddEventListener("click", this);
             sponsor_controls.push_back(check);
@@ -1810,7 +2121,7 @@ private:
     void WireLogFooter()
     {
         log_jump_button = nullptr;
-        log_jump_button = document->GetElementById("log-jump");
+        log_jump_button = ById(document, "log-jump");
         if (log_jump_button)
             log_jump_button->AddEventListener("click", &log_jump);
         // The wheel listener goes on with the other log controls, because the
@@ -1818,7 +2129,7 @@ private:
         // Both names, because a window sends `mousescroll` (that is the event
         // Context::ProcessMouseWheel fires) while a test or a page-level handler
         // sends `wheel`; the log cares about the gesture, not its spelling.
-        if (Rml::Element* panel = document->GetElementById("log-panel"))
+        if (Rml::Element* panel = ById(document, "log-panel"))
         {
             panel->AddEventListener("wheel", &log_action);
             panel->AddEventListener("mousescroll", &log_action);
@@ -1827,13 +2138,13 @@ private:
         // nothing else on the panel listens for it: the selection listener
         // ignores a press that starts on the mark, so the two gestures cannot
         // both claim one press.
-        if (Rml::Element* panel = document->GetElementById("log-panel"))
+        if (Rml::Element* panel = ById(document, "log-panel"))
             panel->AddEventListener("click", &log_action);
         log_actions.clear();
         for (const char* id : { "log-clear", "log-copy", "auto-scroll",
                                 "log-settings-open", "log-settings-close", "log-settings-overlay",
                                 "log-settings-done" })
-            if (Rml::Element* button = document->GetElementById(id))
+            if (Rml::Element* button = ById(document, id))
             {
                 button->AddEventListener("click", &log_action);
                 log_actions.push_back(button);
@@ -1857,12 +2168,12 @@ private:
     {
         for (const char* field_id : { "mode-combo" })
         {
-            Rml::Element* menu = document->GetElementById(MenuIdFor(field_id));
+            Rml::Element* menu = ById(document, MenuIdFor(field_id));
             if (!menu)
                 continue;
             const bool open = (Rml::String(field_id) == id);
             menu->SetClass("hidden", !open);
-            if (Rml::Element* field = document->GetElementById(field_id))
+            if (Rml::Element* field = ById(document, field_id))
                 field->SetClass("open", open);
             if (!open)
                 continue;
@@ -1891,7 +2202,7 @@ private:
 
     void UpdateSponsorAudio()
     {
-        if (Rml::Element* audio = document->GetElementById("sponsor-audio"))
+        if (Rml::Element* audio = ById(document, "sponsor-audio"))
         {
             const bool enabled = fcae_sponsor_audio_enabled();
             audio->SetClass("on", enabled);
@@ -1904,7 +2215,7 @@ private:
     void WireHomeControls()
     {
         for (const char* id : { "exit-ip-refresh" })
-            if (Rml::Element* button = document->GetElementById(id))
+            if (Rml::Element* button = ById(document, id))
                 button->AddEventListener("click", &g_exit_ip_refresh);
 
         // The hero's hexagon: one control for the whole session. Its click
@@ -1917,13 +2228,13 @@ private:
         g_hex_drag_consumed = false;
         g_hex_angle = 0.0;
         g_hex_vel = 0.0;
-        if (Rml::Element* hex = document->GetElementById("connect-hex"))
+        if (Rml::Element* hex = ById(document, "connect-hex"))
         {
             hex->AddEventListener("click", this);
             hex->AddEventListener("keydown", this);
             control_elements.push_back(hex);
         }
-        if (Rml::Element* stop_hex = document->GetElementById("tun-stop"))
+        if (Rml::Element* stop_hex = ById(document, "tun-stop"))
         {
             stop_hex->AddEventListener("click", this);
             document->AddEventListener("mousedown", this);
@@ -1938,7 +2249,7 @@ private:
         // goes nowhere at all.
         combos.clear();
         for (const char* id : { "protocol-button", "route-card", "mode-combo" })
-            if (Rml::Element* element = document->GetElementById(id))
+            if (Rml::Element* element = ById(document, id))
             {
                 element->AddEventListener("click", this);
                 combos.push_back(element);
@@ -1946,11 +2257,11 @@ private:
         for (const char* id : { "transport-overlay", "transport-dialog", "transport-close",
                                 "transport-done", "chain-add", "chain-list", "protocol-list",
                                 "mode-combo", "mode-menu" })
-            if (Rml::Element* element = document->GetElementById(id))
+            if (Rml::Element* element = ById(document, id))
                 element->AddEventListener("click", this);
-        if (auto* list = document->GetElementById("protocol-list"))
+        if (auto* list = ById(document, "protocol-list"))
             list->AddEventListener("keydown", this);
-        transport_overlay = document->GetElementById("transport-overlay");
+        transport_overlay = ById(document, "transport-overlay");
         transport_open = false;
         // The dialog starts hidden in the markup; ShowTransportDialog(true)
         // builds its rows the moment it is opened. Rebuilding them on every
@@ -1967,24 +2278,24 @@ private:
     /// page a person looks at could not answer "what port is my SOCKS proxy on".
     void WireConnectionInfo()
     {
-        info_button = document->GetElementById("connection-info");
+        info_button = ById(document, "connection-info");
         if (info_button)
             info_button->AddEventListener("click", this);
-        info_close = document->GetElementById("info-close");
+        info_close = ById(document, "info-close");
         if (info_close)
             info_close->AddEventListener("click", this);
-        info_copy_button = document->GetElementById("info-copy");
+        info_copy_button = ById(document, "info-copy");
         if (info_copy_button)
             info_copy_button->AddEventListener("click", this);
-        info_logs_button = document->GetElementById("info-logs");
+        info_logs_button = ById(document, "info-logs");
         if (info_logs_button)
             info_logs_button->AddEventListener("click", this);
-        info_close_footer = document->GetElementById("info-close-footer");
+        info_close_footer = ById(document, "info-close-footer");
         if (info_close_footer)
             info_close_footer->AddEventListener("click", this);
         // The scrim closes the dialog too: a panel that covers the page and
         // cannot be dismissed by pressing beside it is a trap on a small window.
-        info_overlay = document->GetElementById("info-overlay");
+        info_overlay = ById(document, "info-overlay");
         if (info_overlay)
             info_overlay->AddEventListener("click", this);
         UpdateConnectionInfo(document, info_open);
@@ -1992,17 +2303,17 @@ private:
 
     void WireSettingsScroll()
     {
-        scroll_viewport = document->GetElementById("settings");
-        if (auto* category = document->GetElementById("settings-category")) category->AddEventListener("change", this);
-        if (auto* section = document->GetElementById("aether-section")) section->AddEventListener("change", this);
-        if (auto* provider = document->GetElementById("core-provider")) provider->AddEventListener("change", this);
+        scroll_viewport = ById(document, "settings");
+        if (auto* category = ById(document, "settings-category")) category->AddEventListener("change", this);
+        if (auto* section = ById(document, "aether-section")) section->AddEventListener("change", this);
+        if (auto* provider = ById(document, "core-provider")) provider->AddEventListener("change", this);
         // The visible sidebar tabs, Aether chips and Core provider tabs are
         // plain elements: they only change the hidden selects when their click
         // reaches ProcessEvent, and the selects themselves are off-screen on
         // desktop and in the horizontal chip rows.
         for (const char* prefix : { "subnav-", "achip-", "core-provider-" })
             for (int i = 0; i < 8; ++i)
-                if (auto* element = document->GetElementById(std::string(prefix) + std::to_string(i)))
+                if (auto* element = ById(document, std::string(prefix) + std::to_string(i)))
                     element->AddEventListener("click", this);
         UpdateSettingsNavigation();
     }
@@ -2010,9 +2321,9 @@ private:
     void UpdateSettingsNavigation()
     {
         if (!document) return;
-        auto* category = dynamic_cast<Rml::ElementFormControl*>(document->GetElementById("settings-category"));
-        auto* section = dynamic_cast<Rml::ElementFormControl*>(document->GetElementById("aether-section"));
-        auto* provider_select = dynamic_cast<Rml::ElementFormControl*>(document->GetElementById("core-provider"));
+        auto* category = dynamic_cast<Rml::ElementFormControl*>(ById(document, "settings-category"));
+        auto* section = dynamic_cast<Rml::ElementFormControl*>(ById(document, "aether-section"));
+        auto* provider_select = dynamic_cast<Rml::ElementFormControl*>(ById(document, "core-provider"));
         if (!category || !section) return;
         const int selected = std::atoi(category->GetValue().c_str());
         const int subsection = std::atoi(section->GetValue().c_str());
@@ -2020,21 +2331,21 @@ private:
         const bool core_selected = selected == 4;
         // The provider tabs and the Aether section chips live under the Core
         // section: the tabs only when Core is open, the chips only for Aether.
-        if (auto* nav = document->GetElementById("core-navigation")) nav->SetClass("hidden", !core_selected);
-        if (auto* nav = document->GetElementById("aether-navigation")) nav->SetClass("hidden", !(core_selected && provider == 0));
+        if (auto* nav = ById(document, "core-navigation")) nav->SetClass("hidden", !core_selected);
+        if (auto* nav = ById(document, "aether-navigation")) nav->SetClass("hidden", !(core_selected && provider == 0));
         for (int i = 0; i < 7; ++i)
-            if (auto* element = document->GetElementById("settings-" + std::to_string(i))) element->SetClass("hidden", i != selected);
+            if (auto* element = ById(document, "settings-" + std::to_string(i))) element->SetClass("hidden", i != selected);
         for (int i = 0; i < 7; ++i)
-            if (auto* element = document->GetElementById("subnav-" + std::to_string(i)))
+            if (auto* element = ById(document, "subnav-" + std::to_string(i)))
                 element->SetClass("selected", i == selected);
         for (int i = 0; i < 5; ++i)
-            if (auto* element = document->GetElementById("core-provider-" + std::to_string(i)))
+            if (auto* element = ById(document, "core-provider-" + std::to_string(i)))
                 element->SetClass("selected", i == provider);
         for (int i = 0; i < 5; ++i)
-            if (auto* element = document->GetElementById("core-panel-" + std::to_string(i)))
+            if (auto* element = ById(document, "core-panel-" + std::to_string(i)))
                 element->SetClass("hidden", !core_selected || i != provider);
         for (int i = 0; i < 6; ++i)
-            if (auto* element = document->GetElementById("achip-" + std::to_string(i))) element->SetClass("selected", i == subsection);
+            if (auto* element = ById(document, "achip-" + std::to_string(i))) element->SetClass("selected", i == subsection);
         // The Zero Trust card lives in the Aether grid's right column so the
         // default view matches the approved layout. Its own chip focuses it
         // alone instead of hiding the grid that contains it.
@@ -2042,17 +2353,17 @@ private:
         for (int i = 0; i < 6; ++i)
         {
             if (i == 0 || i == 3) continue;
-            if (auto* element = document->GetElementById("aether-" + std::to_string(i)))
+            if (auto* element = ById(document, "aether-" + std::to_string(i)))
                 element->SetClass("hidden", i != subsection);
         }
-        if (auto* group = document->GetElementById("aether-0"))
+        if (auto* group = ById(document, "aether-0"))
         {
             group->SetClass("hidden", subsection != 0 && !zero_focus);
             group->SetClass("zero-focus", zero_focus);
         }
-        if (auto* zero = document->GetElementById("aether-3"))
+        if (auto* zero = ById(document, "aether-3"))
             zero->SetClass("hidden", !(subsection == 0 || zero_focus));
-        if (auto* sub = document->QuerySelector(".page-head .page-sub")) {
+        if (auto* sub = BySelector(document, ".page-head .page-sub")) {
             static const char* const page_subs[7] = {
                 "Appearance — changes apply instantly.",
                 "Connection — how FCAE reaches the internet.",
@@ -2087,6 +2398,11 @@ private:
             g_hex_down = true;
             g_hex_dragged = false;
             g_hex_drag_consumed = false;
+            // The ripple runs from the press class rather than :active, which
+            // RmlUi drops on mouse-up -- half-way through the 620 ms ring.
+            g_hex_press_phase = !g_hex_press_phase;
+            hex->SetClass("press-a", !g_hex_press_phase);
+            hex->SetClass("press-b", g_hex_press_phase);
             g_hex_vel = 0.0;
             g_hex_last_t = fcae_rmlui::Now();
             g_hex_cx = hex->GetAbsoluteLeft() + hex->GetBox().GetSize().x * 0.5f;
@@ -2124,7 +2440,7 @@ private:
             g_hex_angle += d * 180.0 / kPi;
             if (dt > 0.001 && dt < 0.25)
                 g_hex_vel = g_hex_vel * 0.5 + (d * 180.0 / kPi) / dt * 0.5;
-            if (Rml::Element* shape = document->GetElementById("hex-shape"))
+            if (Rml::Element* shape = ById(document, "hex-shape"))
             {
                 char buf[48];
                 std::snprintf(buf, sizeof(buf), "rotate(%.1fdeg)", g_hex_angle);
@@ -2173,7 +2489,7 @@ private:
             if (is_sub || is_chip || is_core) {
                 const int index = std::atoi(tid.c_str() + (is_sub ? 7 : is_chip ? 6 : 14));
                 const char* select_id = is_sub ? "settings-category" : is_chip ? "aether-section" : "core-provider";
-                auto* select = dynamic_cast<Rml::ElementFormControl*>(document->GetElementById(select_id));
+                auto* select = dynamic_cast<Rml::ElementFormControl*>(ById(document, select_id));
                 if (select) {
                     select->SetValue(std::to_string(index));
                     UpdateSettingsNavigation();
@@ -2218,7 +2534,7 @@ private:
                     // rule for both inputs, and it is the row, not a span on it.
                     Rml::Dictionary params;
                     target->DispatchEvent("click", params);
-                    if (auto* list = document->GetElementById("protocol-list")) {
+                    if (auto* list = ById(document, "protocol-list")) {
                         const Rml::String selector = "[data-transport='" + Rml::String(std::to_string(value)) + "']";
                         if (auto* updated = list->QuerySelector(selector)) updated->Focus();
                     }
@@ -2237,9 +2553,9 @@ private:
         }
 
         Rml::Element* clicked = event.GetTargetElement();
-        if(clicked && document->GetElementById("app-route-overlay")) {
-            auto id=clicked->GetId();auto* overlay=document->GetElementById("app-route-overlay");
-            auto get=[&](const char* key){auto* e=dynamic_cast<Rml::ElementFormControl*>(document->GetElementById(key));return e?std::string(e->GetValue().c_str()):std::string();};
+        if(clicked && ById(document, "app-route-overlay")) {
+            auto id=clicked->GetId();auto* overlay=ById(document, "app-route-overlay");
+            auto get=[&](const char* key){auto* e=dynamic_cast<Rml::ElementFormControl*>(ById(document, key));return e?std::string(e->GetValue().c_str()):std::string();};
             if(id=="app-route-open"){overlay->SetClass("hidden",false);app_route_last_mode=-1;ui_app_routing_open();SyncAppRouting();event.StopPropagation();return;}
             if(id=="app-route-close"){overlay->SetClass("hidden",true);event.StopPropagation();return;}
             if(id=="app-route-refresh"){ui_app_routing_open();event.StopPropagation();return;}
@@ -2248,18 +2564,18 @@ private:
             else if(id=="app-route-add")ok=ui_app_routing_add(get("app-route-id"));
             else if(id=="app-route-tile"||id=="app-route-widgets"){auto state=ui_app_routing_snapshot();ok=ui_app_routing_android_control(id=="app-route-tile",id=="app-route-tile"?!state.tile:!state.widgets);}
             else {attempted=false;for(auto* e=clicked;e && e->GetId()!="app-route-list";e=e->GetParentNode()){if(!e->HasAttribute("data-app-toggle"))continue;int index=e->GetAttribute<int>("data-app-toggle",-1);attempted=true;if(index>=0&&(size_t)index<app_route_rendered_ids.size()&&!app_route_rendered_ids[(size_t)index].empty())ok=ui_app_routing_toggle(app_route_rendered_ids[(size_t)index]);break;}}
-            if(attempted){if(!ok)if(auto* message=document->GetElementById("app-route-message"))message->SetInnerRML("Unable to change app routing. Check platform availability.");event.StopPropagation();return;}
+            if(attempted){if(!ok)if(auto* message=ById(document, "app-route-message"))message->SetInnerRML("Unable to change app routing. Check platform availability.");event.StopPropagation();return;}
         }
-        if(clicked && document->GetElementById("fx-overlay")) {
-            auto id=clicked->GetId();auto* overlay=document->GetElementById("fx-overlay");
-            auto get=[&](const char* key){auto* e=dynamic_cast<Rml::ElementFormControl*>(document->GetElementById(key));return e?std::string(e->GetValue().c_str()):std::string();};
-            auto clear=[&](const char* key){if(auto* e=dynamic_cast<Rml::ElementFormControl*>(document->GetElementById(key)))e->SetValue("");};
+        if(clicked && ById(document, "fx-overlay")) {
+            auto id=clicked->GetId();auto* overlay=ById(document, "fx-overlay");
+            auto get=[&](const char* key){auto* e=dynamic_cast<Rml::ElementFormControl*>(ById(document, key));return e?std::string(e->GetValue().c_str()):std::string();};
+            auto clear=[&](const char* key){if(auto* e=dynamic_cast<Rml::ElementFormControl*>(ById(document, key)))e->SetValue("");};
             if(id=="fx-signup"){ui_open_account_signup(true);event.StopPropagation();return;}
             if(id=="fx-open"){overlay->SetClass("hidden",false);fx_last_location="\001";ui_firefox_command("load");SyncFirefox();event.StopPropagation();return;}
             if(id=="fx-close"){clear("fx-password");clear("fx-code");overlay->SetClass("hidden",true);event.StopPropagation();return;}
             if(id=="fx-captcha-continue"){fx_dismissed_captcha=0;SyncFirefox();event.StopPropagation();return;}
-            if(id=="fx-add" || id=="fx-continue"){auto state=ui_firefox_snapshot();if(id=="fx-add" || state.verification || state.unblock)document->GetElementById(id=="fx-add"?"fx-login-overlay":"fx-verify-overlay")->SetClass("hidden",false);event.StopPropagation();return;}
-            if(id=="fx-login-cancel"||id=="fx-verify-cancel"||id=="fx-captcha-close"){fx_auth_waiting=false;if(id=="fx-captcha-close")fx_dismissed_captcha=ui_firefox_snapshot().captcha;else ui_firefox_command("clear-secrets");clear("fx-password");clear("fx-code");clear("fx-captcha-answer");document->GetElementById(id=="fx-login-cancel"?"fx-login-overlay":id=="fx-verify-cancel"?"fx-verify-overlay":"fx-captcha-overlay")->SetClass("hidden",true);event.StopPropagation();return;}
+            if(id=="fx-add" || id=="fx-continue"){auto state=ui_firefox_snapshot();if(id=="fx-add" || state.verification || state.unblock)ById(document, id=="fx-add"?"fx-login-overlay":"fx-verify-overlay")->SetClass("hidden",false);event.StopPropagation();return;}
+            if(id=="fx-login-cancel"||id=="fx-verify-cancel"||id=="fx-captcha-close"){fx_auth_waiting=false;if(id=="fx-captcha-close")fx_dismissed_captcha=ui_firefox_snapshot().captcha;else ui_firefox_command("clear-secrets");clear("fx-password");clear("fx-code");clear("fx-captcha-answer");ById(document, id=="fx-login-cancel"?"fx-login-overlay":id=="fx-verify-cancel"?"fx-verify-overlay":"fx-captcha-overlay")->SetClass("hidden",true);event.StopPropagation();return;}
             bool attempted=true,ok=false;
             if(id=="fx-location-save")ok=ui_firefox_command("location",get("fx-location"));
             else if(id=="fx-login"){ok=ui_firefox_command("login",get("fx-email"),get("fx-password"));clear("fx-password");}
@@ -2270,14 +2586,14 @@ private:
             else {attempted=false;for(auto* e=clicked;e && e->GetId()!="fx-accounts";e=e->GetParentNode()){bool sel=e->HasAttribute("data-fx-select"),rem=e->HasAttribute("data-fx-remove");if(!sel&&!rem)continue;int index=e->GetAttribute<int>(sel?"data-fx-select":"data-fx-remove",-1);attempted=true;if(index>=0 && (size_t)index<fx_rendered_ids.size())ok=ui_firefox_command(sel?"select":"remove",fx_rendered_ids[(size_t)index]);break;}}
             if(attempted){if(ok&&(id=="fx-login"||id=="fx-verify"||id=="fx-cancel-verification"))fx_auth_waiting=true;if(!ok)ui_firefox_feedback("Cannot start request; check the fields or wait for the current operation.");event.StopPropagation();return;}
         }
-        if(clicked && document->GetElementById("ur-overlay")) {
-            const auto id=clicked->GetId(); auto* overlay=document->GetElementById("ur-overlay");
-            auto get=[&](const char* key){auto* input=dynamic_cast<Rml::ElementFormControl*>(document->GetElementById(key));return input?std::string(input->GetValue().c_str()):std::string();};
-            auto clear=[&](const char* key){if(auto* input=dynamic_cast<Rml::ElementFormControl*>(document->GetElementById(key)))input->SetValue("");};
+        if(clicked && ById(document, "ur-overlay")) {
+            const auto id=clicked->GetId(); auto* overlay=ById(document, "ur-overlay");
+            auto get=[&](const char* key){auto* input=dynamic_cast<Rml::ElementFormControl*>(ById(document, key));return input?std::string(input->GetValue().c_str()):std::string();};
+            auto clear=[&](const char* key){if(auto* input=dynamic_cast<Rml::ElementFormControl*>(ById(document, key)))input->SetValue("");};
             if(id=="ur-signup"){ui_open_account_signup(false);event.StopPropagation();return;}
             if(id=="ur-open") {overlay->SetClass("hidden",false);ur_last_transport=-1;ur_last_region="\001";ui_ur_command("load");SyncUr();event.StopPropagation();return;}
-            if(id=="ur-add" || id=="ur-continue") {if(id=="ur-add" || ui_ur_snapshot().verify)document->GetElementById(id=="ur-add"?"ur-login-overlay":"ur-verify-overlay")->SetClass("hidden",false);event.StopPropagation();return;}
-            if(id=="ur-login-cancel" || id=="ur-verify-cancel") {ur_auth_waiting=false;clear("ur-password");clear("ur-code");clear("ur-auth-code");document->GetElementById(id=="ur-login-cancel"?"ur-login-overlay":"ur-verify-overlay")->SetClass("hidden",true);event.StopPropagation();return;}
+            if(id=="ur-add" || id=="ur-continue") {if(id=="ur-add" || ui_ur_snapshot().verify)ById(document, id=="ur-add"?"ur-login-overlay":"ur-verify-overlay")->SetClass("hidden",false);event.StopPropagation();return;}
+            if(id=="ur-login-cancel" || id=="ur-verify-cancel") {ur_auth_waiting=false;clear("ur-password");clear("ur-code");clear("ur-auth-code");ById(document, id=="ur-login-cancel"?"ur-login-overlay":"ur-verify-overlay")->SetClass("hidden",true);event.StopPropagation();return;}
             if(id=="ur-close") {clear("ur-password");clear("ur-code");clear("ur-auth-code");overlay->SetClass("hidden",true);event.StopPropagation();return;}
             bool attempted=true,ok=false;
             if(id=="ur-save")ok=ui_ur_command("save",get("ur-region"),get("ur-transport"));
@@ -2295,15 +2611,15 @@ private:
             if(attempted){if(ok && (id=="ur-login" || id=="ur-code-login" || id=="ur-verify"))ur_auth_waiting=true;if(!ok)ui_ur_feedback("Cannot start request. Check the fields or wait for the current request.");event.StopPropagation();return;}
         }
         if(clicked && clicked->GetId()=="firefox-relay-save") {
-            auto* input=dynamic_cast<Rml::ElementFormControl*>(document->GetElementById("firefox-relay-url"));
-            auto* message=document->GetElementById("firefox-relay-message");
+            auto* input=dynamic_cast<Rml::ElementFormControl*>(ById(document, "firefox-relay-url"));
+            auto* message=ById(document, "firefox-relay-message");
             const bool ok=input && ui_firefox_relay_set(input->GetValue().c_str());
             if(message) message->SetInnerRML(ok?"Relay URL saved.":"Could not save the relay URL. Use a valid HTTP or HTTPS URL.");
             event.StopPropagation(); return;
         }
-        if (clicked && document->GetElementById("core-config-overlay")) {
+        if (clicked && ById(document, "core-config-overlay")) {
             const auto id = clicked->GetId();
-            auto* overlay=document->GetElementById("core-config-overlay");
+            auto* overlay=ById(document, "core-config-overlay");
             if (id == "core-config-open") { overlay->SetClass("hidden", false); SetCorePage("core-library-page"); SyncCoreTests(); event.StopPropagation(); return; }
             if (id == "core-tab-saved" || id == "core-editor-cancel" || id == "core-import-cancel") { SetCorePage("core-library-page"); event.StopPropagation(); return; }
             if (id == "core-tab-listeners") { SetCorePage("core-listeners-page"); event.StopPropagation(); return; }
@@ -2311,7 +2627,7 @@ private:
             if (id == "core-import") { OpenCoreGroup(-1); event.StopPropagation(); return; }
             if (id == "core-paste") { ui_core_import_text(fcae_rmlui::ReadClipboard()); event.StopPropagation(); return; }
             if (id == "core-import-submit" || id == "core-group-save") {
-                auto get=[&](const char* key) { auto* e=dynamic_cast<Rml::ElementFormControl*>(document->GetElementById(key)); return e ? std::string(e->GetValue().c_str()) : std::string(); };
+                auto get=[&](const char* key) { auto* e=dynamic_cast<Rml::ElementFormControl*>(ById(document, key)); return e ? std::string(e->GetValue().c_str()) : std::string(); };
                 std::string error;
                 bool ok=false;
                 if (core_group_row>=0 && !CoreGroupUnchanged()) error="The group changed; reopen the editor.";
@@ -2320,8 +2636,8 @@ private:
                 if (ok) SetCorePage("core-library-page"); else GroupError(error);
                 event.StopPropagation(); return;
             }
-            if (id=="core-group-remove") { if(auto* e=document->GetElementById("core-group-confirm")) e->SetClass("hidden",false); event.StopPropagation(); return; }
-            if (id=="core-group-confirm-cancel") { if(auto* e=document->GetElementById("core-group-confirm")) e->SetClass("hidden",true); event.StopPropagation(); return; }
+            if (id=="core-group-remove") { if(auto* e=ById(document, "core-group-confirm")) e->SetClass("hidden",false); event.StopPropagation(); return; }
+            if (id=="core-group-confirm-cancel") { if(auto* e=ById(document, "core-group-confirm")) e->SetClass("hidden",true); event.StopPropagation(); return; }
             if (id=="core-group-confirm-remove") {
                 std::string error;
                 if (!CoreGroupUnchanged()) error="The group changed; reopen the editor.";
@@ -2535,7 +2851,7 @@ private:
                     if (index >= 0 && (size_t)index < g_app.core_groups.size() && ui_core_test_group(index)) {
                         const auto& group = g_app.core_groups[(size_t)index];
                         s_protocol_groups_open.insert(group.url + "\n" + group.name);
-                        auto* list = document->GetElementById("protocol-list");
+                        auto* list = ById(document, "protocol-list");
                         const float scroll = list ? list->GetScrollTop() : 0;
                         BuildProtocolMenu(document); if (list) list->SetScrollTop(scroll);
                     }
@@ -2548,7 +2864,7 @@ private:
                         const std::string key = group.url + "\n" + group.name;
                         auto it = s_protocol_groups_open.find(key);
                         if (it == s_protocol_groups_open.end()) s_protocol_groups_open.insert(key); else s_protocol_groups_open.erase(it);
-                        auto* list = document->GetElementById("protocol-list");
+                        auto* list = ById(document, "protocol-list");
                         const float scroll = list ? list->GetScrollTop() : 0;
                         BuildProtocolMenu(document); if (list) list->SetScrollTop(scroll);
                     }
@@ -2578,7 +2894,7 @@ private:
                 ShowMenu(menu_open);
                 // Rebuilding the cards must not jump back to Auto when the
                 // chosen route is farther down the scrollable list.
-                auto* list = document->GetElementById("protocol-list");
+                auto* list = ById(document, "protocol-list");
                 const float scroll = list ? list->GetScrollTop() : 0.0f;
                 BuildTransportDialog(document);
                 if (list) list->SetScrollTop(scroll);
@@ -2689,7 +3005,7 @@ private:
                 event.StopPropagation();
                 return;
             }
-            if (Rml::Element* stop_hex = document->GetElementById("tun-stop"))
+            if (Rml::Element* stop_hex = ById(document, "tun-stop"))
             {
                 Rml::Element* h2 = clicked;
                 while (h2 && h2 != stop_hex) h2 = h2->GetParentNode();
@@ -2779,7 +3095,7 @@ public:
                                "ur-verify-overlay", "ur-login-overlay", "ur-overlay",
                                "app-route-overlay", "core-config-overlay", "destination-overlay",
                                "transport-overlay", "info-overlay", "log-settings-overlay"})
-            if (Rml::Element* element = document->GetElementById(id))
+            if (Rml::Element* element = ById(document, id))
                 if (!element->IsClassSet("hidden")) return true;
         return false;
     }
@@ -2810,9 +3126,9 @@ public:
         };
         for (const auto& entry : table)
         {
-            Rml::Element* overlay = document->GetElementById(entry.overlay);
+            Rml::Element* overlay = ById(document, entry.overlay);
             if (!overlay || overlay->IsClassSet("hidden")) continue;
-            if (Rml::Element* close = document->GetElementById(entry.close))
+            if (Rml::Element* close = ById(document, entry.close))
             {
                 Rml::Dictionary params;
                 close->DispatchEvent("click", params);
@@ -3277,17 +3593,19 @@ void BindDocument(Rml::ElementDocument* document, bool fresh)
     // their elements and their cached geometry, and bumping this on every tab
     // switch made every per-document cache keyed on it (the sponsor card, for
     // one) rewrite layout-forcing properties the moment the page returned.
-    if (fresh)
-        ++g_document_generation;
     if (fresh) {
-        if (Rml::Element* version = document->GetElementById("app-version")) {
+        ++g_document_generation;
+        InvalidateDocumentLookup(document);
+    }
+    if (fresh) {
+        if (Rml::Element* version = ById(document, "app-version")) {
             Rml::String text = "v";
             text += fcae_display_version();
             version->SetInnerRML(text);
         }
     }
     if (fresh) {
-        if (auto* selector = dynamic_cast<Rml::ElementFormControlSelect*>(document->GetElementById("tun-engine-select"))) {
+        if (auto* selector = dynamic_cast<Rml::ElementFormControlSelect*>(ById(document, "tun-engine-select"))) {
             selector->RemoveAll();
             const uint32_t count = fcae_tun_engine_count();
             for (uint32_t i = 0; i < count; ++i) {
@@ -3321,13 +3639,6 @@ void BindDocument(Rml::ElementDocument* document, bool fresh)
 //
 // The pages show numbers the engine reports, so the values are refreshed every
 // frame rather than baked into the markup.
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-// Throughput history.
-//
-// A sparkline needs history, and the engine only reports the current rate. One
-// sample per second is kept in a fixed ring: no allocation per frame, and the
-// chart keeps its shape while the page is not visible.
 // ---------------------------------------------------------------------------
 // The connect circle and the tunnel button under it. Both are drawn in one
 // colour, so the only thing that changes between states is the word and the
@@ -3402,13 +3713,13 @@ void UpdateExitIpCard(Rml::ElementDocument* document)
         && !g_app.show_disconnected_real_ip;
     const bool has_cached = exit_ip_status == FCAE_OK && !hidden_disconnected
         && (exit_ip4[0] || exit_ip6[0] || exit_country[0]);
-    SetExitIpText(document->GetElementById("exit-ip"), has_cached && exit_ip4[0] ? std::string(exit_ip4) : std::string("-"));
-    SetExitIpText(document->GetElementById("exit-ip6"), has_cached && exit_ip6[0] ? std::string(exit_ip6) : std::string("-"));
-    SetExitIpText(document->GetElementById("exit-cc"), has_cached ? std::string(exit_country) : std::string());
+    SetExitIpText(ById(document, "exit-ip"), has_cached && exit_ip4[0] ? std::string(exit_ip4) : std::string("-"));
+    SetExitIpText(ById(document, "exit-ip6"), has_cached && exit_ip6[0] ? std::string(exit_ip6) : std::string("-"));
+    SetExitIpText(ById(document, "exit-cc"), has_cached ? std::string(exit_country) : std::string());
     const std::string flag = has_cached ? RegionUi::flag(RegionUi::upper(exit_country)) : std::string();
     const std::string flag_text = !flag.empty() ? flag : std::string(u8"❔");
-    SetExitIpText(document->GetElementById("exit-flag-glyph"), flag_text);
-    if (Rml::Element* element = document->GetElementById("exit-flag"))
+    SetExitIpText(ById(document, "exit-flag-glyph"), flag_text);
+    if (Rml::Element* element = ById(document, "exit-flag"))
         // The unknown glyph is visible content too; only a real flag replaces
         // it, so the markup's initial `empty` hiding class must be cleared.
         element->SetClass("empty", false);
@@ -3433,7 +3744,7 @@ void UpdateHomeControls(Rml::ElementDocument* document)
     // little overshoot, and keeps the frames coming until it settles.
     if (g_hex_spin)
     {
-        if (Rml::Element* shape = document->GetElementById("hex-shape"))
+        if (Rml::Element* shape = ById(document, "hex-shape"))
         {
             const double now = fcae_rmlui::Now();
             double dt = now - g_hex_last_t;
@@ -3463,7 +3774,7 @@ void UpdateHomeControls(Rml::ElementDocument* document)
         }
     }
 
-    if (Rml::Element* hex = document->GetElementById("connect-hex"))
+    if (Rml::Element* hex = ById(document, "connect-hex"))
     {
 #if defined(FCAE_IOS)
         const bool tun = false; // NetworkExtension cannot pause the TUN independently.
@@ -3491,14 +3802,20 @@ void UpdateHomeControls(Rml::ElementDocument* document)
         hex->SetClass("stop", false);
         hex->SetClass("start", false);
         hex->SetClass("working", working);
-        if (Rml::Element* stop_hex = document->GetElementById("tun-stop"))
+        // The busy portal owns the ripple (infinite loop); a completed press
+        // class would otherwise outrank it by specificity.
+        if (working) {
+            hex->SetClass("press-a", false);
+            hex->SetClass("press-b", false);
+        }
+        if (Rml::Element* stop_hex = ById(document, "tun-stop"))
         {
             stop_hex->SetClass("hidden", !tun_up);
             if (tun_up)
             {
                 stop_hex->SetClass("stop", running);
                 stop_hex->SetClass("start", !running);
-                if (Rml::Element* stop_label = document->GetElementById("tun-stop-label"))
+                if (Rml::Element* stop_label = ById(document, "tun-stop-label"))
                 {
                     const char* word = running ? "Stop tunnel" : "Start tunnel";
                     if (stop_label->GetInnerRML() != word) stop_label->SetInnerRML(word);
@@ -3508,18 +3825,18 @@ void UpdateHomeControls(Rml::ElementDocument* document)
         // Written only when it changes: SetInnerRML replaces the child, and
         // doing that every frame rebuilds the label sixty times a second for
         // nothing.
-        if (Rml::Element* label = document->GetElementById("connect-label"))
+        if (Rml::Element* label = ById(document, "connect-label"))
             if (label->GetInnerRML() != text) label->SetInnerRML(text);
-        if (Rml::Element* portal = document->QuerySelector(".portal")) {
+        if (Rml::Element* portal = BySelector(document, ".portal")) {
             portal->SetClass("on", g_state.connected && !error && !working);
             portal->SetClass("busy", working);
             portal->SetClass("error", error);
         }
-        if (Rml::Element* arc = document->QuerySelector(".progress-arc"))
+        if (Rml::Element* arc = BySelector(document, ".progress-arc"))
             arc->SetClass("hidden", !working);
-        if (Rml::Element* badge = document->QuerySelector(".check-badge"))
+        if (Rml::Element* badge = BySelector(document, ".check-badge"))
             badge->SetClass("hidden", !(g_state.connected && !error && !working));
-        if (Rml::Element* spinner = document->QuerySelector(".spinner-badge"))
+        if (Rml::Element* spinner = BySelector(document, ".spinner-badge"))
             spinner->SetClass("hidden", !working);
     }
 
@@ -3532,8 +3849,8 @@ void UpdateHomeControls(Rml::ElementDocument* document)
 // Every page has the same live, actionable update status, not a static
 // "up to date" claim when no check has actually completed.
 void UpdateHeaderUpdate(Rml::ElementDocument* document, UpdateDialog& dialog) {
-    Rml::Element* label = document->GetElementById("update-label");
-    Rml::Element* pill = document->GetElementById("update-pill");
+    Rml::Element* label = ById(document, "update-label");
+    Rml::Element* pill = ById(document, "update-pill");
     FcaeUpdateInfo info = {};
     info.struct_size = sizeof(info);
     info.abi_version = FCAE_ABI_VERSION;
@@ -3641,7 +3958,7 @@ void UpdateSponsorCard(Rml::ElementDocument* document)
     last_generation = g_document_generation;
     last_signature = std::move(signature);
 
-    if (Rml::Element* body = document->GetElementById("sponsor-body")) {
+    if (Rml::Element* body = ById(document, "sponsor-body")) {
         // A design length, like the stylesheet's: `dp`, so it grows with the
         // display's pixel ratio the way the card around it does. The fallback
         // card is a flat row with the artwork tile, so it keeps auto height.
@@ -3656,13 +3973,13 @@ void UpdateSponsorCard(Rml::ElementDocument* document)
             std::to_string((color >> 8)&255u)+","+std::to_string(color&255u)+","+
             std::to_string(alpha*100u/255u)+"%)";
     };
-    if (Rml::Element* body=document->GetElementById("sponsor-body"))
+    if (Rml::Element* body=ById(document, "sponsor-body"))
         body->SetProperty("background-color",campaign
             ? css_color(info.card_color,0xff131a22u,info.background_color_opacity)
             : "transparent");
     auto typography = [&](const char* id, unsigned scale, uint32_t color,
                           uint32_t fallback, unsigned opacity, float base) {
-        if (Rml::Element* element=document->GetElementById(id)) {
+        if (Rml::Element* element=ById(document, id)) {
             const unsigned value=campaign ? std::clamp(scale ? scale : 100u,50u,200u) : 100u;
             // Design lengths: `dp`, so a campaign's type scales with the display
             // the way the stylesheet's does.
@@ -3686,13 +4003,13 @@ void UpdateSponsorCard(Rml::ElementDocument* document)
         }
         if (element->GetInnerRML() != escaped) element->SetInnerRML(escaped);
     };
-    text(document->GetElementById("sponsor-title"), campaign ? info.title : "Become a sponsor");
-    text(document->GetElementById("sponsor-message"), campaign ? info.message : "Reach privacy-minded users on every connect.");
-    text(document->GetElementById("sponsor-cta"), "Sponsor us");
+    text(ById(document, "sponsor-title"), campaign ? info.title : "Become a sponsor");
+    text(ById(document, "sponsor-message"), campaign ? info.message : "Reach privacy-minded users on every connect.");
+    text(ById(document, "sponsor-cta"), "Sponsor us");
     const std::string count = campaign && info.campaign_count > 1
         ? std::to_string(info.campaign_count) + " sponsors" : "";
-    text(document->GetElementById("sponsor-count"), count.c_str());
-    if (Rml::Element* count_element = document->GetElementById("sponsor-count"))
+    text(ById(document, "sponsor-count"), count.c_str());
+    if (Rml::Element* count_element = ById(document, "sponsor-count"))
         count_element->SetClass("hidden", count.empty());
     // The same two sentences the Dear ImGui card shows when it is hovered, so
     // the two layers explain the card the same way.
@@ -3703,7 +4020,7 @@ void UpdateSponsorCard(Rml::ElementDocument* document)
     auto media = [&](const char* id, int slot, const uint8_t* pixels, size_t bytes,
                      uint32_t width, uint32_t height, uint64_t generation, uint8_t opacity,
                      uint32_t scale, int x, int y) {
-        Rml::Element* element = document->GetElementById(id);
+        Rml::Element* element = ById(document, id);
         if (!element) return;
         const bool valid = campaign && pixels && generation && width && height
             && width <= 16384 && height <= 16384
@@ -3747,7 +4064,7 @@ static Rml::String EscapeRouteName(const std::string& value) {
 }
 
 void BuildProtocolMenu(Rml::ElementDocument* document) {
-    Rml::Element* list = document->GetElementById("protocol-list");
+    Rml::Element* list = ById(document, "protocol-list");
     if (!list) return;
     const TransportLabels& labels = transport_labels_cached(false);
     const int current = current_transport();
@@ -3800,7 +4117,7 @@ void BuildProtocolMenu(Rml::ElementDocument* document) {
 void BuildModeMenu(Rml::ElementDocument* document)
 {
     const bool tun = g_app.mode == 1;
-    Rml::Element* menu = document->GetElementById("mode-rows");
+    Rml::Element* menu = ById(document, "mode-rows");
     if (!menu)
         return;
 #if defined(FCAE_IOS)
@@ -3817,7 +4134,7 @@ void BuildModeMenu(Rml::ElementDocument* document)
 
 void BuildChainList(Rml::ElementDocument* document)
 {
-    Rml::Element* list = document->GetElementById("chain-list");
+    Rml::Element* list = ById(document, "chain-list");
     if (!list)
         return;
     const TransportLabels& labels = transport_labels_cached(false);
@@ -3841,8 +4158,8 @@ void BuildChainList(Rml::ElementDocument* document)
 /// words the Dear ImGui card prints.
 void UpdateTransportLine(Rml::ElementDocument* document)
 {
-    Rml::Element* line = document->GetElementById("transport-line");
-    Rml::Element* route_chain = document->GetElementById("route-chain");
+    Rml::Element* line = ById(document, "transport-line");
+    Rml::Element* route_chain = ById(document, "route-chain");
     if (!line && !route_chain)
         return;
     const TransportLabels& labels = transport_labels_cached(false);
@@ -3963,7 +4280,7 @@ void TickHint(Rml::ElementDocument* document, double now)
         return;
     if (!s_hint_element || s_hint_element->GetOwnerDocument() != document)
     {
-        s_hint_element = document->GetElementById("fcae-hint");
+        s_hint_element = ById(document, "fcae-hint");
         s_hint_shown = false;
         s_hint_size = Rml::Vector2f(0.0f, 0.0f);
         s_hint_target.clear();
@@ -4061,7 +4378,7 @@ void BuildTransportDialog(Rml::ElementDocument* document)
 // a chip that selects it, with an x inside that forgets it.
 void UpdateBackgroundPicker(Rml::ElementDocument* document)
 {
-    if (auto* preset = dynamic_cast<Rml::ElementFormControlSelect*>(document->GetElementById("background-preset"))) {
+    if (auto* preset = dynamic_cast<Rml::ElementFormControlSelect*>(ById(document, "background-preset"))) {
         Rml::String markup = "<option value=\"p0\">Mountain</option><option value=\"p1\">None</option>";
         Rml::String current = ui_background_mode() == 1 ? "p1" : "p0";
         for (int i=0; i<ui_background_image_count(); ++i) {
@@ -4094,7 +4411,7 @@ void UpdateBackgroundPicker(Rml::ElementDocument* document)
         if (preset->GetValue() != current) preset->SetValue(current);
     }
 
-    if (Rml::Element* holder = document->GetElementById("background-images"))
+    if (Rml::Element* holder = ById(document, "background-images"))
     {
         Rml::String markup;
         const int count = ui_background_image_count();
@@ -4128,7 +4445,7 @@ void UpdateBackgroundPicker(Rml::ElementDocument* document)
         }
     }
 
-    if (Rml::Element* note = document->GetElementById("background-note")) {
+    if (Rml::Element* note = ById(document, "background-note")) {
         const Rml::String message(ui_background_note());
         if (note->GetInnerRML() != message) note->SetInnerRML(message);
     }
@@ -4148,8 +4465,8 @@ static int g_art_image_h = kArtworkHeight;
 // the box or the source moved -- a window resize changes neither setting.
 void UpdateArtCover(Rml::ElementDocument* document)
 {
-    Rml::Element* art = document->GetElementById("art");
-    Rml::Element* img = document->GetElementById("art-img");
+    Rml::Element* art = ById(document, "art");
+    Rml::Element* img = ById(document, "art-img");
     if (!art || !img) return;
     const float bw = (float)art->GetOffsetWidth();
     const float bh = (float)art->GetOffsetHeight();
@@ -4191,10 +4508,7 @@ void UpdateScrim(Rml::ElementDocument* document)
     // Design glass: surface alpha = opacity * 0.92 (72 % -> 66 % of #081527),
     // with a readable floor so text never sits on bare wallpaper.
     const int surface_alpha = std::max(24, (std::clamp(g_app.ui_background_opacity, 0, 100) * 92 + 50) / 100);
-    Rml::ElementList surfaces;
-    document->QuerySelectorAll(surfaces,
-        ".card, #sponsor-card, #wedge, #log-panel");
-    for (Rml::Element* element : surfaces) {
+    for (Rml::Element* element : ScrimSurfaces(document)) {
         // Dialogs and interactive controls stay opaque even when the user
         // chooses transparent page surfaces. Never tint cards inside a modal.
         bool in_dialog = false;
@@ -4220,10 +4534,10 @@ void UpdateScrim(Rml::ElementDocument* document)
         : "../../../mountain.png";
     // The page's picture lives in a child the host sizes to cover (#art clips
     // the overhang); the decorator itself only stretches to fill.
-    if (Rml::Element* art = document->GetElementById("art")) {
+    if (Rml::Element* art = ById(document, "art")) {
         art->SetClass("hidden", no_image);
         Rml::Element* target = art;
-        if (Rml::Element* img = document->GetElementById("art-img"))
+        if (Rml::Element* img = ById(document, "art-img"))
             target = img;
         if (target->GetAttribute<Rml::String>("data-background-source", "") != source) {
             target->SetAttribute("data-background-source", source);
@@ -4245,17 +4559,17 @@ void UpdateScrim(Rml::ElementDocument* document)
     const float extra_top = mid < 1.0f ? std::max(0.0f, 1.0f - (1.0f - top) / (1.0f - mid)) : 0.0f;
     const float extra_bottom = mid < 1.0f ? std::max(0.0f, 1.0f - (1.0f - bottom) / (1.0f - mid)) : 0.0f;
     auto percent = [](float a) { return (int)std::lround(std::clamp(a, 0.0f, 1.0f) * 100.0f); };
-    if (Rml::Element* scrim = document->GetElementById("scrim")) {
+    if (Rml::Element* scrim = ById(document, "scrim")) {
         scrim->SetClass("hidden", no_image);
         char colour[64];
         std::snprintf(colour, sizeof(colour), "rgba(4, 10, 22, %d%%)", percent(mid));
         scrim->SetProperty("background-color", colour);
-        if (Rml::Element* layer = document->GetElementById("scrim-top")) {
+        if (Rml::Element* layer = ById(document, "scrim-top")) {
             char rule[128];
             std::snprintf(rule, sizeof(rule), "vertical-gradient( rgba(4, 10, 22, %d%%) rgba(4, 10, 22, 0%%) )", percent(extra_top));
             layer->SetProperty("decorator", rule);
         }
-        if (Rml::Element* layer = document->GetElementById("scrim-bottom")) {
+        if (Rml::Element* layer = ById(document, "scrim-bottom")) {
             char rule[128];
             std::snprintf(rule, sizeof(rule), "vertical-gradient( rgba(4, 10, 22, 0%%) rgba(4, 10, 22, %d%%) )", percent(extra_bottom));
             layer->SetProperty("decorator", rule);
@@ -4272,7 +4586,7 @@ void FormatDuration(unsigned long long seconds, char* out, size_t cap);
 
 void UpdateConnectionInfo(Rml::ElementDocument* document, bool open)
 {
-    if (Rml::Element* overlay = document->GetElementById("info-overlay"))
+    if (Rml::Element* overlay = ById(document, "info-overlay"))
     {
         overlay->SetClass("hidden", !open);
         if (!open)
@@ -4283,7 +4597,7 @@ void UpdateConnectionInfo(Rml::ElementDocument* document, bool open)
         return;
     }
 
-    Rml::Element* body = document->GetElementById("info-body");
+    Rml::Element* body = ById(document, "info-body");
     if (!body)
         return;
 
@@ -4451,6 +4765,107 @@ void FormatDuration(unsigned long long seconds, char* out, size_t cap)
     telemetry_format_duration(seconds, out, cap);
 }
 
+// ---------------------------------------------------------------------------
+// Animated rate counters.
+//
+// The design counts a changed rate up over 420 ms on an emphasized quintic
+// curve. Numbers are the one thing the stylesheet cannot animate, so the
+// host interpolates and only commits when the formatted words change: a tick
+// costs a handful of small text writes instead of a relayout every frame.
+// ---------------------------------------------------------------------------
+struct RateCounter
+{
+    Rml::ElementDocument* document = nullptr;
+    double started = -1.0;
+    double from = 0.0, to = 0.0;
+    Rml::String target_value, target_unit;
+};
+
+RateCounter g_download_counter, g_upload_counter;
+
+void ResetRateCounters()
+{
+    g_download_counter = RateCounter{};
+    g_upload_counter = RateCounter{};
+}
+
+void UpdateRateCounter(Rml::ElementDocument* document, RateCounter& counter,
+                       const char* value_id, const char* unit_id, uint64_t bytes)
+{
+    Rml::Element* value = ById(document, value_id);
+    if (!value)
+        return;
+    Rml::Element* unit = ById(document, unit_id);
+
+    char formatted[64];
+    telemetry_format_quantity(formatted, sizeof(formatted), bytes, true);
+    char* space = std::strchr(formatted, ' ');
+    if (space) *space++ = '\0';
+    const Rml::String value_text(formatted);
+    const Rml::String unit_text(space ? space : "");
+
+    const double now = fcae_rmlui::Now();
+    if (counter.document != document)
+    {
+        counter = RateCounter{};
+        counter.document = document;
+        counter.from = counter.to = (double)bytes;
+        counter.target_value = value_text;
+        counter.target_unit = unit_text;
+        if (value->GetInnerRML() != value_text) value->SetInnerRML(value_text);
+        if (unit && unit->GetInnerRML() != unit_text) unit->SetInnerRML(unit_text);
+        return;
+    }
+
+    if (value_text != counter.target_value || unit_text != counter.target_unit)
+    {
+        // Retarget from wherever the ease has reached, so a second change
+        // mid-flight continues from the number on screen.
+        double current = counter.to;
+        if (counter.started >= 0.0)
+        {
+            const double t = std::min(1.0, (now - counter.started) / 0.42);
+            const double eased = 1.0 - std::pow(1.0 - t, 5.0);
+            current = counter.from + (counter.to - counter.from) * eased;
+        }
+        counter.from = current;
+        counter.to = (double)bytes;
+        counter.started = now;
+        counter.target_value = value_text;
+        counter.target_unit = unit_text;
+    }
+    else if (counter.started < 0.0)
+    {
+        // Same words as already shown: remember the fresher bytes as the
+        // next ease's starting point without touching the page.
+        counter.to = (double)bytes;
+        return;
+    }
+
+    Rml::String shown_value = counter.target_value;
+    Rml::String shown_unit = counter.target_unit;
+    if (counter.started >= 0.0)
+    {
+        const double t = std::min(1.0, (now - counter.started) / 0.42);
+        if (t >= 1.0)
+        {
+            counter.started = -1.0;
+        }
+        else
+        {
+            const double eased = 1.0 - std::pow(1.0 - t, 5.0);
+            const double sample = counter.from + (counter.to - counter.from) * eased;
+            telemetry_format_quantity(formatted, sizeof(formatted), (uint64_t)std::max(0.0, sample), true);
+            char* split = std::strchr(formatted, ' ');
+            if (split) *split++ = '\0';
+            shown_value = formatted;
+            shown_unit = split ? split : "";
+        }
+    }
+    if (value->GetInnerRML() != shown_value) value->SetInnerRML(shown_value);
+    if (unit && unit->GetInnerRML() != shown_unit) unit->SetInnerRML(shown_unit);
+}
+
 void UpdateHome(Rml::ElementDocument* document)
 {
     FcaeTelemetry telemetry = {};
@@ -4490,12 +4905,17 @@ void UpdateHome(Rml::ElementDocument* document)
                          g_state.connected ? "CONNECTED" : "DISCONNECTED";
     const char* net_status = error ? "ERROR" : busy ? "HANDSHAKE" : paused ? "PAUSED" :
                              g_state.connected ? "PROTECTED" : "IDLE";
-    for (const char* id : {"state-label", "session-state"}) {
-        if (Rml::Element* element = document->GetElementById(id)) {
-            const char* copy = std::strcmp(id, "state-label") == 0 ? net_status : status;
-            Rml::Element* text_element = element->QuerySelector(".state-text");
-            if (text_element && text_element->GetInnerRML() != copy)
+    Rml::Element* state_elements[2] = {nullptr, nullptr};
+    bool state_changed = false;
+    for (int i = 0; i < 2; ++i) {
+        const char* id = i == 0 ? "state-label" : "session-state";
+        if (Rml::Element* element = (state_elements[i] = ById(document, id))) {
+            const char* copy = i == 0 ? net_status : status;
+            Rml::Element* text_element = ById(document, i == 0 ? "state-label-text" : "session-state-text");
+            if (text_element && text_element->GetInnerRML() != copy) {
                 text_element->SetInnerRML(copy);
+                state_changed = true;
+            }
             element->SetClass("on", g_state.connected && !paused && !error);
             element->SetClass("off", !g_state.connected && !busy && !error && !paused);
             element->SetClass("busy", (busy && !error) || paused);
@@ -4531,8 +4951,15 @@ void UpdateHome(Rml::ElementDocument* document)
         const char* ids[3] = {"micro-label-1", "micro-label-2", "micro-label-3"};
         const char* values[3] = {m1, m2, m3};
         for (int i = 0; i < 3; ++i)
-            if (auto* element = document->GetElementById(ids[i]))
+            if (auto* element = ById(document, ids[i]))
                 if (element->GetInnerRML() != values[i]) element->SetInnerRML(values[i]);
+        // While the handshake runs its three steps, the chips enter in order
+        // (180 ms each, 60 ms apart) instead of all snapping at once.
+        if (Rml::Element* row = ById(document, "micro-row")) {
+            const bool stepping = busy && !error;
+            if (row->IsClassSet("stepping") != stepping)
+                row->SetClass("stepping", stepping);
+        }
     }
 
     // High contrast is a stored setting: keep the document class in step.
@@ -4541,6 +4968,9 @@ void UpdateHome(Rml::ElementDocument* document)
 
     // The hero headline under the portal mirrors the same state machine, so
     // the page never shows a stale phrase from an earlier session.
+    bool title_changed = false;
+    Rml::Element* hero_title = ById(document, "hero-title");
+    Rml::Element* hero_sub = ById(document, "hero-sub");
     {
         const char* title = error ? "Connection failed" : busy ? "Securing your tunnel\xe2\x80\xa6" :
                             paused ? "Tunnel paused" : g_state.connected ? "You\xe2\x80\x99re protected" :
@@ -4551,20 +4981,36 @@ void UpdateHome(Rml::ElementDocument* document)
                           g_state.connected ? (tun ? "Encrypted via your active route \xc2\xb7 tunnel ready"
                                                    : "Traffic is routed through the local proxy.")
                           : "Your traffic isn\xe2\x80\x99t protected yet. Connect in one tap.";
-        if (Rml::Element* element = document->GetElementById("hero-title"))
-            if (element->GetInnerRML() != title) element->SetInnerRML(title);
-        if (Rml::Element* element = document->GetElementById("hero-sub"))
-            if (element->GetInnerRML() != sub) element->SetInnerRML(sub);
+        if (hero_title && hero_title->GetInnerRML() != title) {
+            hero_title->SetInnerRML(title);
+            title_changed = true;
+        }
+        if (hero_sub && hero_sub->GetInnerRML() != sub) {
+            hero_sub->SetInnerRML(sub);
+            title_changed = true;
+        }
+    }
+    // A changed state word or headline crossfades into place. Two otherwise
+    // identical animations alternate so each change restarts the fade; simply
+    // re-setting the same class would leave RmlUi on the finished frame.
+    if (state_changed || title_changed) {
+        static bool s_swap_phase = false;
+        s_swap_phase = !s_swap_phase;
+        for (Rml::Element* element : {state_elements[0], state_elements[1], hero_title, hero_sub}) {
+            if (!element) continue;
+            element->SetClass("swap-a", !s_swap_phase);
+            element->SetClass("swap-b", s_swap_phase);
+        }
     }
     if (!have)
         return;
 
-    if (Rml::Element* element = document->GetElementById("connection-uptime"))
+    if (Rml::Element* element = ById(document, "connection-uptime"))
     {
         if (element->GetInnerRML() != uptime_text) element->SetInnerRML(uptime_text);
     }
 
-    if (Rml::Element* element = document->GetElementById("mode-value"))
+    if (Rml::Element* element = ById(document, "mode-value"))
     {
         const char* mode = g_app.mode == 1 ? "TUN" : "PROXY";
         if (element->GetInnerRML() != mode) element->SetInnerRML(mode);
@@ -4577,44 +5023,35 @@ void UpdateHome(Rml::ElementDocument* document)
         const int current = current_transport();
         const Rml::String route_name = (current >= 0 && (size_t)current < labels.names.size())
             ? labels.names[(size_t)current] : Rml::String("Auto-select");
-        if (Rml::Element* element = document->GetElementById("route-name"))
+        if (Rml::Element* element = ById(document, "route-name"))
             if (element->GetInnerRML() != route_name) element->SetInnerRML(route_name);
     }
 
     // One formatter for both UIs, including values above GB. Keep the number
-    // and unit separate here so the number can carry the larger type weight.
-    struct Rate { const char* value; const char* unit; uint64_t bytes; };
-    for (const Rate& rate : {Rate{"download-rate", "download-unit", telemetry.rx_bytes_sec},
-                             Rate{"upload-rate", "upload-unit", telemetry.tx_bytes_sec}}) {
-        char formatted[64];
-        telemetry_format_quantity(formatted, sizeof(formatted), rate.bytes, true);
-        char* space = std::strchr(formatted, ' ');
-        if (space) *space++ = '\0';
-        if (auto* value = document->GetElementById(rate.value))
-            if (value->GetInnerRML() != formatted) value->SetInnerRML(formatted);
-        if (auto* unit = document->GetElementById(rate.unit))
-            if (unit->GetInnerRML() != (space ? space : "")) unit->SetInnerRML(space ? space : "");
-    }
+    // and unit separate here so the number can carry the larger type weight;
+    // changed rates count up over 420 ms instead of snapping.
+    UpdateRateCounter(document, g_download_counter, "download-rate", "download-unit", telemetry.rx_bytes_sec);
+    UpdateRateCounter(document, g_upload_counter, "upload-rate", "upload-unit", telemetry.tx_bytes_sec);
     for (const auto& total : {std::pair<const char*, uint64_t>{"download-total", telemetry.total_rx},
                               std::pair<const char*, uint64_t>{"upload-total", telemetry.total_tx}}) {
         char formatted[64];
         telemetry_format_quantity(formatted, sizeof(formatted), total.second, false);
-        if (auto* element = document->GetElementById(total.first)) {
+        if (auto* element = ById(document, total.first)) {
             const Rml::String text = Rml::String("Total ") + formatted;
             if (element->GetInnerRML() != text) element->SetInnerRML(text);
         }
     }
 
-    if (Rml::Element* rtt = document->GetElementById("rtt")) {
+    if (Rml::Element* rtt = ById(document, "rtt")) {
         if (!g_state.connected || telemetry.rtt_ms == 0) std::snprintf(text, sizeof(text), "--");
         else if (telemetry.rtt_ms == UINT32_MAX) std::snprintf(text, sizeof(text), "-1");
         else std::snprintf(text, sizeof(text), "%u", telemetry.rtt_ms);
         if (rtt->GetInnerRML() != text) rtt->SetInnerRML(text);
-        if (auto* unit = document->GetElementById("rtt-unit")) {
+        if (auto* unit = ById(document, "rtt-unit")) {
             const char* label = std::strcmp(text, "--") == 0 ? "" : "ms";
             if (unit->GetInnerRML() != label) unit->SetInnerRML(label);
         }
-        if (auto* ping = document->GetElementById("route-ping")) {
+        if (auto* ping = ById(document, "route-ping")) {
             const Rml::String ping_copy = (std::strcmp(text, "--") == 0 || std::strcmp(text, "-1") == 0)
                 ? Rml::String("-- ms") : (Rml::String(text) + " ms");
             if (ping->GetInnerRML() != ping_copy) ping->SetInnerRML(ping_copy);
@@ -4629,7 +5066,7 @@ void UpdateHome(Rml::ElementDocument* document)
 // page: g_app's log ring, so the two never disagree.
 void UpdateActivity(Rml::ElementDocument* document)
 {
-    Rml::Element* list = document->GetElementById("activity");
+    Rml::Element* list = ById(document, "activity");
     if (!list)
         return;
 
@@ -4672,7 +5109,7 @@ void UpdateLogFooter(Rml::ElementDocument* document, size_t total);
 // out -- while the opacity is this frame's, so the fade is smooth.
 void UpdateCopyStatus(Rml::ElementDocument* document)
 {
-    Rml::Element* status = document ? document->GetElementById("log-copied") : nullptr;
+    Rml::Element* status = document ? ById(document, "log-copied") : nullptr;
     if (!status)
         return;
     const float alpha = g_app.copy_status_alpha();
@@ -4696,9 +5133,9 @@ void ScrollLogToTail(Rml::Element* panel)
 
 void UpdateLogFollow(Rml::ElementDocument* document)
 {
-    if (Rml::Element* toggle = document->GetElementById("auto-scroll"))
+    if (Rml::Element* toggle = ById(document, "auto-scroll"))
         toggle->SetClass("on", g_app.auto_scroll);
-    if (Rml::Element* word = document->GetElementById("log-follow"))
+    if (Rml::Element* word = ById(document, "log-follow"))
     {
         // The word and its colour are one fact: green while the page is on the
         // tail, amber when it is not -- because the switch is off, or because the
@@ -4715,7 +5152,7 @@ void UpdateLogFollow(Rml::ElementDocument* document)
     }
     // The jump is a real target only when there is something to jump to: the
     // view is off the tail, or the setting says new lines must not pull it.
-    if (Rml::Element* jump = document->GetElementById("log-jump"))
+    if (Rml::Element* jump = ById(document, "log-jump"))
         jump->SetClass("idle", g_app.auto_scroll && s_log_follow);
 }
 
@@ -4729,7 +5166,7 @@ void UpdateLogFollow(Rml::ElementDocument* document)
 /// and rebuilt whenever a line arrives, which resets its offset.
 void SyncLogFollow(Rml::ElementDocument* document)
 {
-    Rml::Element* panel = document ? document->GetElementById("log-panel") : nullptr;
+    Rml::Element* panel = document ? ById(document, "log-panel") : nullptr;
     if (!panel)
         return;
     const float bottom = panel->GetScrollHeight() - panel->GetClientHeight();
@@ -4766,7 +5203,7 @@ void SyncLogFollow(Rml::ElementDocument* document)
 
 void UpdateLogs(Rml::ElementDocument* document, LogSelection* selection)
 {
-    Rml::Element* panel = document->GetElementById("log-panel");
+    Rml::Element* panel = ById(document, "log-panel");
     if (!panel)
         return;
 
@@ -4791,50 +5228,117 @@ void UpdateLogs(Rml::ElementDocument* document, LogSelection* selection)
     // and the selection listener attached to nothing.
     static uint64_t rendered_revision = ~0ull;
     static Rml::ElementDocument* rendered_document = nullptr;
+    static size_t rendered_lines = 0;
+    static std::string rendered_tail;
     if (revision == rendered_revision && document == rendered_document)
         return;
-    rendered_revision = revision;
-    rendered_document = document;
 
-    // One <div class="log-line"> per entry, so the panel scrolls like a list.
-    // Log text is data: it is escaped so a message containing markup stays text.
-    Rml::String markup;
-    size_t warnings = 0;
-    size_t errors = 0;
-    size_t bytes = 0;
-    for (size_t i = 0; i < lines.size(); ++i)
+    const bool same_document = (document == rendered_document);
+    const size_t previous_lines = same_document ? rendered_lines : 0;
+    const std::string previous_tail = same_document ? rendered_tail : std::string();
+
+    // How many lines arrived since the last pass? The ring drops its oldest
+    // line once full, so the previous tail is looked up over the last few
+    // entries rather than assumed to sit at a fixed index.
+    size_t appended = 0;
+    if (previous_lines > 0 && !previous_tail.empty())
     {
-        const auto& entry = lines[i];
-        if (entry.first == 1) ++warnings;
-        else if (entry.first == 2) ++errors;
-        bytes += entry.second.size();
-        const bool latest = (i + 1 == lines.size());
-        const char* tag = entry.first == 1 ? "WARN" : entry.first == 2 ? "ERR" : "INFO";
-        const char* lvl = entry.first == 1 ? "warn" : entry.first == 2 ? "err" : "info";
+        const size_t lookback = std::min<size_t>(std::min<size_t>(previous_lines, 16), lines.size());
+        for (size_t k = 1; k <= lookback; ++k)
+        {
+            if (lines[lines.size() - k].second == previous_tail)
+            {
+                appended = k - 1;
+                break;
+            }
+        }
+    }
+    const size_t evicted = (appended > 0 && previous_lines + appended >= lines.size())
+        ? previous_lines + appended - lines.size() : 0;
+    // Appending only the new rows keeps a streaming log row-sized instead of
+    // re-parsing two hundred lines (and re-laying them out) per message.
+    const bool incremental = appended > 0 && previous_lines > 0 && evicted <= previous_lines &&
+        (size_t)panel->GetNumChildren() == previous_lines;
+    if (incremental)
+    {
+        for (size_t i = 0; i < evicted && panel->GetNumChildren() > 0; ++i)
+            panel->RemoveChild(panel->GetFirstChild());
+        if (Rml::Element* previous_last = panel->GetChild(panel->GetNumChildren() - 1))
+            previous_last->SetClass("latest", false);
+    }
+
+    auto escape_log = [](const std::string& text) {
         Rml::String escaped;
-        escaped.reserve(entry.second.size());
-        for (char c : entry.second)
+        escaped.reserve(text.size());
+        for (char c : text)
         {
             if (c == '<') escaped += "&lt;";
             else if (c == '>') escaped += "&gt;";
             else if (c == '&') escaped += "&amp;";
             else escaped += c;
         }
-        markup += "<div class=\"log-line";
-        if (latest) markup += " latest";
-        markup += "\"><span class=\"tag lvl-";
-        markup += lvl;
-        markup += "\">";
-        markup += tag;
-        markup += "</span><span class=\"log-text\">";
-        markup += escaped;
-        markup += "</span></div>";
+        return escaped;
+    };
+    auto row_markup = [&](size_t i) {
+        const auto& entry = lines[i];
+        const bool latest = (i + 1 == lines.size());
+        const size_t age = lines.size() - 1 - i;
+        const char* tag = entry.first == 1 ? "WARN" : entry.first == 2 ? "ERR" : "INFO";
+        const char* lvl = entry.first == 1 ? "warn" : entry.first == 2 ? "err" : "info";
+        Rml::String row = "<div class=\"log-line";
+        if (latest) row += " latest";
+        // Rows that arrived while the page was open rise in with the wash;
+        // redrawing existing rows never replays their entrance.
+        if (appended > 0 && age < 4)
+            row += " new-" + std::to_string(age);
+        row += "\"><span class=\"tag lvl-";
+        row += lvl;
+        row += "\">";
+        row += tag;
+        row += "</span><span class=\"log-text\">";
+        row += escape_log(entry.second);
+        row += "</span></div>";
+        return row;
+    };
+
+    if (incremental)
+    {
+        Rml::String added;
+        for (size_t i = lines.size() - appended; i < lines.size(); ++i)
+            added += row_markup(i);
+        Rml::Factory::InstanceElementText(panel, added);
+        if (Rml::Element* newest = panel->GetChild(panel->GetNumChildren() - 1))
+            newest->SetClass("latest", true);
     }
-    panel->SetInnerRML(markup);
+    else
+    {
+        // One <div class="log-line"> per entry, so the panel scrolls like a
+        // list. Log text is data: it is escaped so a message containing
+        // markup stays text.
+        Rml::String markup;
+        markup.reserve(lines.size() * 96);
+        for (size_t i = 0; i < lines.size(); ++i)
+            markup += row_markup(i);
+        panel->SetInnerRML(markup);
+    }
+
+    rendered_revision = revision;
+    rendered_document = document;
+    rendered_lines = lines.size();
+    rendered_tail = lines.empty() ? std::string() : lines.back().second;
 
     // Side summary mirrors the buffer the console just received.
+    size_t warnings = 0;
+    size_t errors = 0;
+    size_t bytes = 0;
+    for (const auto& entry : lines)
+    {
+        if (entry.first == 1) ++warnings;
+        else if (entry.first == 2) ++errors;
+        bytes += entry.second.size();
+    }
     auto set_text = [document](const char* id, const Rml::String& text) {
-        if (Rml::Element* element = document->GetElementById(id))
+        if (Rml::Element* element = ById(document, id))
             // Written only when it moved: each SetInnerRML replaces the child
             // and re-lays out the row, and four of them run per log line.
             if (element->GetInnerRML() != text)
@@ -4870,11 +5374,12 @@ void UpdateLogs(Rml::ElementDocument* document, LogSelection* selection)
 // nothing to jump to.
 void UpdateLogFooter(Rml::ElementDocument* document, size_t total)
 {
-    if (Rml::Element* count = document->GetElementById("log-count"))
+    if (Rml::Element* count = ById(document, "log-count"))
     {
         char text[64];
         std::snprintf(text, sizeof(text), "%u line%s", (unsigned)total, total == 1 ? "" : "s");
-        count->SetInnerRML(text);
+        if (count->GetInnerRML() != text)
+            count->SetInnerRML(text);
     }
     UpdateLogFollow(document);
 }
@@ -5229,7 +5734,7 @@ void Frame(double)
         g_host.pages.SyncErrorDialog();
         if (ui_runtime_ready()) ui_sync_core_test_results();
         g_host.pages.SyncCoreTests();
-        if (auto* overlay = document->GetElementById("transport-overlay")) {
+        if (auto* overlay = ById(document, "transport-overlay")) {
             // The protocol list only shows test numbers while the dialog is
             // open (or while a batch is running, so the first open frame is
             // already current). Polling the test cache 60 times a second with
@@ -5249,7 +5754,7 @@ void Frame(double)
                         ? (";" + std::to_string(result.ms)) : (";" + std::to_string(entry.last_test_ms));
                 }
                 if (overlay_open && snapshot != previous)
-                    if (auto* list = document->GetElementById("protocol-list")) {
+                    if (auto* list = ById(document, "protocol-list")) {
                         const float scroll = list->GetScrollTop(); BuildProtocolMenu(document); list->SetScrollTop(scroll);
                     }
                 previous = std::move(snapshot);
@@ -5281,21 +5786,21 @@ void Frame(double)
         {
         case 0:
             for (const char* id : {"ech-domain-row", "ech-dns-row"})
-                if (auto* row = document->GetElementById(id)) row->SetClass("hidden", !g_app.ech_enabled);
+                if (auto* row = ById(document, id)) row->SetClass("hidden", !g_app.ech_enabled);
             for (const char* id : {"frag-min-size-row", "frag-max-size-row", "frag-min-delay-row", "frag-max-delay-row", "frag-sni-row"})
-                if (auto* row = document->GetElementById(id)) row->SetClass("hidden", !g_app.fragment_enabled);
+                if (auto* row = ById(document, id)) row->SetClass("hidden", !g_app.fragment_enabled);
             // Match the conditions used by the ImGui TUN page. These values
             // belong to tun2socks only; leak guard exists on Windows only.
             for (const char* id : {"tun-tcp-send-row", "tun-tcp-receive-row", "tun-tcp-auto-row"})
-                if (auto* row=document->GetElementById(id)) row->SetClass("hidden",g_app.tun_engine!=0);
-            if (auto* row=document->GetElementById("tun-leak-guard-row")) {
+                if (auto* row=ById(document, id)) row->SetClass("hidden",g_app.tun_engine!=0);
+            if (auto* row=ById(document, "tun-leak-guard-row")) {
 #if defined(_WIN32)
                 row->SetClass("hidden",false);
 #else
                 row->SetClass("hidden",true);
 #endif
             }
-            if (auto* row=document->GetElementById("tun-dns-firewall-row")) {
+            if (auto* row=ById(document, "tun-dns-firewall-row")) {
 #if defined(ANDROID)
                 row->SetClass("hidden",true);
 #else
@@ -5305,22 +5810,22 @@ void Frame(double)
             // Match the diagnostics on the ImGui settings page. Invalid
             // configuration remains editable but is never silently presented
             // as if it were usable.
-            if (auto* message=document->GetElementById("mtu-validation")) {
+            if (auto* message=ById(document, "mtu-validation")) {
                 const Rml::String text = g_app.parsed_tun_mtu() == 0xffffffffu ? "MTU must be between 1280 and 9000 bytes." : "";
                 if (message->GetInnerRML()!=text) message->SetInnerRML(text);
             }
-            if (auto* message=document->GetElementById("buffer-validation")) {
+            if (auto* message=ById(document, "buffer-validation")) {
                 const bool invalid = !fcae_parse_tcp_buffer_size(g_app.tun_tcp_sndbuf) || !fcae_parse_tcp_buffer_size(g_app.tun_tcp_rcvbuf);
                 const Rml::String text = invalid ? "TCP buffers must be between 4096 and 4194304 bytes." : "";
                 if (message->GetInnerRML()!=text) message->SetInnerRML(text);
-                if (auto* row=document->GetElementById("tun-buffer-validation-row")) row->SetClass("hidden",g_app.tun_engine!=0 || !invalid);
+                if (auto* row=ById(document, "tun-buffer-validation-row")) row->SetClass("hidden",g_app.tun_engine!=0 || !invalid);
             }
-            if (auto* message=document->GetElementById("proxy-validation")) {
+            if (auto* message=ById(document, "proxy-validation")) {
                 char detail[2048] = {};
                 const bool invalid = g_app.upstream_proxy[0] && !fcae_normalize_upstream_proxy(g_app.upstream_proxy, detail, sizeof(detail));
                 const Rml::String text = invalid ? "Invalid upstream proxy. Use a supported proxy URL." : "";
                 if (message->GetInnerRML()!=text) message->SetInnerRML(text);
-                if (auto* pill=document->GetElementById("proxy-valid"))
+                if (auto* pill=ById(document, "proxy-valid"))
                     pill->SetClass("hidden", !(g_app.upstream_proxy[0] && !invalid));
             }
             RefreshBindingsIfChanged();
@@ -5342,7 +5847,10 @@ void Frame(double)
         }
     }
 
+    if (Rml::ElementDocument* document = g_host.pages.Get())
+        NavCapsuleTick(document, g_state.page, g_host.context->GetDimensions());
     g_host.context->Update();
+    NavCapsuleAfterUpdate();
 
     // The hint, after the layout and before the paint: it needs the page's
     // boxes to know how big its own box is, and it moves the box it just

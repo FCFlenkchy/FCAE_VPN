@@ -1386,7 +1386,8 @@ select selectbox option:checked {
    orbit. Slow at rest, and quicker once protected (extras_motion.js:61). */
 .orbit-dot { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; animation: orbit-spin 48s linear infinite; }
 .orbit-dot.o2 { animation: orbit-spin-rev 48s linear infinite; }
-.portal.on .orbit-dot { animation-duration: 12s; }
+.portal.on .orbit-dot { animation: orbit-spin 12s linear infinite; }
+.portal.on .orbit-dot.o2 { animation: orbit-spin-rev 12s linear infinite; }
 
 .satellite {
 	position: absolute;
@@ -1694,7 +1695,7 @@ select selectbox option:checked {
 	background: rgba(12, 27, 49, 86%);
 	border-width: 1dp;
 	border-color: rgba(255, 255, 255, 14%);
-	font-family: "FCAE Emoji", FCAEText;
+	font-family: FCAE Emoji;
 	font-size: 18dp;
 	font-weight: 800;
 	color: #f4f8ff;
@@ -1801,7 +1802,7 @@ select selectbox option:checked {
 }
 
 #exit-flag-glyph, .flag-glyph {
-	font-family: "FCAE Emoji", FCAEText;
+	font-family: FCAE Emoji;
 	font-size: 16dp;
 	color: #f4f8ff;
 }
@@ -1864,18 +1865,8 @@ select selectbox option:checked {
 #connection-uptime { color: #34d399; }
 #download-unit, #upload-unit, #rtt-unit { font-family: FCAECode; font-size: 11dp; color: #6b7e99; margin-left: 3dp; }
 
-/* Legacy telemetry / throughput classes */
+/* Telemetry rows (the old throughput strip, ping bars and charts are gone). */
 .totals, .quality { display: none; }
-.throughput, .tp-live, .tp-metrics { display: flex; flex-direction: row; align-items: center; gap: 10dp; }
-.metric { display: flex; flex-direction: column; flex: 1; }
-.metric-label { font-size: 10dp; font-weight: 800; letter-spacing: 1dp; text-transform: uppercase; color: #6b7e99; }
-.metric-value { font-family: FCAECode; font-size: 15dp; font-weight: 700; color: #f4f8ff; }
-.metric-rtt { color: #38bdf8; }
-.metric-up { color: #34d399; }
-.ping-bars { display: inline-flex; flex-direction: row; align-items: flex-end; gap: 2dp; height: 14dp; }
-.ping-bar { width: 3dp; border-radius: 2dp; background: #34d399; }
-.ping-label { font-family: FCAECode; font-size: 11dp; color: #a8b8ce; }
-.third, .third-down, .third-up, .third-rtt { flex: 1; min-width: 0; }
 .row-download, .row-upload, .row-ping, .row-uptime, .row-rule, .row-inline, .row-note { display: flex; flex-direction: row; align-items: center; gap: 8dp; }
 
 /* Subscriptions & Activity */
@@ -2292,6 +2283,8 @@ select selectbox option:checked {
 }
 
 .nav-button {
+	position: relative;
+	z-index: 1;
 	display: inline-flex;
 	flex-direction: row;
 	align-items: center;
@@ -2311,18 +2304,41 @@ select selectbox option:checked {
 	cursor: pointer;
 }
 
+/* The selection pill is its own layer behind the buttons, so it can slide
+   between tabs (geometry written from the host as the buttons' own boxes).
+   The buttons themselves stay transparent; hovering the selected one must
+   not paint a second pill over the capsule. */
+.nav-capsule {
+	position: absolute;
+	z-index: 0;
+	left: 6dp;
+	top: 6dp;
+	width: 0dp;
+	height: 52dp;
+	border-radius: 26dp;
+	background: #2563eb;
+	decorator: horizontal-gradient( #22d3ee #6366f1 );
+	border-width: 1dp;
+	border-color: rgba(255, 255, 255, 32%);
+	box-shadow: 0 8dp 24dp rgba(34, 211, 238, 34%);
+	pointer-events: none;
+	opacity: 0;
+	transition: opacity 0.24s cubic-out, border-color 0.4s cubic-out;
+}
+.nav-capsule.ready { opacity: 1; }
+
 .nav-button:hover {
 	background: rgba(255, 255, 255, 7%);
 	color: #f4f8ff;
 }
 
 .nav-button.selected {
-	background: #2563eb;
-	decorator: horizontal-gradient( #22d3ee #6366f1 );
-	border-color: rgba(255, 255, 255, 32%);
+	background: transparent;
+	border-color: transparent;
+	box-shadow: none;
 	color: #ffffff;
-	box-shadow: 0 8dp 24dp rgba(34, 211, 238, 34%);
 }
+.nav-button.selected:hover { background: transparent; color: #ffffff; }
 
 .nav-icon {
 	display: block;
@@ -2331,9 +2347,14 @@ select selectbox option:checked {
 	flex: none;
 }
 
-.nav-label { color: #a8b8ce; font-size: 13dp; font-weight: 600; }
+.nav-label {
+	color: #a8b8ce;
+	font-size: 13dp;
+	font-weight: 600;
+	transition: color 0.16s cubic-out, opacity 0.16s cubic-out;
+}
 .nav-button:hover .nav-label { color: #f4f8ff; }
-.nav-button.selected .nav-label { color: #ffffff; font-weight: 750; }
+.nav-button.selected .nav-label { color: #ffffff; }
 
 /* ------------------------------------------------------------ settings -- */
 
@@ -3347,7 +3368,7 @@ select selectbox option:checked {
 	color: #22d3ee;
 }
 
-/* Network stat tiles and chart placeholder. */
+/* Network stat tiles (download, upload, ping, uptime). */
 .stat-grid {
 	display: flex;
 	flex-direction: row;
@@ -5068,7 +5089,7 @@ input.text-field.port {
 #settings .s-card textarea.rules-area { height: 108dp; min-height: 108dp; padding: 9dp 14dp; font-family: FCAECode; font-size: 11.5dp; line-height: 22dp; border-radius: 14dp; background: rgba(10,22,38,63%); border-color: rgba(255,255,255,12%); }
 #settings .setting-group { gap: 14dp; }
 
-/* Access card + live preview mini window */
+/* Access card, about links and support strip */
 .access-card { display: flex; flex-direction: column; gap: 8dp; }
 .access-title { font-size: 15.5dp; font-weight: 750; color: #f4f8ff; }
 .access-sub { font-size: 11.5dp; font-weight: 500; color: #a8b8ce; }
@@ -5293,8 +5314,7 @@ input.text-field.port {
 	#nav-frame, .dock-wrap, #nav, .dock { bottom: 28dp; }
 	#nav, .dock { padding: 10dp; gap: 0; background: rgba(8,20,38,85%); border-color: rgba(255,255,255,18%); }
 	.nav-button { height: 44dp; padding: 0 12dp; border-radius: 22dp; font-weight: 600; }
-	.nav-button.selected { border-radius: 22dp; border-color: rgba(255,255,255,30%); }
-	.nav-button.selected .nav-label { font-weight: 750; }
+	.nav-capsule { border-radius: 22dp; }
 
 	/* Home desktop */
 	.home-grid { gap: 24dp; }
@@ -5756,7 +5776,14 @@ input.text-field.port {
 	0%   { transform: scale(0.5); opacity: 0.95; border-color: rgba(34, 211, 238, 80%); background-color: rgba(34, 211, 238, 26%); }
 	100% { transform: scale(1.14); opacity: 0; border-color: rgba(34, 211, 238, 0%); background-color: rgba(34, 211, 238, 0%); }
 }
+/* m-portal-ripple-b: the second press toggle (see g_hex_press_phase). */
+@keyframes m-portal-ripple-b {
+	0%   { transform: scale(0.5); opacity: 0.95; border-color: rgba(34, 211, 238, 80%); background-color: rgba(34, 211, 238, 26%); }
+	100% { transform: scale(1.14); opacity: 0; border-color: rgba(34, 211, 238, 0%); background-color: rgba(34, 211, 238, 0%); }
+}
 @keyframes m-label-swap { 0% { opacity: 0.2; transform: translateY(3dp); } 100% { opacity: 1; transform: translateY(0dp); } }
+@keyframes m-label-swap-b { 0% { opacity: 0.2; transform: translateY(3dp); } 100% { opacity: 1; transform: translateY(0dp); } }
+@keyframes m-chip-step { 0% { opacity: 0.25; transform: translateY(4dp); } 100% { opacity: 1; transform: translateY(0dp); } }
 @keyframes m-refresh-spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
 @keyframes m-brand-glow { 0% { opacity: 0.75; transform: scale(1); } 100% { opacity: 1; transform: scale(1.04); } }
 @keyframes m-shimmer-x { 0% { opacity: 0.35; } 50% { opacity: 1; } 100% { opacity: 0.35; } }
@@ -5787,8 +5814,9 @@ button:active, .btn:active, .tool-button:active, .icon-button:active, .fchip:act
 	transform: scale(0.97);
 }
 .nav-button.selected:hover { transform: translateY(0dp); }
-.nav-button.selected { animation: m-tab-pop 0.34s back-out, m-tab-breathe 3.6s sine-in-out 0.34s infinite alternate; }
+.nav-capsule.ready { animation: m-tab-breathe 3.6s sine-in-out 0.34s infinite alternate; }
 .nav-button.selected .nav-icon { animation: m-icon-pop 0.36s back-out; }
+.nav-button.selected .nav-label { animation: m-label-swap 0.24s cubic-out; }
 .update-pill:hover { transform: translateY(-1dp); border-color: rgba(34,211,238,42%); }
 .subnav-item.selected:hover { transform: translateY(0dp); }
 .s-card:hover { border-color: rgba(255,255,255,20%); }
@@ -5821,6 +5849,12 @@ button:active, .btn:active, .tool-button:active, .icon-button:active, .fchip:act
 }
 .text-field:hover { border-color: rgba(255,255,255,20%); }
 .text-field:focus { border-color: rgba(34,211,238,65%); background-color: rgba(255,255,255,6%); }
+button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:focus,
+.subnav-item:focus, .seg-item:focus, .fchip:focus, .background-chip:focus, .about-link:focus {
+	border-color: rgba(34,211,238,65%);
+}
+.toggle:focus .toggle-track { border-color: rgba(34,211,238,65%); }
+.slider:focus .slider-grab { border-color: rgba(34,211,238,85%); }
 
 /* Portal disc: spring press + colour-blended state changes. */
 #connect-hex, .portal-disc {
@@ -5830,7 +5864,8 @@ button:active, .btn:active, .tool-button:active, .icon-button:active, .fchip:act
 #connect-hex:hover { transform: scale(1.03); }
 #connect-hex:active { transform: scale(0.97); }
 .orbit-arc, .orbit-ring, .portal-ring-rim, .portal-glow, .progress-arc {
-	transition: border-color 0.48s sine-in-out, background-color 0.48s sine-in-out, opacity 0.48s sine-in-out;
+	transition: border-color 0.48s sine-in-out, background-color 0.48s sine-in-out,
+		decorator 0.48s sine-in-out, opacity 0.48s sine-in-out;
 }
 .hero-glow { transition: background-color 0.48s sine-in-out, opacity 0.48s sine-in-out; }
 
@@ -5860,11 +5895,17 @@ button:active, .btn:active, .tool-button:active, .icon-button:active, .fchip:act
 }
 .menu.hidden { opacity: 0; transform: translateY(-6dp) scale(0.97); }
 .dialog-foot .tool-button, .dialog-body .tool-button { transition: background-color 0.12s cubic-out, border-color 0.12s cubic-out, color 0.12s cubic-out, transform 0.16s back-out, opacity 0.12s cubic-out; }
+.dialog-foot .tool-button:hover, .dialog-body .tool-button:hover { transform: translateY(-2dp); }
+.dialog-foot .tool-button:active, .dialog-body .tool-button:active { transform: scale(0.97); }
 
-/* Log rows: newest row enters with a fading cyan wash. */
-.log-line.latest {
-	animation: m-row-enter 0.22s quintic-out, m-row-wash 0.9s cubic-out;
-}
+/* Log rows: new lines rise 8dp and fade in with a cyan wash that settles in
+   600 ms; rapid bursts stagger by 40 ms so the eye can follow the tail. Only
+   rows appended while the page is open get a new-N class, so redrawing the
+   panel never replays the entrance for rows that were already read. */
+.log-line.new-0 { animation: m-row-enter 0.18s cubic-out, m-row-wash 0.6s cubic-out; }
+.log-line.new-1 { animation: m-row-enter 0.18s cubic-out 0.04s, m-row-wash 0.6s cubic-out 0.04s; }
+.log-line.new-2 { animation: m-row-enter 0.18s cubic-out 0.08s, m-row-wash 0.6s cubic-out 0.08s; }
+.log-line.new-3 { animation: m-row-enter 0.18s cubic-out 0.12s, m-row-wash 0.6s cubic-out 0.12s; }
 
 /* extras_motion.js:49-50 -- press ripple from the connect disc, label swaps
    with a short fade, the busy ring ripples while the handshake runs. */
@@ -5881,8 +5922,14 @@ button:active, .btn:active, .tool-button:active, .icon-button:active, .fchip:act
 	opacity: 0;
 	pointer-events: none;
 }
-#connect-hex:active .portal-ripple { animation: m-portal-ripple 0.62s cubic-out; }
-.portal.busy .portal-ripple, .hero-panel.busy .portal-ripple { animation: m-portal-ripple 1.15s cubic-out infinite; }
+/* Driven by the host's press-a / press-b toggle, not :active: RmlUi clears
+   :active on mouse-up, which cut the 620 ms ripple off mid-flight. The busy
+   and connected rules set the same property a second time so they win. */
+#connect-hex.press-a .portal-ripple { animation: m-portal-ripple 0.62s cubic-out; }
+#connect-hex.press-b .portal-ripple { animation: m-portal-ripple-b 0.62s cubic-out; }
+.portal.busy .portal-ripple, .portal.busy #connect-hex.press-a .portal-ripple,
+.portal.busy #connect-hex.press-b .portal-ripple,
+.hero-panel.busy .portal-ripple { animation: m-portal-ripple 1.15s cubic-out infinite; }
 .portal.on .portal-ripple, .hero-panel.on .portal-ripple { animation: m-portal-ripple 0.9s cubic-out; }
 #connect-label { transition: color 0.16s cubic-out, opacity 0.16s cubic-out; }
 .portal.busy #connect-label { animation: m-label-swap 0.16s cubic-out; }
@@ -5919,6 +5966,17 @@ button:active, .btn:active, .tool-button:active, .icon-button:active, .fchip:act
 #sponsor-card .sponsor-logo { animation: m-float-y 3.8s sine-in-out infinite alternate; }
 #sponsor-card .sponsor-star { animation: m-star-twinkle 3s sine-in-out infinite alternate; }
 #sponsor-card .sponsor-cta-chev { animation: m-soft-pulse 2.4s sine-in-out infinite alternate; }
+
+/* A changed state word crossfades into place. The host flips between two
+   otherwise identical animations so each change restarts the fade instead of
+   sitting on the previous frame. */
+.swap-a .state-text, .hero-title.swap-a, .hero-sub.swap-a { animation: m-label-swap 0.24s cubic-out; }
+.swap-b .state-text, .hero-title.swap-b, .hero-sub.swap-b { animation: m-label-swap-b 0.24s cubic-out; }
+
+/* While the handshake runs, its three micro steps enter in order. */
+.micro-row.stepping .micro-chip { animation: m-chip-step 0.18s cubic-out; }
+.micro-row.stepping .micro-chip.c2 { animation: m-chip-step 0.18s cubic-out 0.06s; }
+.micro-row.stepping .micro-chip.c3 { animation: m-chip-step 0.18s cubic-out 0.12s; }
 
 .aurora-strip-a { animation: m-drift-a 7s sine-in-out infinite alternate; }
 .aurora-strip-b { animation: m-drift-b 9s sine-in-out infinite alternate; }
@@ -6513,17 +6571,6 @@ button:active, .btn:active, .tool-button:active, .icon-button:active, .fchip:act
 	#transport-dialog, #info-dialog, #connection-error-dialog, #destination-dialog, #app-route-dialog, #fx-dialog, #fx-login-dialog, #fx-verify-dialog, #fx-captcha-dialog, #ur-dialog, #ur-login-dialog, #ur-verify-dialog, #core-config-dialog, #update-dialog.available, #update-dialog.failed { height: auto; max-height: 92%; }
 }
 /* ===== END SHORT-HEIGHT PASS ===== */
-
-NOTES
------
-- Placement: insert this block immediately before the final `.hidden` rule in `main\src_cpp\fcae_ui\rml\fcae_theme.rcss` (after the desktop block and the 720-1099dp compact pass). The block is scoped to `(min-width: 1100dp) and (max-height: 800dp)`, so 1440x900dp never matches it. Equal-specificity rules win by source order; higher-specificity desktop rules are re-stated with matching selectors (for example `#main > #title-bar`, `#main.page-settings #settings-navigation.glass`, `#main #settings-N .s-card .row > select.text-field.wide`, `#main #settings-4 .aether-cols > .s-stack:first-child ...`).
-- Specificity trap handled: the base `#main #settings .text-field.wide` rule (around line 3531) also matches the proxy input and has higher specificity than `.proxy-row .text-field.proxy-input`; the short pass therefore uses `#main #settings .proxy-row .text-field.proxy-input` to make it fluid. `max-width: 100%` plus `flex: 1 1 0%` is used instead of `max-width: none` for RmlUi safety.
-- RmlUi 6.3 constraints: no `calc()`, no `:not()`, no `box-shadow`, no two-value `gap`; `flex-basis` uses `0%`. No hidden-state selector (`.hidden`, `.row.hidden`, `.setting-group.hidden`, `.aether-group.hidden`, `.core-panel.hidden`, `#core-navigation.hidden`, `#tun-stop.hidden`, `#progress-arc`, `#hero-state`, `.ur-actions`, `.check-badge`, `.spinner-badge`) receives a `display` declaration. Badges only receive geometry; desktop's existing `display: flex` on `.spinner-badge` is left intact.
-- Deliberate deviations from the suggested literals for fit: (1) `#settings-2 .field-grid` columns are 128dp (gap 8dp), not 140dp, because the 316dp stack has only ~274dp of inner width after card padding/border; 140dp columns wrap to one per row. Two 128dp columns fit cleanly. (2) Net-card stat tiles use `flex: 1 1 46%` (as in the 720-1099 pass) instead of `flex: 1 1 0%`; with `flex-wrap: wrap` a 0% basis puts all four tiles on one row in RmlUi. (3) `#nav,.dock` keeps the requested ~52dp height with 7dp padding and 38dp buttons; because of `box-sizing: border-box` and the 1dp border the buttons exceed the content box by about 2dp vertically, which is visually harmless (no clipping), but raising dock height to 54dp would make it exact if desired.
-- Portal 280x280 geometry stays inside 0..280: glow 220 (-110), outer 270 (-135), dashed 246 (-123), mid 208 (-104), arcs 254 (-127), inner 184 (-92), rim 188 (-94), progress arc 280 (-140), disc 172 centered at 54..226, hex 150 at 11..161 inside the disc, satellites at 228/48 and 10/128, check badge 190..222, spinner badge 193..223. The portal remains the tallest home item and the side column (~488dp) drives the home row height, which fits the ~503dp home-scroll area at 1366x728 and ~513dp at 1264x740.
-- Vertical behavior: Settings (`#settings`) and Logs (`.logs-side`) still scroll if a panel exceeds the available height; the `#settings-0` mini-window keeps its 300dp internal mockup height (its internal objects reach y=290) and fits horizontally in the 316dp app-side via 12dp preview-card padding. Dialogs are height-auto with 92% max-height so their existing body/list scrollers work; widths are untouched. At 1100dp the settings content is ~768dp, giving ~430dp first columns beside 316dp side columns; 140dp select widths and 170dp wide inputs are sized to fit those columns.
-
-
 /* Short-height companion: frame-exact Home cards stay absolute and compact,
    and fixed-height settings cards return to intrinsic height. */
 @media (min-width: 1100dp) and (max-height: 800dp) {
@@ -6630,7 +6677,7 @@ NOTES
 .high-contrast .text-field, .high-contrast input.text-field, .high-contrast select.text-field { border-color: rgba(255,255,255,22%); }
 .high-contrast .button-ghost, .high-contrast .btn, .high-contrast .tool-button { border-color: rgba(255,255,255,22%); }
 
-/* Portal bloom is optional (Settings -> Appearance -> Portal bloom). */
+/* Sparkles glyph for the access card. */
 .access-ico.icon-sparkles { decorator: image( fcae://icon/sparkles ); }
 
 /* Stat tile leading glyphs (design: download / upload / activity / clock). */

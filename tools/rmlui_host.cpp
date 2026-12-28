@@ -1252,6 +1252,38 @@ int main(int argc, char** argv)
     {
         bm.Init(width, height, 0.0f, 0.0f, 0.0f);
         context->Update();
+        // The application places the dock's selection capsule from the
+        // buttons' boxes in Frame(); this harness does not run Frame(), so it
+        // mirrors that placement once the first layout exists or the preview
+        // would show a dock with no selected tab.
+        if (i == 0)
+        {
+            Rml::Element* capsule = doc->GetElementById("nav-capsule");
+            Rml::Element* nav = capsule ? capsule->GetParentNode() : nullptr;
+            Rml::Element* selected = nullptr;
+            if (nav)
+            {
+                Rml::ElementList buttons;
+                nav->GetElementsByClassName(buttons, "nav-button");
+                for (Rml::Element* button : buttons)
+                    if (button->IsClassSet("selected")) { selected = button; break; }
+            }
+            if (capsule && nav && selected)
+            {
+                const Rml::Vector2f size = selected->GetBox().GetSize(Rml::BoxArea::Border);
+                const Rml::Vector2f nav_origin = nav->GetAbsoluteOffset(Rml::BoxArea::Border);
+                const Rml::Vector2f button_origin = selected->GetAbsoluteOffset(Rml::BoxArea::Border);
+                const Rml::Box& nav_box = nav->GetBox();
+                capsule->SetClass("ready", true);
+                capsule->SetProperty(Rml::PropertyId::Opacity, Rml::Property(1.0f, Rml::Unit::NUMBER));
+                capsule->SetProperty(Rml::PropertyId::Left,
+                    Rml::Property(button_origin.x - nav_origin.x - nav_box.GetEdge(Rml::BoxArea::Border, Rml::BoxEdge::Left), Rml::Unit::PX));
+                capsule->SetProperty(Rml::PropertyId::Top,
+                    Rml::Property(button_origin.y - nav_origin.y - nav_box.GetEdge(Rml::BoxArea::Border, Rml::BoxEdge::Top), Rml::Unit::PX));
+                capsule->SetProperty(Rml::PropertyId::Width, Rml::Property(size.x, Rml::Unit::PX));
+                capsule->SetProperty(Rml::PropertyId::Height, Rml::Property(size.y, Rml::Unit::PX));
+            }
+        }
         context->Render();
         render_interface.Rasterise(bm);
     }

@@ -70,7 +70,7 @@
 				<!-- Left: Hero portal card -->
 				<div class="hero-stage hero-panel card" id="control">
 					<div class="hero-top-row">
-						<div class="state-pill off" id="session-state" aria-live="polite"><span class="state-dot"></span><span class="state-text">Disconnected</span></div>
+						<div class="state-pill off" id="session-state" aria-live="polite"><span class="state-dot"></span><span class="state-text" id="session-state-text">Disconnected</span></div>
 						<div class="spacer"></div>
 						<span class="route-chip"><span class="route-chip-ico" aria-hidden="true"></span><span class="route-chip-text">AUTO-ROUTE · BEST PING</span></span>
 					</div>
@@ -111,10 +111,10 @@
 						<div class="hero-sub" id="hero-sub">Your traffic isn't protected yet. Connect in one tap.</div>
 					</div>
 
-					<div class="micro-row">
-						<span class="micro-chip"><span class="micro-icon mic-shield" id="micro-icon-1" aria-hidden="true"></span><span class="micro-label" id="micro-label-1">Kill switch On</span></span>
-						<span class="micro-chip"><span class="micro-icon mic-lock" id="micro-icon-2" aria-hidden="true"></span><span class="micro-label" id="micro-label-2">Leak guard On</span></span>
-						<span class="micro-chip"><span class="micro-icon mic-zap" id="micro-icon-3" aria-hidden="true"></span><span class="micro-label" id="micro-label-3">Auto-connect Off</span></span>
+					<div class="micro-row" id="micro-row">
+						<span class="micro-chip c1"><span class="micro-icon mic-shield" id="micro-icon-1" aria-hidden="true"></span><span class="micro-label" id="micro-label-1">Kill switch On</span></span>
+						<span class="micro-chip c2"><span class="micro-icon mic-lock" id="micro-icon-2" aria-hidden="true"></span><span class="micro-label" id="micro-label-2">Leak guard On</span></span>
+						<span class="micro-chip c3"><span class="micro-icon mic-zap" id="micro-icon-3" aria-hidden="true"></span><span class="micro-label" id="micro-label-3">Auto-connect Off</span></span>
 					</div>
 				</div>
 
@@ -155,7 +155,7 @@
 						<div class="card-head">
 							<span class="caption head-title">LIVE NETWORK</span>
 							<div class="spacer"></div>
-							<span class="caption state-chip off" id="state-label"><span class="state-dot"></span><span class="state-text">IDLE</span></span>
+							<span class="caption state-chip off" id="state-label"><span class="state-dot"></span><span class="state-text" id="state-label-text">IDLE</span></span>
 						</div>
 						<div class="ip-row">
 							<span class="ip-flag empty" id="exit-flag"><span class="flag-glyph" id="exit-flag-glyph"></span></span>
@@ -237,6 +237,7 @@
 	<!-- Floating pill navigation dock -->
 	<div id="nav-frame" class="dock-wrap"></div>
 	<div id="nav" class="dock">
+		<div id="nav-capsule" class="nav-capsule" aria-hidden="true"></div>
 		<div class="nav-button" id="nav-settings" title="Settings" tab-index="auto"><span class="nav-icon nav-icon-settings"></span><span class="nav-label">Settings</span></div>
 		<div class="nav-button selected" id="nav-home" title="Home" tab-index="auto"><span class="nav-icon nav-icon-home"></span><span class="nav-label">Home</span></div>
 		<div class="nav-button last" id="nav-logs" title="Logs" tab-index="auto"><span class="nav-icon nav-icon-logs"></span><span class="nav-label">Logs</span></div>
