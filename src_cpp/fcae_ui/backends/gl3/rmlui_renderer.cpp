@@ -626,7 +626,7 @@ public:
         if (!EnsureLayerTargets()) return 0;
         if ((size_t)layers_size >= layer_targets.size()) {
             if (!CreateLayerTarget(layer_targets.emplace_back(), framebuffer_width, framebuffer_height,
-                                   shared_stencil)) {
+                                   layer_draw_stencil, layer_resolve_stencil)) {
                 layer_targets.pop_back();
                 return 0;
             }
@@ -721,6 +721,10 @@ public:
         glDisable(GL_SCISSOR_TEST);
         glDisable(GL_STENCIL_TEST);
 
+        // Resolve first: ResolveLayer rebinds the read and draw framebuffers,
+        // and the temporary texture framebuffer below has to be bound after it.
+        ResolveLayer(layer_targets[(size_t)layers_size - 1]);
+
         GLuint texture = 0;
         glGenTextures(1, &texture);
         glBindTexture(GL_TEXTURE_2D, texture);
@@ -734,10 +738,6 @@ public:
         glGenFramebuffers(1, &framebuffer);
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
-
-        // The picture is in the layer's multisampled target until it resolves,
-        // and this blit reads the single-sample texture.
-        ResolveLayer(layer_targets[(size_t)layers_size - 1]);
 
         // Copy the scissor region out of the top layer, flipped, because
         // RmlUi addresses textures with the image's top-left at (0, 0) while a
@@ -959,6 +959,16 @@ private:
     std::vector<LayerTarget> layer_targets;
     std::vector<LayerTarget> post_targets;
     GLuint shared_stencil = 0;
+    // Single-sample sibling of the above: the resolve target carries it so a
+    // driver without multisampled renderbuffers still has a stencil to clip
+    // against instead of drawing masks into nothing.
+    GLuint shared_stencil_ss = 0;
+    // Whichever of the two each layer target gets, decided when the stack is
+    // built: the multisampled one for the draw target, the single-sample one
+    // for the resolve target (and for the fallback when a driver has no
+    // multisampled renderbuffers).
+    GLuint layer_draw_stencil = 0;
+    GLuint layer_resolve_stencil = 0;
     int framebuffer_width = 0;
     int framebuffer_height = 0;
     int layers_size = 0;
@@ -1055,11 +1065,13 @@ private:
         post_targets.clear();
         if (shared_stencil) glDeleteRenderbuffers(1, &shared_stencil);
         shared_stencil = 0;
+        if (shared_stencil_ss) glDeleteRenderbuffers(1, &shared_stencil_ss);
+        shared_stencil_ss = 0;
         layers_size = 0;
     }
 
-    static bool CreateLayerTarget(LayerTarget& target, int width, int height, GLuint stencil_buffer,
-                                  bool multisample = true) {
+    static bool CreateLayerTarget(LayerTarget& target, int width, int height, GLuint draw_stencil,
+                                  GLuint resolve_stencil, bool multisample = true) {
         glGenTextures(1, &target.color);
         glBindTexture(GL_TEXTURE_2D, target.color);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
@@ -1070,12 +1082,12 @@ private:
         glGenFramebuffers(1, &target.fbo);
         glBindFramebuffer(GL_FRAMEBUFFER, target.fbo);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target.color, 0);
-        // The stencil rides on the draw target only: a single-sample stencil
-        // cannot sit beside a multisampled colour buffer, and the resolve target
-        // never needs one because clip masks are scratch, not composited.
-        if (stencil_buffer && FCAE_RMLUI_MSAA <= 0) {
+        // The resolve target carries the single-sample stencil: clip masks are
+        // scratch and never composited, but the fallback path draws into this
+        // target and needs somewhere to write them.
+        if (resolve_stencil) {
             glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER,
-                                      stencil_buffer);
+                                      resolve_stencil);
         }
         const bool complete = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
         if (!complete) {
@@ -1096,9 +1108,9 @@ private:
             glBindFramebuffer(GL_FRAMEBUFFER, target.draw);
             glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER,
                                       target.msaa_color);
-            if (stencil_buffer) {
+            if (draw_stencil) {
                 glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER,
-                                          stencil_buffer);
+                                          draw_stencil);
             }
             if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
                 // No multisampled renderbuffers on this driver: keep the aliased
@@ -1155,21 +1167,35 @@ private:
             // can sit beside the multisampled colour buffers.
             glRenderbufferStorageMultisample(GL_RENDERBUFFER, FCAE_RMLUI_MSAA, GL_DEPTH24_STENCIL8,
                                              framebuffer_width, framebuffer_height);
+            glGenRenderbuffers(1, &shared_stencil_ss);
+            glBindRenderbuffer(GL_RENDERBUFFER, shared_stencil_ss);
+            glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, framebuffer_width,
+                                  framebuffer_height);
 #else
             glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, framebuffer_width,
                                   framebuffer_height);
 #endif
             glBindRenderbuffer(GL_RENDERBUFFER, 0);
+#if FCAE_RMLUI_MSAA > 0
+            layer_draw_stencil = shared_stencil;
+            layer_resolve_stencil = shared_stencil_ss;
+#else
+            // Single-sample build: there is no draw target, so the one stencil
+            // rides on the target RmlUi draws into, exactly as before.
+            layer_draw_stencil = 0;
+            layer_resolve_stencil = shared_stencil;
+#endif
             // All or nothing: a half-built stack must not look initialized on
             // the next call, or composites would index targets that were never
             // created.
             if (!CreateLayerTarget(layer_targets.emplace_back(), framebuffer_width, framebuffer_height,
-                                   shared_stencil)) {
+                                   layer_draw_stencil, layer_resolve_stencil)) {
                 DestroyLayerTargets();
                 return false;
             }
             for (int i = 0; i < 2; ++i) {
-                if (!CreateLayerTarget(post_targets.emplace_back(), framebuffer_width, framebuffer_height, 0, false)) {
+                if (!CreateLayerTarget(post_targets.emplace_back(), framebuffer_width, framebuffer_height,
+                                       0, 0, false)) {
                     DestroyLayerTargets();
                     return false;
                 }

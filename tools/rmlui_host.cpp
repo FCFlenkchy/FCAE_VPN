@@ -1219,12 +1219,14 @@ int main(int argc, char** argv)
 
     // The application sizes #art-img to cover its box in Frame(); this harness
     // does not run Frame(), so it does the same maths here or the picture draws
-    // at its natural size in the corner instead of filling the page.
+    // at its natural size in the corner instead of filling the page. The maths
+    // is in physical pixels: these are px properties, which the density ratio
+    // does not scale, and #art covers the whole supersampled context.
     if (Rml::Element* art = doc->GetElementById("art"))
     {
         if (Rml::Element* img = doc->GetElementById("art-img"))
         {
-            const float bw = (float)width, bh = (float)height;
+            const float bw = (float)sample_w, bh = (float)sample_h;
             const float scale = std::max(bw / 1536.0f, bh / 1024.0f);
             const float w = 1536.0f * scale, h = 1024.0f * scale;
             char buf[32];
