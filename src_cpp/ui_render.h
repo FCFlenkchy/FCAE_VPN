@@ -1248,6 +1248,13 @@ bool ui_tun_paused();
 void ui_tun_set_paused(bool paused);
 bool ui_tun_control_visible();
 
+/// Refresh the shared telemetry snapshot now (same throttle as
+/// ui_should_render()). The RmlUi host calls this once per frame so the
+/// shared predicates it asks -- ui_tun_control_visible(), session live/mode --
+/// read the same fresh snapshot the ImGui frame reads. Call only after runtime
+/// init has published Ready (the RmlUi host gates it on ui_runtime_ready()).
+void ui_poll_telemetry_now();
+
 /// The age of the current session in seconds: the engine's own count when it
 /// reports one, otherwise how long this process has been showing the session.
 /// Both render layers format from this, so their counters cannot disagree.

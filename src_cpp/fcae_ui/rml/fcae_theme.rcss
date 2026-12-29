@@ -3718,7 +3718,7 @@ input.text-field.port {
 
 .page-logs, .page-settings { min-height: 0; }
 .side-card { min-width: 0; }
-.icon-chevron-right { display: block; width: 13dp; height: 13dp; decorator: image( fcae://icon/arrow-right ); }
+.icon-chevron-right { display: block; width: 13dp; height: 13dp; decorator: image( fcae://icon/caret-right ); }
 #route-card { cursor: pointer; }
 #route-card:hover { border-color: rgba(34, 211, 238, 40%); }
 #route-chain { color: #8be9fa; font-weight: 650; }
@@ -5269,7 +5269,7 @@ input.text-field.port {
 	.route-sub { font-size: 12.5dp; font-weight: 500; color: #a8b8ce; }
 	.route-ping { font-family: FCAEText; font-size: 10.5dp; font-weight: 750; color: #22d3ee; }
 	.route-switch { display: inline-flex; flex-direction: row; align-items: center; font-size: 12.5dp; font-weight: 700; color: #22d3ee; gap: 4dp; }
-	.switch-chev { display: block; width: 13dp; height: 13dp; margin-left: 4dp; decorator: image( fcae://icon/arrow-right ); }
+	.switch-chev { display: block; width: 13dp; height: 13dp; margin-left: 4dp; decorator: image( fcae://icon/caret-right ); }
 
 	#wedge, .net-card { padding: 16dp 24dp; gap: 12dp; }
 	.stat-grid { gap: 6dp; }
@@ -5290,7 +5290,7 @@ input.text-field.port {
 	#sponsor-heading { font-size: 10.5dp; font-weight: 800; letter-spacing: 1.5dp; }
 	#sponsor-cta, .sponsor-link { font-size: 12dp; font-weight: 700; }
 	.sponsor-center { flex: none; flex-direction: row; align-items: center; gap: 6dp; }
-	.sponsor-cta-chev { display: block; width: 13dp; height: 13dp; flex: none; decorator: image( fcae://icon/arrow-right ); }
+	.sponsor-cta-chev { display: block; width: 13dp; height: 13dp; flex: none; decorator: image( fcae://icon/caret-right ); }
 	#sponsor-body { min-height: 0; height: auto; background: transparent; border-width: 0; border-radius: 0; flex-direction: row; align-items: center; }
 	#sponsor-art { gap: 14dp; }
 	.sponsor-logo { width: 48dp; height: 48dp; border-radius: 14dp; border-color: rgba(255,255,255,25%); background: #6366f1; decorator: horizontal-gradient( #6366f1 #ec4899 ); }
@@ -6225,7 +6225,7 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 	.route-sub { font-size: 12dp; font-weight: 500; line-height: 16dp; }
 	.route-ping { font-family: FCAEText; font-size: 10dp; font-weight: 750; color: #22d3ee; }
 	.route-switch { display: inline-flex; flex-direction: row; align-items: center; font-size: 12dp; font-weight: 700; color: #22d3ee; gap: 4dp; }
-	.switch-chev { display: block; width: 12dp; height: 12dp; margin-left: 3dp; decorator: image( fcae://icon/arrow-right ); }
+	.switch-chev { display: block; width: 12dp; height: 12dp; margin-left: 3dp; decorator: image( fcae://icon/caret-right ); }
 
 	#wedge, .net-card { padding: 12dp 16dp; gap: 8dp; }
 	.stat-grid { gap: 6dp; }
@@ -6244,7 +6244,7 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 	#sponsor-heading { font-size: 10.5dp; font-weight: 800; letter-spacing: 1.5dp; }
 	#sponsor-cta, .sponsor-link { font-size: 12dp; font-weight: 700; }
 	.sponsor-center { flex: none; flex-direction: row; align-items: center; gap: 6dp; }
-	.sponsor-cta-chev { display: block; width: 13dp; height: 13dp; flex: none; decorator: image( fcae://icon/arrow-right ); }
+	.sponsor-cta-chev { display: block; width: 13dp; height: 13dp; flex: none; decorator: image( fcae://icon/caret-right ); }
 	#sponsor-body { min-height: 0; height: auto; padding-right: 32dp; background: transparent; border-width: 0; border-radius: 0; flex-direction: row; align-items: center; }
 	#sponsor-art { gap: 12dp; }
 	.sponsor-logo { width: 38dp; height: 38dp; border-radius: 12dp; border-color: rgba(255,255,255,25%); background: #6366f1; decorator: horizontal-gradient( #6366f1 #ec4899 ); }
@@ -6940,8 +6940,8 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 	#auto-scroll .toggle-track { width: 40dp; height: 22dp; border-radius: 11dp; }
 	#auto-scroll .toggle .knob { width: 16dp; height: 16dp; top: 2dp; left: 2dp; border-radius: 8dp; }
 	#auto-scroll .toggle.on .knob { left: 21dp; }
-	/* Mobile console card: 22dp radius and the tighter shadow (mobile.js:329). */
-	.console-card { border-radius: 22dp; box-shadow: 0 14dp 30dp rgba(2, 8, 18, 50%); }
+	/* Mobile console card: 22dp radius (mobile.js:329). */
+	.console-card { border-radius: 22dp; }
 }
 
 /* ---- Column colours follow the spec exactly (desktop.js:601-604) ---- */
@@ -6993,4 +6993,52 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 /* ---- Settings: spec button sizes (desktop.js:477) ---- */
 @media (min-width: 1100dp) {
 	#settings-0 .bg-add-row .button-ghost.small { width: 104dp; }
+}
+
+/* --------------------------------------------------------------------------
+   Box-shadow snapshots must fit the viewport (RmlUi 6.3).
+   RmlUi paints an element's background, border and box-shadow into one
+   snapshot texture sized (element + 1.5*blur on each side) and sets the
+   snapshot's scissor to that size. RenderManager clamps the scissor to the
+   window, so when the texture is wider than the viewport -- every full-width
+   card on a phone, the dock, the console, a dialog -- the clamped texture is
+   stretched across the element's quad: the card is painted shifted right and
+   cut off at the screen edge (which also clipped the "T" off the tone
+   caption, because its text sat at the true layout x while the card box was
+   drawn 16dp to the right).
+   Below the desktop breakpoint cards span the content width, so keep the
+   blur small enough that texture = element + 3*blur fits the narrowest
+   viewport: 354 + 24 = 378 <= 390 (blur 8dp -> 1.5*8 = 12dp each side).
+   Height is rarely the constraint (844dp viewport) but stays well inside it.
+   -------------------------------------------------------------------------- */
+@media (max-width: 1099dp) {
+	.card, .glass, .panel,
+	#wedge, .net-card,
+	#sponsor-card, .sponsor-card,
+	.log-console, .console-card,
+	#nav, .dock,
+	.dialog {
+		box-shadow: 0 8dp 8dp rgba(2, 8, 18, 48%);
+	}
+}
+
+/* ---- Mobile hero stage: spec positions once the status band exists ----
+   mobile.js places the pill at 102, the portal ring at 136..392, the TUN
+   stop pill at 396..426, the title at 432 and the route card at 536. The
+   38dp portal margin was tuned while the header sat 37px too high (pill at
+   65); with the 44dp band in place the pill is at 102, so the portal margin
+   collapses to 0 and the stop pill, title and route card land on spec. The
+   hero panel keeps its 424dp footprint so the cards below stay put. */
+@media (max-width: 719dp) {
+	#control, .hero-panel { height: 424dp; }
+	.portal { margin: 0 auto 0 auto; }
+	#tun-stop { margin: 0 auto 0 auto; }
+	.hero-text { margin-top: 5dp; }
+	#tun-stop.hidden + .hero-text { margin-top: 35dp; }
+}
+
+@media (max-width: 719dp) {
+	/* The mobile stop pill carries only the icon tile and the label
+	   (mobile.js heroStage); the TUN key badge is desktop-only. */
+	.tun-stop-key { display: none; }
 }

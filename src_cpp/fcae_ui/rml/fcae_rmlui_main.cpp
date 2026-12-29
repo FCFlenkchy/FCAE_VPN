@@ -5265,6 +5265,18 @@ void UpdateLogs(Rml::ElementDocument* document, LogSelection* selection)
     if (!panel)
         return;
 
+    // The console title is the product's log-file label on desktop
+    // ("session.log — live", desktop.js:590) and just the file name on a phone
+    // (mobile.js:305), where the LIVE pill already says the rest.
+    if (Rml::Element* title = BySelector(document, ".console-title"))
+    {
+        Rml::Context* context = document->GetContext();
+        const bool phone = context && g_pixel_ratio > 0.0f &&
+            (float)context->GetDimensions().x / g_pixel_ratio < 720.0f;
+        const Rml::String text = phone ? Rml::String("session.log") : Rml::String("session.log — live");
+        if (title->GetInnerRML() != text) title->SetInnerRML(text);
+    }
+
     // Keep the displayed rows and their backing snapshot stable while the user
     // selects text. A live log arrival must not rebuild the DOM mid-gesture;
     // once released, the next frame immediately catches up with the buffer.
@@ -6079,6 +6091,12 @@ void Frame(double)
         g_pixel_ratio = 1.0f;
     // These main-thread tasks must run in either UI, not only ui_frame().
     if (ui_runtime_ready()) {
+        // Keep the shared telemetry snapshot fresh: the shared predicates this
+        // page asks (ui_tun_control_visible, session live/mode) read
+        // g_app.telem, which the ImGui frame path refreshes through
+        // ui_should_render() -- a RmlUi-mode platform loop still calls that,
+        // and doing it here as well makes the host self-sufficient.
+        ui_poll_telemetry_now();
         ui_handoff_tick();
         ui_process_background_selection();
         // The sponsor manifest refreshes on the engine's schedule, not on a

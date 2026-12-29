@@ -898,6 +898,10 @@ static void ui_poll_telemetry(double now) {
     g_app.last_telem_t = now;
 }
 
+void ui_poll_telemetry_now() {
+    ui_poll_telemetry(ui_now_seconds());
+}
+
 /// Wake the window thread so it paints the state a caller just published.
 ///
 /// Engine log lines, status notices and state changes all arrive on worker

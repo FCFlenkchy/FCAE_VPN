@@ -120,6 +120,13 @@ int main(int argc, char** argv)
             g_app.add_log(i % 11 == 7 ? 1 : 0, k_lines[i % 12]);
     }
 
+    // The preview never runs ui_init()'s background runtime thread, so nothing
+    // has refreshed the shared telemetry snapshot the host's predicates read
+    // (ui_tun_control_visible() -> g_app.telem). Poll it once, as the app does
+    // every frame, so the render shows the TUN "Stop tunnel" control that the
+    // real connected session shows.
+    ui_poll_telemetry_now();
+
     fcae_rmlui::ShowPage(page);
 
     // Run real frames so the state updates land and the short animations settle.
@@ -136,6 +143,33 @@ int main(int argc, char** argv)
         {
             g_render.Rasterise(tiny);
             g_render.SetPageSize(sample_w, sample_h);
+        }
+    }
+    // Optional: dump key layout boxes from THIS process (same documents and
+    // frames that are about to be rasterised) when FCAE_PREVIEW_DUMP is set.
+    if (const char* dump = std::getenv("FCAE_PREVIEW_DUMP"))
+    {
+        (void)dump;
+        Rml::Context* ctx = fcae_rmlui::Context();
+        Rml::ElementDocument* doc = ctx ? ctx->GetDocument(ctx->GetNumDocuments() - 1) : nullptr;
+        if (doc)
+        {
+            static const char* const sels[] = {
+                "#main", "#settings", "#settings-0", "#settings-0 .art-card",
+                "#settings-0 .tone-card", ".tone-head-title", "#settings-navigation",
+                "#home-scroll", ".hero-panel", "#tun-stop", ".portal", ".hero-text",
+                "#route-card", "#wedge", "#sponsor-card", "#logs-head", ".console-card",
+                "#log-panel", "#log-footer", "#nav",
+            };
+            for (const char* sel : sels)
+            {
+                Rml::Element* e = doc->QuerySelector(sel);
+                if (!e) continue;
+                const Rml::Vector2f p = e->GetAbsoluteOffset(Rml::BoxArea::Border);
+                std::printf("  %-32s x=%.1f y=%.1f w=%.1f h=%.1f (offset %dx%d)\n", sel, p.x, p.y,
+                            e->GetBox().GetSize().x, e->GetBox().GetSize().y,
+                            (int)e->GetOffsetWidth(), (int)e->GetOffsetHeight());
+            }
         }
     }
     bm.Init(sample_w, sample_h, 0.0f, 0.0f, 0.0f);
