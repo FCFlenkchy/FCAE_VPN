@@ -34,14 +34,9 @@
 
 	<div id="logs-body">
 
-		<div id="logs-head">
-			<div class="page-heading">
-				<span class="overline">Diagnostics</span>
-				<div class="page-title">Logs</div>
-				<div class="page-sub">Live session output from the tunnel, core and network layers.</div>
-			</div>
-		</div>
-
+		<!-- No page header: the dock's Logs tab already names the page, so the
+		     overline/title/description block was redundant. The console starts
+		     directly under the toolbar and takes the freed height. -->
 		<!-- Inline control above the console: switch + label only, no slab. -->
 		<div id="log-toolbar">
 			<span class="log-toolbar-label">Auto scroll</span>

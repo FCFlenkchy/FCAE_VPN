@@ -7042,3 +7042,51 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 	   (mobile.js heroStage); the TUN key badge is desktop-only. */
 	.tun-stop-key { display: none; }
 }
+
+/* --------------------------------------------------------------------------
+   Audit pass 3: toggle thumbs, four-tile mobile stats, update glyph states.
+   -------------------------------------------------------------------------- */
+
+/* Toggle thumbs: symmetric travel inside the bordered track (inner width =
+   track width - 2dp border): off 3dp, on inner-knob-3dp. The Auto-scroll
+   knob rules previously used "#auto-scroll .toggle .knob", but the toggle
+   element IS #auto-scroll (there is no .toggle descendant), so the knob kept
+   the 14dp mini box and left:16dp and sat short of the track's right end. */
+.toggle .knob { left: 3dp; }
+.toggle.on .knob { left: 21dp; }
+.row-inline .toggle .knob { left: 3dp; }
+.row-inline .toggle.on .knob { left: 23dp; }
+.toggle.mini .knob { left: 3dp; }
+.toggle.mini.on .knob { left: 15dp; }
+.access-card .toggle.on .knob { left: 19dp; }
+@media (min-width: 720dp) {
+	#auto-scroll.toggle .knob { width: 16dp; height: 16dp; top: 2dp; left: 3dp; border-radius: 8dp; }
+	#auto-scroll.toggle.on .knob { left: 23dp; }
+}
+@media (max-width: 719dp) {
+	#auto-scroll.toggle .knob { width: 16dp; height: 16dp; top: 2dp; left: 3dp; border-radius: 8dp; }
+	#auto-scroll.toggle.on .knob { left: 19dp; }
+
+	/* Home stat strip: all four tiles (PING / DOWNLOAD / UPLOAD / UPTIME) in
+	   one row. PING and UPTIME take compact fixed widths, DOWNLOAD and UPLOAD
+	   share the rest, so "783.20 KB/s" fits without clipping. */
+	#wedge .row-upload { display: flex; }
+	#wedge .stat-grid { gap: 6dp; }
+	#wedge .row-ping { flex: 0 0 54dp; }
+	#wedge .row-uptime { flex: 0 0 86dp; }
+	#wedge .row-download, #wedge .row-upload { flex: 1 1 0%; min-width: 0; }
+	#wedge .stat-tile { padding: 7dp 8dp; }
+	#wedge .stat-value, #wedge #download-rate, #wedge #upload-rate, #wedge #connection-uptime {
+		font-size: 13dp; line-height: 20dp; letter-spacing: -0.2dp;
+	}
+	#wedge .stat-value .u, #wedge .stat-value .unit { font-size: 8.5dp; margin-left: 2dp; }
+
+	/* The update button's glyph follows its state: the bell read as a
+	   notification icon while idle. Idle/busy show the update arrow, an
+	   available update keeps the design's bell (amber + corner dot),
+	   up-to-date shows a mint check, a failed check a warning. */
+	#title-bar .update-pill.idle .update-bell,
+	#title-bar .update-pill.busy .update-bell { decorator: image( fcae://icon/update ); }
+	#title-bar .update-pill.ok .update-bell { decorator: image( fcae://icon/check ); }
+	#title-bar .update-pill.failed .update-bell { decorator: image( fcae://icon/warning ); }
+}
