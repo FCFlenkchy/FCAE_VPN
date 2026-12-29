@@ -18,7 +18,7 @@
 			<div id="brand-mark"><span class="brand-rim"></span><span class="brand-orbit"></span><span class="brand-orbit-dot"></span></div>
 			<div class="brand-text">
 				<span id="app-name">FCAE VPN</span>
-				<span id="app-version">Aurora Orbit · v1.6.0</span>
+				<span id="app-version">v1.6.0</span>
 			</div>
 		</div>
 		<div class="spacer"></div>
@@ -64,11 +64,6 @@
 				<div role="button" class="subnav-item" id="subnav-4" tab-index="auto"><span class="subnav-accent"></span><span class="subnav-icon icon-cpu"></span><span class="subnav-label">Core</span><span class="subnav-badge"><span>v1.6</span></span></div>
 				<div role="button" class="subnav-item" id="subnav-5" tab-index="auto"><span class="subnav-accent"></span><span class="subnav-icon icon-terminal"></span><span class="subnav-label">Diagnostics</span><span class="subnav-chev icon-chevron-right"></span></div>
 				<div role="button" class="subnav-item" id="subnav-6" tab-index="auto"><span class="subnav-accent"></span><span class="subnav-icon icon-help"></span><span class="subnav-label">About</span><span class="subnav-chev icon-chevron-right"></span></div>
-				<div class="sidebar-live">
-					<span class="sidebar-live-title">Aurora motion</span>
-					<span class="sidebar-live-sub">Drifting now · drift 0.6×</span>
-					<span class="live-pill"><span class="live-dot"></span><span>LIVE</span></span>
-				</div>
 			</div>
 		</div>
 
@@ -787,15 +782,15 @@
 									<div id="about-brand-mark" class="about-brand-mark"></div>
 									<div class="about-brand-copy">
 										<span class="about-name">FCAE VPN</span>
-										<span class="about-theme">Aurora Orbit · RmlUi</span>
+										<span class="about-theme">Privacy-first VPN</span>
 										<span class="mini-chip accent about-ver"><span>v1.6.0 · STABLE</span></span>
-										<span class="about-desc">A privacy-first multi-protocol VPN client with a Rust core and a fully redesigned RmlUi interface.</span>
+										<span class="about-desc">A privacy-first multi-protocol VPN client with a Rust core.</span>
 									</div>
 								</div>
 								<div class="hairline"></div>
 								<div class="about-stats">
 									<div class="about-stat"><span class="about-stat-key">VERSION</span><span class="about-stat-val">1.6.0</span></div>
-									<div class="about-stat"><span class="about-stat-key">RENDERING LAYER</span><span class="about-stat-val">RmlUi (WIP)</span></div>
+									<div class="about-stat"><span class="about-stat-key">RENDERING LAYER</span><span class="about-stat-val">RmlUi</span></div>
 									<div class="about-stat"><span class="about-stat-key">CORE</span><span class="about-stat-val">Rust · fcae-ffi</span></div>
 								</div>
 							</div>
@@ -814,7 +809,7 @@
 								</div>
 								<div class="row">
 									<div class="row-copy"><span class="label">Rendering layer</span><span class="row-sub">Restart applies the switch</span></div>
-									<select class="text-field wide conn-select" id="ui-layer" data-set="ui_layer" aria-label="Rendering layer"><option value="0">Dear ImGui</option><option value="1">RmlUi (WIP)</option></select>
+									<select class="text-field wide conn-select" id="ui-layer" data-set="ui_layer" aria-label="Rendering layer"><option value="0">Dear ImGui</option><option value="1">RmlUi</option></select>
 								</div>
 								<div class="hairline"></div>
 								<div class="info-row"><span class="info-key">Version</span><span class="info-val">1.6.0</span></div>
@@ -839,9 +834,8 @@
 
 	<!-- Footer microcopy (desktop) -->
 	<div class="footer-row" aria-hidden="true">
-		<span class="footer-left">FCAE VPN 1.6.0 · Aurora Orbit</span>
+		<span class="footer-left">FCAE VPN 1.6.0</span>
 		<div class="spacer"></div>
-		<span class="footer-right">RMLUI · DESKTOP 1440 × 900</span>
 	</div>
 
 	<!-- Floating pill navigation dock -->

@@ -3622,9 +3622,9 @@ void BindDocument(Rml::ElementDocument* document, bool fresh)
     }
     if (fresh) {
         if (Rml::Element* version = ById(document, "app-version")) {
-            // The header sub-line is "Aurora Orbit · v1.6.0" (lib.js:703/749),
-            // not a bare version.
-            Rml::String text = "Aurora Orbit · v";
+            // The header sub-line is the version, nothing more: "Aurora Orbit"
+            // is the design bundle's codename, not something the product says.
+            Rml::String text = "v";
             text += fcae_display_version();
             version->SetInnerRML(text);
         }

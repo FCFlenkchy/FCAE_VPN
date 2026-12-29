@@ -18,7 +18,7 @@
 			<div id="brand-mark"><span class="brand-rim"></span><span class="brand-orbit"></span><span class="brand-orbit-dot"></span></div>
 			<div class="brand-text">
 				<span id="app-name">FCAE VPN</span>
-				<span id="app-version">Aurora Orbit · v1.6.0</span>
+				<span id="app-version">v1.6.0</span>
 			</div>
 		</div>
 		<div class="spacer"></div>
@@ -401,9 +401,8 @@
 
 	<!-- Footer microcopy (desktop) -->
 	<div class="footer-row" aria-hidden="true">
-		<span class="footer-left">FCAE VPN 1.6.0 · Aurora Orbit</span>
+		<span class="footer-left">FCAE VPN 1.6.0</span>
 		<div class="spacer"></div>
-		<span class="footer-right">RMLUI · DESKTOP 1440 × 900</span>
 	</div>
 
 	<!-- Floating pill navigation dock -->
