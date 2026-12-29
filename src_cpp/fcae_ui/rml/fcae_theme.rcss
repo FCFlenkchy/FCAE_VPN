@@ -7114,3 +7114,50 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 }
 
 
+
+/* --------------------------------------------------------------------------
+   Audit pass 4: compact stats, sponsor fit + media, cleaner bloom.
+   -------------------------------------------------------------------------- */
+
+/* Bloom: three alpha-blended glows stacked over the dark disc read muddy
+   where they overlap. Keep the wide aura as the halo and pull the two inner
+   layers back so the glow reads as one clean bloom instead of smudges. */
+.hero-glow-2 { opacity: 0.5; }
+.portal.on .portal-glow, .portal.busy .portal-glow { opacity: 0.75; }
+
+@media (max-width: 719dp) {
+	/* Stats: four across and compact, so the sponsor row below gets room.
+	   Each tile stacks label / value / unit so a long figure like "783.20"
+	   plus its "KB/s" never wraps or clips inside the narrow tile. */
+	#wedge .stat-grid { flex-wrap: nowrap; gap: 6dp; height: auto; }
+	#wedge .stat-tile {
+		flex: 1 1 0%; width: auto; min-width: 0; height: 62dp;
+		padding: 7dp 9dp; border-radius: 14dp;
+		flex-direction: column; align-items: flex-start; justify-content: center; gap: 1dp;
+	}
+	#wedge .stat-label { font-size: 8dp; letter-spacing: 0.9dp; line-height: 11dp; }
+	/* The container stacks value over unit; the value spans keep their own
+	   inline box (giving them display:flex here hid their text). */
+	#wedge .stat-value { display: flex; flex-direction: column; align-items: flex-start; }
+	#wedge .stat-value, #wedge #download-rate, #wedge #upload-rate, #wedge #connection-uptime {
+		font-size: 14dp; line-height: 19dp; letter-spacing: -0.2dp;
+	}
+	#wedge .stat-value .u, #wedge .stat-value .unit { font-size: 8.5dp; line-height: 11dp; margin-left: 0; }
+
+	/* Sponsor strip: taller with real breathing room, the CTA clear of the
+	   edge, and the campaign media no longer hidden on a phone. */
+	#sponsor-card { height: auto; min-height: 60dp; padding: 10dp 16dp; }
+	#sponsor-clip { display: block; }
+	#sponsor-card #sponsor-body {
+		position: absolute; left: 16dp; right: 16dp; top: 10dp; bottom: 10dp;
+		height: auto; width: auto; padding: 0 118dp 0 0;
+		background: transparent; border-width: 0; border-radius: 0; overflow: hidden;
+		flex-direction: row; align-items: center; gap: 10dp;
+	}
+	#sponsor-card #sponsor-art { flex: none; align-items: center; gap: 10dp; }
+	#sponsor-card #sponsor-head {
+		position: absolute; right: 16dp; top: 50%; transform: translateY(-50%);
+		height: auto; align-items: center; justify-content: flex-end; gap: 7dp;
+	}
+	#sponsor-title { font-size: 13dp; }
+}

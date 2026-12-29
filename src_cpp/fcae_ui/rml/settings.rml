@@ -80,7 +80,6 @@
 									<span class="s-icon tile-cyan"><span class="s-glyph icon-palette"></span></span>
 									<div class="s-head-copy">
 										<span class="s-title">Background artwork</span>
-										<span class="s-sub">Choose a preset or bring your own image.</span>
 									</div>
 									<div class="spacer"></div>
 									<select id="background-preset" class="text-field bg-preset" aria-label="Background image"><option value="p0">Aurora Peaks</option><option value="p1">None</option></select>
@@ -120,7 +119,6 @@
 										<div class="spacer"></div>
 										<span class="tone-val slider-mirror">62%</span>
 									</div>
-									<span class="tone-sub">0% shows the artwork as-is</span>
 									<div class="slider" id="background-slider" data-set="background_dim" data-min="0" data-max="100"><div class="slider-track"><div class="slider-fill"><div class="slider-grab"></div></div></div><span class="slider-value">62%</span></div>
 								</div>
 								<div class="tone-row">
@@ -130,7 +128,6 @@
 										<div class="spacer"></div>
 										<span class="tone-val slider-mirror">72%</span>
 									</div>
-									<span class="tone-sub">Glass panels over the artwork</span>
 									<div class="slider" id="ui-opacity-slider" data-set="ui_background_opacity" data-min="0" data-max="100"><div class="slider-track"><div class="slider-fill"><div class="slider-grab"></div></div></div><span class="slider-value">72%</span></div>
 								</div>
 							</div>
@@ -154,7 +151,6 @@
 									<span class="s-icon tile-cyan"><span class="s-glyph icon-globe"></span></span>
 									<div class="s-head-copy">
 										<span class="s-title">Outbound network</span>
-										<span class="s-sub">How FCAE reaches the internet before the tunnel.</span>
 									</div>
 								</div>
 								<div class="row">
@@ -171,7 +167,6 @@
 									<span class="s-icon tile-indigo"><span class="s-glyph icon-link"></span></span>
 									<div class="s-head-copy">
 										<span class="s-title">Upstream proxy</span>
-										<span class="s-sub">Optional extra hop before the selected protocol.</span>
 									</div>
 									<div class="spacer"></div>
 									<span class="mini-chip"><span>OPTIONAL</span></span>
@@ -181,7 +176,6 @@
 									<span class="valid-pill" id="proxy-valid"><span class="valid-dot"></span><span>VALID</span></span>
 								</div>
 								<div class="proxy-notes">
-									<span class="note" data-hint="Left empty, traffic leaves through the selected protocol only.">Leave empty to connect straight through the selected protocol.</span>
 									<span id="proxy-validation" class="note validation-error"></span>
 								</div>
 							</div>
@@ -195,7 +189,6 @@
 									<span class="s-icon tile-amber"><span class="s-glyph icon-refresh"></span></span>
 									<div class="s-head-copy">
 										<span class="s-title">Updates &amp; startup</span>
-										<span class="s-sub">Automatic checks keep FCAE current.</span>
 									</div>
 								</div>
 								<div class="row toggle-row"><div class="row-copy"><span class="label">Check automatically</span><span class="row-sub">Runs once when FCAE starts.</span></div><div class="toggle on" data-hint="Checks for a newer build when the app starts." data-set="auto_update"><span class="toggle-track"><span class="knob"></span></span></div></div>
@@ -228,7 +221,6 @@
 									<span class="s-icon tile-cyan"><span class="s-glyph icon-stack"></span></span>
 									<div class="s-head-copy">
 										<span class="s-title">TUN engine</span>
-										<span class="s-sub">Kernel driver that carries your traffic.</span>
 									</div>
 								</div>
 								<div class="row">
@@ -247,7 +239,6 @@
 									<span class="s-icon tile-mint"><span class="s-glyph icon-shield-check"></span></span>
 									<div class="s-head-copy">
 										<span class="s-title">DNS &amp; leak protection</span>
-										<span class="s-sub">Keep lookups and traffic inside the tunnel.</span>
 									</div>
 								</div>
 								<div class="row toggle-row" id="tun-dns-firewall-row"><div class="row-copy"><span class="label">DNS firewall</span><span class="row-sub">Answers DNS only through the tunnel.</span></div><div class="toggle" data-hint="Answers DNS only through the tunnel, so a look-up cannot leave around it and say where you are going." data-set="dns_firewall"><span class="toggle-track"><span class="knob"></span></span></div></div>
@@ -274,7 +265,6 @@
 									<span class="s-icon tile-blue"><span class="s-glyph icon-sliders"></span></span>
 									<div class="s-head-copy">
 										<span class="s-title">MTU &amp; buffers</span>
-										<span class="s-sub">Tuning for high-latency or lossy links.</span>
 									</div>
 								</div>
 								<div class="field-grid">
@@ -305,12 +295,10 @@
 									<span class="s-icon tile-mint"><span class="s-glyph icon-pulse"></span></span>
 									<div class="s-head-copy">
 										<span class="s-title">Test &amp; verify</span>
-										<span class="s-sub">Measure before you connect.</span>
 									</div>
 									<div class="spacer"></div>
 									<span class="mini-chip"><span>IDLE</span></span>
 								</div>
-								<span class="note">Runs the same probe as Test All in the protocol dialog.</span>
 								<div class="test-actions">
 									<button class="tool-button primary with-icon" data-protocol-test-all="1" tab-index="auto"><span class="btn-icon icon-pulse"></span><span>Test all routes</span></button>
 								</div>
@@ -330,11 +318,9 @@
 									<span class="s-icon tile-cyan"><span class="s-glyph icon-route"></span></span>
 									<div class="s-head-copy">
 										<span class="s-title">Inline routing rules</span>
-										<span class="s-sub">One rule per line — the tag picks the path.</span>
 									</div>
 								</div>
 								<textarea class="text-field rules-area" data-set="routes_inline" placeholder="[direct] domain.com"></textarea>
-								<span class="note">Unknown tags stay on the default route and are reported in Logs. These rules apply to Aether routes only.</span>
 							</div>
 
 							<div class="card s-card glass">
@@ -342,12 +328,10 @@
 									<span class="s-icon tile-violet"><span class="s-glyph icon-tree"></span></span>
 									<div class="s-head-copy">
 										<span class="s-title">Split tunneling</span>
-										<span class="s-sub">Choose destinations and apps that skip the tunnel.</span>
 									</div>
 								</div>
 								<div class="row"><div class="row-copy"><span class="label">Destination split tunneling</span><span class="row-sub">Send matching destinations outside the tunnel.</span></div><button class="tool-button" id="destination-open" tab-index="auto"><span>Add destination</span></button></div>
 								<div class="row"><div class="row-copy"><span class="label">Per-app split tunneling</span><span class="row-sub">Choose which apps use the tunnel.</span></div><button class="tool-button" id="app-route-open" tab-index="auto"><span>Select apps</span></button></div>
-								<span class="note">Destination rules are matched before per-app rules; both open in their own dialog.</span>
 							</div>
 						</div>
 
@@ -357,7 +341,6 @@
 									<span class="s-icon tile-mint"><span class="s-glyph icon-lightning"></span></span>
 									<div class="s-head-copy">
 										<span class="s-title">Order of evaluation</span>
-										<span class="s-sub">How a connection is decided.</span>
 									</div>
 								</div>
 								<span class="eval-cap">First match wins for each connection.</span>
@@ -421,7 +404,6 @@
 											<span class="s-icon tile-cyan"><span class="s-glyph icon-power"></span></span>
 											<div class="s-head-copy">
 												<span class="s-title">Aether engine</span>
-												<span class="s-sub">WARP / MASQUE transport and handshake.</span>
 											</div>
 											<div class="spacer"></div>
 											<span class="mini-chip accent"><span>AETHER</span></span>
@@ -439,13 +421,11 @@
 											<span class="s-icon tile-mint"><span class="s-glyph icon-link"></span></span>
 											<div class="s-head-copy">
 												<span class="s-title">Local listeners</span>
-												<span class="s-sub">Apps on this machine can use these local proxies.</span>
 											</div>
 										</div>
 										<div class="row"><div class="row-copy"><span class="label">SOCKS5 listener</span><span class="row-sub mono">127.0.0.1:1819</span></div><div class="row-inline"><input type="text" class="text-field port mono" data-set="socks_port" value="1819" aria-label="Aether SOCKS5 port" /><div class="toggle on" data-set="socks_enabled"><span class="toggle-track"><span class="knob"></span></span></div></div></div>
 										<div class="row"><div class="row-copy"><span class="label">HTTP listener</span><span class="row-sub mono">127.0.0.1:1820</span></div><div class="row-inline"><input type="text" class="text-field port mono" data-set="http_port" value="1820" aria-label="Aether HTTP port" /><div class="toggle on" data-set="http_enabled"><span class="toggle-track"><span class="knob"></span></span></div></div></div>
 										<div class="hairline"></div>
-										<span class="note">Bound to localhost only — nothing is exposed to your LAN unless LAN sharing is on.</span>
 									</div>
 								</div>
 
@@ -456,7 +436,6 @@
 												<span class="s-icon tile-violet"><span class="s-glyph icon-shield"></span></span>
 												<div class="s-head-copy">
 													<span class="s-title">Zero Trust</span>
-													<span class="s-sub">Cloudflare Access for managed networks.</span>
 												</div>
 											</div>
 											<div class="field-col zt-field"><span class="field-label">Team</span><input type="text" class="text-field wide mono" data-set="team_name" placeholder="my-team.cloudflareaccess.com" /></div>
@@ -472,7 +451,6 @@
 											<span class="s-icon tile-blue"><span class="s-glyph icon-shield-check"></span></span>
 											<div class="s-head-copy">
 												<span class="s-title">ECH &amp; advanced</span>
-												<span class="s-sub">Encrypted Client Hello and handshake tuning.</span>
 											</div>
 										</div>
 										<div class="row toggle-row"><div class="row-copy"><span class="label">ECH</span><span class="row-sub">Hides the destination hostname.</span></div><div class="toggle" data-hint="Encrypted Client Hello: hides the name of the site being reached from anything on the path." data-set="ech_enabled"><span class="toggle-track"><span class="knob"></span></span></div></div>
@@ -495,10 +473,8 @@
 									<span class="s-icon tile-cyan"><span class="s-glyph icon-route"></span></span>
 									<div class="s-head-copy">
 										<span class="s-title">Aether routes</span>
-										<span class="s-sub">Inline routing rules moved to their own section.</span>
 									</div>
 								</div>
-								<span class="note">Per-domain routing rules for Aether are edited in <span class="text-accent">Settings → Routing → Inline routing rules</span>. The same rules apply to every Aether route.</span>
 							</div>
 						</div>
 
@@ -509,7 +485,6 @@
 									<span class="s-icon tile-violet"><span class="s-glyph icon-globe"></span></span>
 									<div class="s-head-copy">
 										<span class="s-title">Aether Tor</span>
-										<span class="s-sub">Route traffic through the Tor network with optional bridges.</span>
 									</div>
 								</div>
 								<div class="s-cols">
@@ -538,7 +513,6 @@
 										<span class="s-icon tile-amber"><span class="s-glyph icon-wrench"></span></span>
 										<div class="s-head-copy">
 											<span class="s-title">TLS fragmentation</span>
-											<span class="s-sub">Split the ClientHello to get past deep packet inspection.</span>
 										</div>
 									</div>
 									<div class="row"><span class="label">Enable</span><div class="toggle" data-set="fragment_enabled"><span class="toggle-track"><span class="knob"></span></span></div></div>
@@ -555,7 +529,6 @@
 										<span class="s-icon tile-cyan"><span class="s-glyph icon-shield"></span></span>
 										<div class="s-head-copy">
 											<span class="s-title">Aether TLS</span>
-											<span class="s-sub">Certificate checks and cipher / extension controls.</span>
 										</div>
 									</div>
 									<div class="row"><span class="label">Verify Aether TLS certificates</span><div class="toggle on" data-set="tls_verify"><span class="toggle-track"><span class="knob"></span></span></div></div>
@@ -574,7 +547,6 @@
 									<span class="s-icon tile-blue"><span class="s-glyph icon-sliders"></span></span>
 									<div class="s-head-copy">
 										<span class="s-title">TLS parameters</span>
-										<span class="s-sub">Optional overrides for ciphers, groups and extensions.</span>
 									</div>
 								</div>
 								<div class="field-grid">
@@ -598,7 +570,6 @@
 									<span class="s-icon tile-cyan"><span class="s-glyph icon-search"></span></span>
 									<div class="s-head-copy">
 										<span class="s-title">Aether scanner</span>
-										<span class="s-sub">SNI and WARP API overrides used while scanning.</span>
 									</div>
 								</div>
 								<div class="field-grid">
@@ -621,7 +592,6 @@
 									<span class="s-icon tile-cyan"><span class="s-glyph icon-globe"></span></span>
 									<div class="s-head-copy">
 										<span class="s-title">Psiphon</span>
-										<span class="s-sub">Transport and region selection for the Psiphon core.</span>
 									</div>
 									<div class="spacer"></div>
 									<span class="mini-chip accent"><span>PSIPHON</span></span>
@@ -635,7 +605,6 @@
 									<span class="s-icon tile-mint"><span class="s-glyph icon-link"></span></span>
 									<div class="s-head-copy">
 										<span class="s-title">Psiphon listeners</span>
-										<span class="s-sub">Local proxies opened while Psiphon is running.</span>
 									</div>
 								</div>
 								<div class="row"><span class="label">SOCKS5 listener</span><div class="toggle" data-set="psiphon_socks_enabled"><span class="toggle-track"><span class="knob"></span></span></div></div>
@@ -653,14 +622,12 @@
 								<span class="s-icon tile-indigo"><span class="s-glyph icon-cpu"></span></span>
 								<div class="s-head-copy">
 									<span class="s-title">Xray · sing-box · Mihomo</span>
-									<span class="s-sub">Saved configs, subscriptions and local listeners for the protocol-stack cores.</span>
 								</div>
 							</div>
 							<div class="row">
 								<span class="label">Saved configs, listeners and subscription groups</span>
 								<button class="tool-button primary" id="core-config-open" tab-index="auto"><span>Saved configs</span></button>
 							</div>
-							<span class="note">Open the config library to add share links or native configs, import subscription URLs, test configs, and set local listeners and the core log level.</span>
 						</div>
 					</div>
 
@@ -672,7 +639,6 @@
 									<span class="s-icon tile-amber"><span class="s-glyph icon-desktop"></span></span>
 									<div class="s-head-copy">
 										<span class="s-title">Firefox IP Protection</span>
-										<span class="s-sub">Accounts, location and relay URL.</span>
 									</div>
 									<div class="spacer"></div>
 									<button class="tool-button" id="fx-open" title="Firefox IP Protection settings" tab-index="auto"><span>Firefox settings</span></button>
@@ -689,7 +655,6 @@
 									<span class="s-icon tile-cyan"><span class="s-glyph icon-link"></span></span>
 									<div class="s-head-copy">
 										<span class="s-title">Firefox listeners</span>
-										<span class="s-sub">Local proxies opened while Firefox is the active core.</span>
 									</div>
 								</div>
 								<div class="row"><span class="label">Firefox SOCKS5</span><div class="row-inline"><input type="text" class="text-field port" data-set="firefox_socks_port" data-min="1" data-max="65535" aria-label="Firefox SOCKS5 port" /><div class="toggle" data-set="firefox_socks_enabled"><span class="toggle-track"><span class="knob"></span></span></div></div></div>
@@ -706,13 +671,11 @@
 									<span class="s-icon tile-violet"><span class="s-glyph icon-globe"></span></span>
 									<div class="s-head-copy">
 										<span class="s-title">URnetwork</span>
-										<span class="s-sub">Accounts and location for the URnetwork core.</span>
 									</div>
 									<div class="spacer"></div>
 									<button class="tool-button" id="ur-open" tab-index="auto"><span>URnetwork settings</span></button>
 								</div>
 								<div class="row"><span class="label">URnetwork log level</span><select class="text-field wide" data-set="urnetwork_log" aria-label="URnetwork log level"><option value="0">Silent</option><option value="1">Error</option><option value="2">Warning</option><option value="3">Info</option><option value="4">Debug</option></select></div>
-								<span class="note">Choose a region, transport and account in the URnetwork dialog. Local listeners can also be enabled below.</span>
 							</div>
 
 							<div class="card s-card glass s-col">
@@ -720,7 +683,6 @@
 									<span class="s-icon tile-mint"><span class="s-glyph icon-link"></span></span>
 									<div class="s-head-copy">
 										<span class="s-title">URnetwork listeners</span>
-										<span class="s-sub">Local proxies opened while URnetwork is the active core.</span>
 									</div>
 								</div>
 								<div class="row"><span class="label">URnetwork SOCKS5</span><div class="row-inline"><input type="text" class="text-field port" data-set="ur_socks_port" data-min="1" data-max="65535" aria-label="URnetwork SOCKS5 port" /><div class="toggle" data-set="ur_socks_enabled"><span class="toggle-track"><span class="knob"></span></span></div></div></div>
@@ -739,12 +701,10 @@
 									<span class="s-icon tile-mint"><span class="s-glyph icon-pulse"></span></span>
 									<div class="s-head-copy">
 										<span class="s-title">Tests</span>
-										<span class="s-sub">Tune how routes and configs are tested.</span>
 									</div>
 								</div>
 								<div class="tone-row">
 									<div class="tone-top"><span class="tone-label">Test workers</span><div class="spacer"></div><span class="tone-val slider-mirror">2</span></div>
-									<span class="tone-sub" data-hint="How many routes or configs the Test buttons test at once. 0 tests every job of a batch at the same time (up to 32).">How many routes or configs Test buttons check at once. 0 tests every job of a batch at once.</span>
 									<div class="slider" id="test-workers-slider" data-set="test_workers" data-min="0" data-max="32" data-unit=""><div class="slider-track"><div class="slider-fill"><div class="slider-grab"></div></div></div><span class="slider-value">2</span></div>
 									<div class="slider-scale"><span>0</span><span>16</span><span>32</span></div>
 								</div>
@@ -759,7 +719,6 @@
 									<span class="s-icon tile-blue"><span class="s-glyph icon-terminal"></span></span>
 									<div class="s-head-copy">
 										<span class="s-title">Logging</span>
-										<span class="s-sub">What gets written and for how long.</span>
 									</div>
 								</div>
 								<div class="row toggle-row"><div class="row-copy"><span class="label">Write logs to disk</span><span class="row-sub">Rotated at 5 MB · keeps troubleshooting offline.</span></div><div class="toggle on" data-set="logging" id="diag-logging"><span class="toggle-track"><span class="knob"></span></span></div></div>
@@ -801,7 +760,6 @@
 									<span class="s-icon tile-blue"><span class="s-glyph icon-sliders"></span></span>
 									<div class="s-head-copy">
 										<span class="s-title">Build details</span>
-										<span class="s-sub">This copy of FCAE VPN.</span>
 									</div>
 								</div>
 								<div class="row">

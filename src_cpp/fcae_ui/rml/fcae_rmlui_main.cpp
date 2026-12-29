@@ -4065,7 +4065,10 @@ void UpdateSponsorCard(Rml::ElementDocument* document)
                      uint32_t scale, int x, int y) {
         Rml::Element* element = ById(document, id);
         if (!element) return;
-        const bool valid = campaign && pixels && generation && width && height
+        // Show the artwork whenever the core handed us valid pixels -- the
+        // built-in demo card included, exactly as the Dear ImGui card does --
+        // not only for a live campaign, so the two layers agree.
+        const bool valid = pixels && generation && width && height
             && width <= 16384 && height <= 16384
             && static_cast<size_t>(width) * height <= bytes / 4;
 #if defined(FCAE_RMLUI_GL) || defined(FCAE_RMLUI_DX11) || defined(FCAE_RMLUI_METAL)
