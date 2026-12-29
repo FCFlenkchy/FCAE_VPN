@@ -2122,7 +2122,11 @@ private:
             audio->AddEventListener("click", this);
             sponsor_controls.push_back(audio);
         }
-        for (const char* id : { "sponsor-cta", "sponsor-body" }) {
+        // The two inner targets first, the card last: a press on the link or
+        // the artwork reaches them before it reaches the card around them. The
+        // card itself is a target too, so the whole strip answers a press the
+        // way the Dear ImGui card does ("Click to open").
+        for (const char* id : { "sponsor-cta", "sponsor-body", "sponsor-card" }) {
             if (Rml::Element* control = ById(document, id)) {
                 control->AddEventListener("click", this);
                 sponsor_controls.push_back(control);
@@ -2208,11 +2212,10 @@ private:
             // routes in it the list drew straight off the bottom of the page
             // and had nothing to scroll. The height is the content's, capped at
             // the most that fits under the field.
-            // A height, not a max-height, and one per list: the mode list is two
-            // rows and shows whole; the route list is twelve and scrolls. Both
-            // figures are the content's own height with the list's padding, and
-            // both stop short of the card under the fields.
-            menu->SetProperty("height", "94dp");
+            // A height, not a max-height, and one per list. The mode list is a
+            // caption and two 58dp rows; with the 8dp padding that is 159dp, so
+            // the whole list shows without a scrollbar inside the popup.
+            menu->SetProperty("height", "159dp");
         }
         menu_open = id;
     }
@@ -2293,6 +2296,11 @@ private:
         // builds its rows the moment it is opened. Rebuilding them on every
         // tab switch dirtied layout for a panel nobody could see.
         ShowTransportDialog(false);
+        // The mode list lives inside that dialog's markup, but the dropdown is
+        // pressed on its own: the first press on TUN/PROXY opened an empty
+        // popup unless the protocol editor had been opened first. Fill it once
+        // on bind too.
+        BuildModeMenu(document);
         ShowMenu(menu_open);
     }
 
@@ -2773,7 +2781,8 @@ private:
                 }
                 ui_request_redraw();
             }
-            else if (control->GetId() == "sponsor-cta" || control->GetId() == "sponsor-body")
+            else if (control->GetId() == "sponsor-cta" || control->GetId() == "sponsor-body"
+                     || control->GetId() == "sponsor-card")
                 ui_open_sponsor_link(control->GetId() == "sponsor-cta");
             else
             {
@@ -4048,7 +4057,13 @@ void UpdateSponsorCard(Rml::ElementDocument* document)
     };
     text(ById(document, "sponsor-title"), campaign ? info.title : "Become a sponsor");
     text(ById(document, "sponsor-message"), campaign ? info.message : "Reach privacy-minded users on every connect.");
-    text(ById(document, "sponsor-cta"), "Sponsor us");
+    // The call to action is the sponsor-policy link, so it reads as the
+    // invitation it is. The empty state's title ("Become a sponsor") would
+    // only repeat it: that title is shown for a campaign (the sponsor's own
+    // name), and the invitation is the link alone.
+    text(ById(document, "sponsor-cta"), "Want to become a sponsor?");
+    if (Rml::Element* title = ById(document, "sponsor-title"))
+        title->SetClass("hidden", !campaign);
     const std::string count = campaign && info.campaign_count > 1
         ? std::to_string(info.campaign_count) + " sponsors" : "";
     text(ById(document, "sponsor-count"), count.c_str());
@@ -4166,15 +4181,38 @@ void BuildModeMenu(Rml::ElementDocument* document)
     Rml::Element* menu = ById(document, "mode-rows");
     if (!menu)
         return;
+    // The dropdown's anatomy is the design's (screens_menus.js: "Connection
+    // mode" caption, a 58dp row per mode with an icon tile, the name, the one
+    // line explaining it and a check on the chosen one). The row stays the
+    // click target: the host walks up from whatever inside it was pressed to
+    // the element carrying data-mode.
+    const auto row = [](bool active, const char* mode, const char* tone, const char* glyph,
+                        const char* label, const char* sub) {
+        Rml::String html = "<div class=\"menu-item";
+        if (active) html += " on";
+        html += "\" data-mode=\"";
+        html += mode;
+        html += "\"><span class=\"menu-ico ";
+        html += tone;
+        html += "\"><span class=\"menu-ico-glyph ";
+        html += glyph;
+        html += "\"></span></span><span class=\"menu-copy\"><span class=\"menu-label\">";
+        html += label;
+        html += "</span><span class=\"menu-sub\">";
+        html += sub;
+        html += "</span></span>";
+        if (active) html += "<span class=\"menu-check\"><span class=\"menu-check-glyph\"></span></span>";
+        html += "</div>";
+        return html;
+    };
 #if defined(FCAE_IOS)
     (void)tun;
-    menu->SetInnerRML("<div class=\"menu-item on\" data-mode=\"0\"><span>TUN</span></div>");
+    menu->SetInnerRML(Rml::String("<div class=\"menu-title\">Connection mode</div>")
+        + row(true, "0", "menu-ico-tun", "icon-shield", "TUN", "System-wide tunnel"));
 #else
-    menu->SetInnerRML(
-        Rml::String("<div class=\"menu-item") + (tun ? " on" : "")
-        + "\" data-mode=\"0\"><span>TUN</span></div>"
-        + "<div class=\"menu-item" + (tun ? "" : " on")
-        + "\" data-mode=\"1\"><span>PROXY</span></div>");
+    menu->SetInnerRML(Rml::String("<div class=\"menu-title\">Connection mode</div>")
+        + row(tun, "0", "menu-ico-tun", "icon-shield", "TUN", "System-wide tunnel")
+        + row(!tun, "1", "menu-ico-proxy", "icon-globe", "PROXY", "Local SOCKS5 / HTTP proxy only"));
 #endif
 }
 

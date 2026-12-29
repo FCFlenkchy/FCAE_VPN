@@ -7161,3 +7161,206 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 	}
 	#sponsor-title { font-size: 13dp; }
 }
+
+/* --------------------------------------------------------------------------
+   Audit pass 5: mode dropdown placement + design rows, mobile transport row,
+   sponsor invitation link, stop-pill / stat-tile fit.
+   -------------------------------------------------------------------------- */
+
+/* The mode list hangs under its combo, right-aligned (screens_menus.js: the
+   250dp menu ends at the combo's right edge, 8dp below the button). With no
+   positioned parent the absolutely positioned menu fell back to the combo's
+   own top-left corner and covered the control it belongs to. */
+.seg-control { position: relative; }
+#mode-menu {
+	top: 52dp;
+	right: 0;
+	width: 250dp;
+	padding: 8dp;
+	border-radius: 18dp;
+	background: rgba(11, 25, 48, 98%);
+	border-color: rgba(255, 255, 255, 18%);
+	box-shadow: 0 26dp 60dp rgba(2, 8, 18, 80%);
+}
+
+.menu-title {
+	display: block;
+	font-size: 9dp;
+	font-weight: 800;
+	letter-spacing: 1.3dp;
+	text-transform: uppercase;
+	color: #6b7e99;
+	padding: 2dp 6dp 6dp 6dp;
+}
+
+#mode-menu .menu-item {
+	display: flex;
+	flex-direction: row;
+	align-items: center;
+	justify-content: flex-start;
+	gap: 12dp;
+	min-height: 58dp;
+	padding: 8dp 10dp;
+	border-radius: 12dp;
+	border-width: 1dp;
+	border-color: transparent;
+	background: transparent;
+	color: #f4f8ff;
+	font-size: 13.5dp;
+	font-weight: 700;
+	text-align: left;
+}
+#mode-menu .menu-item:hover { background: rgba(255, 255, 255, 6%); color: #f4f8ff; }
+#mode-menu .menu-item.on {
+	background: rgba(34, 211, 238, 10%);
+	decorator: horizontal-gradient( rgba(34, 211, 238, 20%) rgba(59, 130, 246, 10%) );
+	border-color: rgba(34, 211, 238, 36%);
+	color: #ffffff;
+}
+
+.menu-ico {
+	display: flex;
+	flex-direction: row;
+	align-items: center;
+	justify-content: center;
+	width: 28dp;
+	height: 28dp;
+	border-radius: 9dp;
+	border-width: 1dp;
+	border-color: rgba(255, 255, 255, 25%);
+	flex: none;
+}
+.menu-ico-tun { background: #22d3ee; decorator: horizontal-gradient( #22d3ee #3b82f6 ); }
+.menu-ico-proxy { background: #6366f1; decorator: horizontal-gradient( #6366f1 #8b5cf6 ); }
+.menu-ico-glyph { display: block; width: 14dp; height: 14dp; }
+.menu-ico-glyph.icon-shield { decorator: image( fcae://icon/shield ); }
+.menu-ico-glyph.icon-globe { decorator: image( fcae://icon/globe ); }
+
+.menu-copy { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; }
+.menu-label { display: block; font-size: 13.5dp; font-weight: 750; line-height: 19dp; color: #f4f8ff; }
+.menu-sub { display: block; font-size: 10.5dp; font-weight: 500; line-height: 14dp; color: #6b7e99; }
+#mode-menu .menu-item.on .menu-label { color: #ffffff; }
+#mode-menu .menu-item.on .menu-sub { color: #c4ecf8; }
+
+.menu-check {
+	display: flex;
+	flex-direction: row;
+	align-items: center;
+	justify-content: center;
+	width: 18dp;
+	height: 18dp;
+	border-radius: 9dp;
+	flex: none;
+	background: #22d3ee;
+	decorator: horizontal-gradient( #22d3ee #3b82f6 );
+	border-width: 1dp;
+	border-color: rgba(255, 255, 255, 50%);
+	box-shadow: 0 0 10dp rgba(34, 211, 238, 60%);
+}
+.menu-check-glyph { display: block; width: 10dp; height: 10dp; decorator: image( fcae://icon/check-dark ); }
+
+/* The sponsor invitation is a text link (cyan, underlined) and the whole
+   strip answers a press. */
+#sponsor-cta, .sponsor-link { text-decoration: underline; }
+
+@media (max-width: 719dp) {
+	/* Home transport row: Protocol / Info / the TUN-Proxy mode list stay
+	   reachable on a phone. The heading copy stays hidden (the design has no
+	   page title on mobile) and the three controls share one row above the
+	   hero, sized to fit a 360dp screen. */
+	#layout > #page-header {
+		display: flex; flex-direction: row; align-items: center;
+		margin: 0 0 10dp 0; gap: 0;
+	}
+	#layout > #page-header .page-head-copy,
+	#layout > #page-header > .spacer { display: none; }
+	#layout > #page-header .transport-row { width: 100%; flex-wrap: nowrap; gap: 8dp; }
+	#layout > #page-header .transport-row .field-wrap { flex: 1 1 0%; min-width: 0; }
+	#layout > #page-header #protocol-button {
+		width: auto; height: 40dp; padding: 0 12dp; border-radius: 14dp; font-size: 13dp;
+	}
+	#layout > #page-header #protocol-button .tr-icon { width: 16dp; height: 16dp; margin-right: 8dp; }
+	#layout > #page-header .transport-inline { font-size: 11.5dp; }
+	#layout > #page-header #connection-info {
+		width: 40dp; height: 40dp; padding: 0; flex: none;
+		justify-content: center; border-radius: 14dp;
+	}
+	#layout > #page-header #connection-info .transport-label { display: none; }
+	#layout > #page-header #connection-info .tr-icon { margin-right: 0; }
+	#layout > #page-header .seg-control {
+		flex: none; padding: 0; background: transparent; border-width: 0; border-radius: 0;
+	}
+	#layout > #page-header #mode-combo {
+		width: 86dp; height: 40dp; padding: 0 10dp; gap: 6dp;
+		justify-content: center; border-radius: 14dp; font-size: 13dp;
+	}
+	#layout > #page-header #mode-menu { top: 46dp; right: 0; }
+
+	/* Sponsor strip: one row. With no live campaign the strip is the
+	   invitation itself -- star logo on the left, "Want to become a sponsor?"
+	   in cyan with the chevron at the right edge; a campaign keeps its
+	   artwork behind and its own title beside the logo. The head is the
+	   first child in the markup, so the row runs reversed to put the logo
+	   (the body) on the left. */
+	#sponsor-card {
+		flex-direction: row-reverse; align-items: center; gap: 10dp;
+		min-height: 56dp; height: auto; padding: 8dp 14dp;
+	}
+	#sponsor-card #sponsor-body {
+		position: static; flex: 0 1 auto; width: auto; height: auto;
+		padding: 0; gap: 10dp; flex-direction: row; align-items: center;
+		background: transparent; border-width: 0; border-radius: 0; overflow: visible;
+	}
+	#sponsor-card #sponsor-art { flex: none; gap: 10dp; align-items: center; }
+	#sponsor-card .sponsor-copy {
+		display: flex; flex-direction: column; flex: 0 1 auto; min-width: 0; overflow: hidden;
+	}
+	#sponsor-card #sponsor-title { font-size: 12.5dp; white-space: nowrap; }
+	#sponsor-card #sponsor-head {
+		position: static; transform: none; flex: 1 1 auto; min-width: 0;
+		height: auto; justify-content: flex-start; gap: 6dp;
+	}
+	#sponsor-card #sponsor-cta, #sponsor-card .sponsor-link {
+		font-size: 11.5dp; font-weight: 700; white-space: nowrap;
+	}
+	/* The link sits beside the logo and the chevron keeps the far edge. */
+	#sponsor-card .sponsor-cta-chev { margin-left: auto; }
+
+	/* Stop pill hugs its content on a phone (the TUN key badge is desktop
+	   only): the fixed 152dp width left a band of dead space after the
+	   label. */
+	#tun-stop { width: auto; padding: 0 14dp 0 6dp; }
+
+	/* Stat tiles: every tile reads label / value / unit from the same top
+	   edge so the four line up across the row (centring the column made
+	   UPTIME, which has no unit line, sit lower than the rest). */
+	#wedge .stat-tile {
+		justify-content: flex-start; height: 60dp; padding: 8dp 9dp;
+	}
+	#wedge .stat-label, #wedge .stat-value { white-space: nowrap; }
+}
+
+/* The four-across row fits 390dp at 14dp figures; below that the value
+   shrinks with the tile so "00:30:47" and "783.20" never spill over the tile
+   border (they did at 360dp). */
+@media (max-width: 389dp) {
+	#wedge .stat-grid { gap: 5dp; }
+	#wedge .stat-tile { padding: 8dp 8dp; }
+	#wedge .stat-value, #wedge #download-rate, #wedge #upload-rate, #wedge #connection-uptime {
+		font-size: 12.5dp; line-height: 18dp;
+	}
+}
+@media (max-width: 359dp) {
+	#wedge .stat-tile { padding: 8dp 6dp; }
+	#wedge .stat-value, #wedge #download-rate, #wedge #upload-rate, #wedge #connection-uptime {
+		font-size: 11.5dp; line-height: 17dp;
+	}
+}
+@media (max-width: 329dp) {
+	#wedge .stat-grid { gap: 4dp; }
+	#wedge .stat-tile { padding: 8dp 5dp; }
+	#wedge .stat-label { font-size: 7.5dp; letter-spacing: 0.6dp; }
+	#wedge .stat-value, #wedge #download-rate, #wedge #upload-rate, #wedge #connection-uptime {
+		font-size: 10.5dp; line-height: 16dp;
+	}
+}

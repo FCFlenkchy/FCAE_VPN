@@ -368,7 +368,7 @@
 							<span class="caption" id="sponsor-heading">SPONSOR</span>
 							<div class="spacer"></div>
 							<div class="sponsor-center">
-								<a href="#" class="sponsor-link" id="sponsor-cta" title="Become a sponsor">Sponsor us</a>
+								<a href="#" class="sponsor-link" id="sponsor-cta" title="Read the sponsor policy">Want to become a sponsor?</a>
 								<span class="sponsor-count hidden" id="sponsor-count"></span>
 							</div>
 							<span class="sponsor-cta-chev icon-chevron-right" aria-hidden="true"></span>
@@ -382,6 +382,7 @@
 								<div class="sponsor-logo"><span class="sponsor-star"></span></div>
 								<div class="sponsor-copy">
 									<span class="sponsor-title" id="sponsor-title">Become a sponsor</span>
+									<span class="sponsor-message" id="sponsor-message"></span>
 								</div>
 							</div>
 						</div>
