@@ -2679,7 +2679,9 @@ select selectbox option:checked {
 #transport-body, #info-body, #destination-body, #ur-body, .account-body, .dialog-list, .dialog-body {
 	display: flex;
 	flex-direction: column;
-	flex: 1;
+	/* Auto basis keeps an auto-height sheet from collapsing its body to zero;
+	   fixed-height desktop dialogs still grow and shrink the body to fill. */
+	flex: 1 1 auto;
 	min-height: 0;
 	overflow-y: auto;
 	gap: 8dp;
@@ -5481,7 +5483,10 @@ input.text-field.port {
 	#app-route-overlay, #connection-error-overlay, #update-overlay, #fx-overlay,
 	#fx-login-overlay, #fx-verify-overlay, #fx-captcha-overlay, #ur-overlay,
 	#ur-login-overlay, #ur-verify-overlay, #core-config-overlay { background: rgba(2, 6, 15, 74%); }
-	.account-dialog.dialog, .dialog, #core-config-dialog, #ur-dialog {
+	.account-dialog.dialog, .dialog, #core-config-dialog, #ur-dialog,
+	#transport-dialog, #info-dialog, #destination-dialog, #app-route-dialog,
+	#connection-error-dialog, #update-dialog, #fx-dialog, #fx-login-dialog,
+	#fx-verify-dialog, #fx-captcha-dialog, #ur-login-dialog, #ur-verify-dialog {
 		position: relative;
 		width: 100%; max-width: 100%; max-height: 92%;
 		padding: 26dp 20dp 20dp 20dp;
@@ -5489,7 +5494,20 @@ input.text-field.port {
 		background-color: #0c1a30;
 		decorator: vertical-gradient( #0c1a30fa #081326fa );
 		border-color: rgba(255, 255, 255, 18%);
+		/* An auto-height sheet never resolves a flex-grow body's height, and an
+		   overflow scroller contributes no intrinsic height either, so the body
+		   collapsed to zero on phones. Auto-height sheets size to their content;
+		   if the content passes the cap the sheet itself scrolls. */
+		overflow-y: auto;
 	}
+	.dialog-body, #transport-body, #info-body, #destination-body, #ur-body, .account-body {
+		flex: 0 0 auto;
+		overflow-y: visible;
+	}
+	/* The protocol list is long enough to overflow any phone: pin the head and
+	   footer and let the body be the single scroller, as on desktop. */
+	#transport-dialog { height: 88%; max-height: 88%; overflow-y: hidden; }
+	#transport-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
 	.sheet-handle { display: block; position: absolute; top: 14dp; left: 50%; margin-left: -20dp; width: 40dp; height: 4.5dp; border-radius: 3dp; background: rgba(255, 255, 255, 27%); }
 	.dialog-head { align-items: flex-start; gap: 10dp; margin-bottom: 16dp; }
 	.dialog-head-icon { width: 38dp; height: 38dp; border-radius: 12dp; margin-right: 0; margin-top: 6dp; }
@@ -5519,6 +5537,9 @@ input.text-field.port {
 	.core-dialog-footer { flex-wrap: wrap; }
 
 	/* Sheet form rows */
+	/* The sheet body is the one scroller on a phone: item lists keep their
+	   natural height and the body scrolls as a whole. */
+	.dialog-list, #protocol-list { flex: none; overflow-y: visible; }
 	.dialog-body .row { flex-direction: column; align-items: stretch; gap: 6dp; padding: 0; border-bottom-width: 0; }
 	.dialog-body .row > .label { flex: none; width: 100%; font-size: 11.5dp; font-weight: 600; color: #a8b8ce; }
 	.dialog-body .row-inline { width: 100%; justify-content: space-between; }
@@ -7493,7 +7514,7 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 	border-width: 1dp; border-color: rgba(255, 255, 255, 30%);
 	box-shadow: 0 4dp 14dp rgba(34, 211, 238, 30%);
 }
-#wedge #exit-flag-glyph { font-family: FCAE Emoji; font-size: 22dp; color: #f4f8ff; }
+#wedge #exit-flag-glyph { font-family: FCAE Emoji; font-size: 22dp; color: #041226; }
 #wedge #exit-flag.empty { opacity: 1; }
 #wedge .ip-lines {
 	display: flex; flex-direction: column; flex: 1 1 0%; min-width: 0; gap: 4dp;
@@ -7630,4 +7651,33 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 	#wedge .stat-grid .stat-value, #wedge #download-rate, #wedge #upload-rate, #wedge #rtt, #wedge #connection-uptime {
 		font-size: 16.5dp; line-height: 21dp;
 	}
+}
+
+
+/* Frosted glass: a real backdrop blur behind every translucent surface,
+   matching the design's glassCard/backgroundBlur radii (cards 22dp, dock
+   26dp, dialogs 30dp, modal backdrops 10dp). Radii are in dp so the blur
+   scales with density exactly as the design's 1x blur does. */
+.card, .glass, #settings-navigation, .console-card {
+	backdrop-filter: blur(22dp);
+}
+#wedge.metrics-card { backdrop-filter: blur(22dp); }
+#nav, .dock { backdrop-filter: blur(26dp); }
+.dialog, .account-dialog { backdrop-filter: blur(30dp); }
+#mode-menu, .menu { backdrop-filter: blur(20dp); }
+#protocol-button, #connection-info, #mode-combo,
+#title-bar .pill, #title-bar .icon-button {
+	backdrop-filter: blur(14dp);
+}
+.overlay, .account-overlay { backdrop-filter: blur(10dp); }
+/* Surfaces already sitting on a blurred backdrop or parent: skip the nested
+   pass (it would blur the same pixels twice and cost another layer copy). */
+.overlay .card, .overlay .glass, .overlay .dialog, .overlay .menu,
+.account-overlay .card, .account-overlay .glass, .account-overlay .dialog {
+	backdrop-filter: none;
+}
+/* The phone hero sits on the scene with a transparent fill (mobile.js
+   heroStage), so it has no glass surface to frost. */
+@media (max-width: 719dp) {
+	#control, .hero-panel { backdrop-filter: none; }
 }

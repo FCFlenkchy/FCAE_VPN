@@ -15,7 +15,8 @@
 // So this file also carries the layer stack, the stencil clip mask and the
 // blur filter, ported from RmlUi's own MIT-licensed GL3 backend to this
 // renderer's single-program structure. Only the filter these documents use
-// (blur, from box-shadow) is compiled; anything else warns and is dropped.
+// (blur, from box-shadow and from the glass panels' backdrop-filter) is
+// compiled; anything else warns and is dropped.
 //
 // It shares the App's GL context with the Dear ImGui backend. Nothing here
 // calls ImGui, and nothing in ImGui calls this; the two never draw in the same
@@ -49,6 +50,7 @@
 #include "ui_render.h"
 #include "mountain_png.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cmath>
@@ -675,11 +677,25 @@ public:
         } else {
             // Copy the source into the postprocess pair, then run the filters
             // over it; blur is separable, so each pass reads one target and
-            // writes the other, both restricted to the active scissor.
-            glBindFramebuffer(GL_READ_FRAMEBUFFER, layer_targets[(size_t)source_handle].fbo);
-            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, post_targets[0].fbo);
-            glBlitFramebuffer(0, 0, framebuffer_width, framebuffer_height, 0, 0,
-                              framebuffer_width, framebuffer_height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            // writes the other, both restricted to the active scissor. The
+            // copy is scissor-limited too: RmlUi extends the scissor by the
+            // filter's ink overflow, so every pixel the blur reads (and every
+            // pixel the destination composite can show) is inside it. A glass
+            // panel therefore costs a panel-sized blit, not a screen-sized one.
+            int bx = 0, by = 0, bw = framebuffer_width, bh = framebuffer_height;
+            if (scissor_was_on == GL_TRUE) {
+                const int x0 = std::clamp(scissor_box[0], 0, framebuffer_width);
+                const int y0 = std::clamp(scissor_box[1], 0, framebuffer_height);
+                const int x1 = std::clamp(scissor_box[0] + scissor_box[2], 0, framebuffer_width);
+                const int y1 = std::clamp(scissor_box[1] + scissor_box[3], 0, framebuffer_height);
+                bx = x0; by = y0; bw = x1 - x0; bh = y1 - y0;
+            }
+            if (bw > 0 && bh > 0) {
+                glBindFramebuffer(GL_READ_FRAMEBUFFER, layer_targets[(size_t)source_handle].fbo);
+                glBindFramebuffer(GL_DRAW_FRAMEBUFFER, post_targets[0].fbo);
+                glBlitFramebuffer(bx, by, bx + bw, by + bh, bx, by, bx + bw, by + bh,
+                                  GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            }
             for (const Rml::CompiledFilterHandle filter_handle : filters) {
                 const auto* filter = reinterpret_cast<const CompiledFilterData*>(filter_handle);
                 if (!filter) continue;
@@ -763,9 +779,10 @@ public:
     }
 
     // -- Filters ------------------------------------------------------------
-    // The only filter the stylesheet asks for is the blur inside a box-shadow.
-    // Anything else is reported once and composited without it, which is what
-    // RmlUi does with a handle it was refused.
+    // The stylesheet asks only for blur: inside box-shadows and as the
+    // backdrop-filter that frosts the glass panels. Anything else is reported
+    // once and composited without it, which is what RmlUi does with a handle
+    // it was refused.
     Rml::CompiledFilterHandle CompileFilter(const Rml::String& name,
                                             const Rml::Dictionary& parameters) override {
         if (name == "blur") {

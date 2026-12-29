@@ -469,24 +469,15 @@ public:
         page_h = height;
     }
 
-    // Separable Gaussian over the premultiplied bitmap, restricted to the
+    // Gaussian blur over the premultiplied bitmap, restricted to the
     // composition's scissor: the shadow's region is a fraction of the page,
-    // and full-page passes per shadow per frame cost seconds for pixels the
-    // composite never shows.
+    // and the backdrop filter's region is its own rectangle. Three box passes
+    // approximate the Gaussian (each box of radius R carries variance
+    // R(R+1) ~ sigma^2/3), and prefix sums make every pass O(1) per pixel so
+    // a full-console blur costs the same as a small box-shadow blur.
     void BlurBitmap(soft::Bitmap& bm, float sigma, Rml::Rectanglei region) const
     {
         if (sigma < 0.5f || bm.w <= 0 || bm.h <= 0) return;
-        int radius = (int)std::ceil(3.0f * sigma);
-        if (radius > 64) radius = 64;
-        if (radius < 1) radius = 1;
-        std::vector<float> weight((size_t)2 * radius + 1);
-        float total = 0.0f;
-        for (int i = -radius; i <= radius; i++)
-        {
-            const float w = std::exp(-(float)(i * i) / (2.0f * sigma * sigma));
-            weight[(size_t)(i + radius)] = w;
-            total += w;
-        }
         int l = 0, t = 0, r = bm.w, b = bm.h;
         if (region.Valid() && region.Width() > 0 && region.Height() > 0)
         {
@@ -496,35 +487,77 @@ public:
             b = std::min(bm.h, region.Bottom());
         }
         if (r <= l || b <= t) return;
-        auto clampx = [&](int x) { return std::min(bm.w - 1, std::max(0, x)); };
-        auto clampy = [&](int y) { return std::min(bm.h - 1, std::max(0, y)); };
-        std::vector<float> tmp(bm.px.size(), 0.0f);
-        for (int y = t; y < b; y++)
-        {
-            for (int x = l; x < r; x++)
+        int radius = (int)std::lround(0.5f * (std::sqrt(1.0f + (4.0f / 3.0f) * sigma * sigma) - 1.0f));
+        if (radius < 1) radius = 1;
+        const int rw = r - l, rh = b - t;
+        const size_t cells = (size_t)rw * rh;
+        std::vector<float> tmp(cells * 4), tmp2(cells * 4);
+        std::vector<float> prefix((size_t)std::max(rw, rh) * 4 + 4);
+        auto horizontal = [&](const std::vector<float>& src, const soft::Bitmap* bitmap,
+                              int src_cols, int src_col0, std::vector<float>& dst) {
+            for (int y = 0; y < rh; ++y)
             {
-                for (int c = 0; c < 4; c++)
+                float* pfx = prefix.data();
+                for (int c = 0; c < 4; ++c) pfx[c] = 0.0f;
+                for (int x = 0; x < src_cols; ++x)
                 {
-                    float acc = 0.0f;
-                    for (int i = -radius; i <= radius; i++)
-                        acc += bm.px[((size_t)y * bm.w + clampx(x + i)) * 4 + c] * weight[(size_t)(i + radius)];
-                    tmp[((size_t)y * bm.w + x) * 4 + c] = acc / total;
+                    if (bitmap)
+                    {
+                        const float* s = &bitmap->px[((size_t)(t + y) * bm.w + (src_col0 + x)) * 4];
+                        for (int c = 0; c < 4; ++c)
+                            pfx[(size_t)(x + 1) * 4 + c] = pfx[(size_t)x * 4 + c] + s[c];
+                    }
+                    else
+                    {
+                        const float* s = &src[((size_t)y * src_cols + x) * 4];
+                        for (int c = 0; c < 4; ++c)
+                            pfx[(size_t)(x + 1) * 4 + c] = pfx[(size_t)x * 4 + c] + s[c];
+                    }
+                }
+                for (int x = 0; x < rw; ++x)
+                {
+                    const int x0 = std::max(0, x - radius);
+                    const int x1 = std::min(src_cols - 1, x + radius);
+                    const float inv = 1.0f / (float)(x1 - x0 + 1);
+                    float* d = &dst[((size_t)y * rw + x) * 4];
+                    for (int c = 0; c < 4; ++c)
+                        d[c] = (pfx[(size_t)(x1 + 1) * 4 + c] - pfx[(size_t)x0 * 4 + c]) * inv;
                 }
             }
-        }
-        for (int y = t; y < b; y++)
-        {
-            for (int x = l; x < r; x++)
+        };
+        auto vertical = [&](const std::vector<float>& src, std::vector<float>& dst) {
+            for (int x = 0; x < rw; ++x)
             {
-                for (int c = 0; c < 4; c++)
+                float* pfx = prefix.data();
+                for (int c = 0; c < 4; ++c) pfx[c] = 0.0f;
+                for (int y = 0; y < rh; ++y)
                 {
-                    float acc = 0.0f;
-                    for (int i = -radius; i <= radius; i++)
-                        acc += tmp[((size_t)clampy(y + i) * bm.w + x) * 4 + c] * weight[(size_t)(i + radius)];
-                    bm.px[((size_t)y * bm.w + x) * 4 + c] = acc / total;
+                    const float* s = &src[((size_t)y * rw + x) * 4];
+                    for (int c = 0; c < 4; ++c)
+                        pfx[(size_t)(y + 1) * 4 + c] = pfx[(size_t)y * 4 + c] + s[c];
+                }
+                for (int y = 0; y < rh; ++y)
+                {
+                    const int y0 = std::max(0, y - radius);
+                    const int y1 = std::min(rh - 1, y + radius);
+                    const float inv = 1.0f / (float)(y1 - y0 + 1);
+                    float* d = &dst[((size_t)y * rw + x) * 4];
+                    for (int c = 0; c < 4; ++c)
+                        d[c] = (pfx[(size_t)(y1 + 1) * 4 + c] - pfx[(size_t)y0 * 4 + c]) * inv;
                 }
             }
-        }
+        };
+        // H, V, H: the first pass reads the bitmap columns inside the region,
+        // the last writes the region back. The kernel window clamps to the
+        // region, so no stale pixels outside it are ever sampled.
+        horizontal(tmp, &bm, rw, l, tmp);
+        vertical(tmp, tmp2);
+        std::vector<float> result(cells * 4);
+        horizontal(tmp2, nullptr, rw, 0, result);
+        for (int y = 0; y < rh; ++y)
+            for (int x = 0; x < rw; ++x)
+                for (int c = 0; c < 4; ++c)
+                    bm.px[((size_t)(t + y) * bm.w + (l + x)) * 4 + c] = result[((size_t)y * rw + x) * 4 + c];
     }
 
     // A full-page quad in page coordinates, sampling the filter result 1:1.
@@ -561,10 +594,31 @@ public:
     {
         auto& src = layers[source];
         auto& dst = layers[destination];
+        // Compositing reads the source layer; it does not consume it. A
+        // backdrop filter composites the shared backdrop layer into a
+        // temporary one before the filtered result comes back, so clearing the
+        // source here would erase the page's own background.
         if (filters.empty())
         {
-            dst.insert(dst.end(), src.begin(), src.end());
-            src.clear();
+            if (&src == &dst) return;
+            for (const Draw& draw : src)
+            {
+                Draw copy = draw;
+                if (copy.owns_texture)
+                {
+                    // A filter result carried over by an unfiltered composite
+                    // is drawn under the render state in force now -- the
+                    // border-box scissor and rounded clip mask of the element
+                    // it belongs to -- not the wider input scissor the filter
+                    // ran in. Without this the blurred backdrop spills past
+                    // its rounded corners over neighbouring content.
+                    copy.clip = scissor;
+                    copy.clipped = scissor_enabled;
+                    copy.stencil_test = mask_armed;
+                    copy.stencil_ref = (uint8_t)mask_ref;
+                }
+                dst.push_back(std::move(copy));
+            }
             return;
         }
         // With filters the source has to become pixels first: rasterise it
@@ -577,7 +631,17 @@ public:
         temp.px.assign((size_t)page_w * page_h * 4, 0.0f);
         std::vector<uint8_t> saved_stencil = std::move(stencil);
         stencil.assign((size_t)page_w * page_h, 0);
+        // Only the composition's scissor region is ever read by the blur, and
+        // RmlUi already extends that region by the filter's ink overflow, so
+        // rasterising the source there instead of over the whole page keeps a
+        // backdrop filter the price of its own rectangle.
+        const bool saved_replay_clip = replay_clip_on;
+        const Rml::Rectanglei saved_clip = replay_clip;
+        replay_clip_on = scissor_enabled;
+        replay_clip = scissor;
         Replay(src, temp);
+        replay_clip_on = saved_replay_clip;
+        replay_clip = saved_clip;
         stencil = std::move(saved_stencil);
         for (const Rml::CompiledFilterHandle filter : filters)
         {
@@ -605,8 +669,8 @@ public:
         quad.stencil_test = mask_armed;
         quad.stencil_ref = (uint8_t)mask_ref;
         quad.owns_texture = true;
+        frame_textures.push_back(texture);
         dst.push_back(quad);
-        src.clear();
     }
 
     void PopLayer() override
@@ -695,18 +759,31 @@ public:
         stencil.assign((size_t)bm.w * bm.h, 0);
         Replay(layers[0], bm);
         layers[0].clear();
+        for (HostTexture* texture : frame_textures) delete texture;
+        frame_textures.clear();
+        next_layer = 1;
     }
 
     // Replays a queue in submission order: a mask write updates the stencil
     // buffer, a geometry draw tests it if it was armed when it was submitted.
+    // The same queue can be replayed more than once in a frame (a backdrop
+    // filter reads the shared backdrop layer), so filter textures live until
+    // the frame is rasterised instead of being freed by the first replay.
     void Replay(std::vector<Draw>& queue, soft::Bitmap& bm)
     {
         debug_draws += (int)queue.size();
         for (const Draw& d : queue)
         {
+            Rml::Rectanglei clip = d.clip;
+            bool clipped = d.clipped;
+            if (replay_clip_on)
+            {
+                clip = clipped ? clip.Intersect(replay_clip) : replay_clip;
+                clipped = true;
+            }
             if (d.mask_write)
             {
-                RasteriseMask(d, bm);
+                RasteriseMask(d, bm, clip, clipped);
                 continue;
             }
             const HostTexture* tex = (HostTexture*)d.texture;
@@ -716,23 +793,21 @@ public:
                 const Rml::Vertex& a = d.vertices[d.indices[i + 0]];
                 const Rml::Vertex& b = d.vertices[d.indices[i + 1]];
                 const Rml::Vertex& c = d.vertices[d.indices[i + 2]];
-                SampleTriangle(bm, tex, a, b, c, d.translation, d.transform, d.clip, d.clipped,
+                SampleTriangle(bm, tex, a, b, c, d.translation, d.transform, clip, clipped,
                                d.stencil_test ? stencil.data() : nullptr, d.stencil_ref);
             }
-            if (d.owns_texture)
-                delete (HostTexture*)d.texture;
         }
     }
 
     // The stencil half of a clip mask: clear the way GL clears (inside the
     // draw's scissor), then let the mask geometry write its value through.
-    void RasteriseMask(const Draw& d, soft::Bitmap& bm)
+    void RasteriseMask(const Draw& d, soft::Bitmap& bm, const Rml::Rectanglei& clip, bool clipped)
     {
         if (stencil.empty()) return;
-        const int cl = d.clipped ? std::max(0, d.clip.Left()) : 0;
-        const int ct = d.clipped ? std::max(0, d.clip.Top()) : 0;
-        const int cr = d.clipped ? std::min(page_w, d.clip.Right()) : page_w;
-        const int cb = d.clipped ? std::min(page_h, d.clip.Bottom()) : page_h;
+        const int cl = clipped ? std::max(0, clip.Left()) : 0;
+        const int ct = clipped ? std::max(0, clip.Top()) : 0;
+        const int cr = clipped ? std::min(page_w, clip.Right()) : page_w;
+        const int cb = clipped ? std::min(page_h, clip.Bottom()) : page_h;
         if (cr <= cl || cb <= ct) return;
         const int op = d.mask_op;
         const bool clears = (op == (int)Rml::ClipMaskOperation::Set ||
@@ -752,7 +827,7 @@ public:
             const Rml::Vertex& a = d.vertices[d.indices[i + 0]];
             const Rml::Vertex& b = d.vertices[d.indices[i + 1]];
             const Rml::Vertex& c = d.vertices[d.indices[i + 2]];
-            MaskTriangle(bm, a, b, c, d.translation, d.transform, d.clip, d.clipped, op, write_ref);
+            MaskTriangle(bm, a, b, c, d.translation, d.transform, clip, clipped, op, write_ref);
         }
     }
 
@@ -822,6 +897,9 @@ private:
     std::vector<Rml::LayerHandle> layer_stack;
     Rml::LayerHandle current_layer = 0;
     Rml::LayerHandle next_layer = 1;
+    std::vector<HostTexture*> frame_textures; // filter results, freed per frame
+    bool replay_clip_on = false;
+    Rml::Rectanglei replay_clip;
     Rml::Rectanglei scissor = Rml::Rectanglei::FromPositionSize({ 0, 0 }, { 100000, 100000 });
     Rml::Matrix4f current_transform = Rml::Matrix4f::Identity();
     bool scissor_enabled = false;

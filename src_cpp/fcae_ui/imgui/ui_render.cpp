@@ -3060,6 +3060,123 @@ static void background_pick_request(bool from_files) {
 #endif
 }
 
+// The blurred copy of the wallpaper the glass panels draw behind themselves.
+//
+// ImGui cannot sample the framebuffer it is drawing over, and the wallpaper is
+// a still picture, so the frosted layer is the picture's own blur: an
+// area-downsampled, separable-Gaussian thumbnail built once per picture and
+// magnified bilinearly by the GPU. `uv0`/`uv1`/`display` record the cover
+// mapping the wallpaper was drawn with, so a panel's rectangle picks the exact
+// slice of the picture that sits behind it.
+struct BackdropBlurState {
+    ImTextureID texture = 0;
+    ImVec2 uv0{};
+    ImVec2 uv1{};
+    ImVec2 display{};
+    uint64_t generation = 0;
+    int width = 0;
+    int height = 0;
+    bool ready = false;
+};
+static BackdropBlurState s_backdrop_blur;
+
+static bool backdrop_blur_ensure(const std::vector<uint8_t>& rgba, int w, int h, uint64_t generation) {
+    BackdropBlurState& b = s_backdrop_blur;
+    if (b.ready && b.texture && b.generation == generation && b.width == w && b.height == h)
+        return true;
+    b.ready = false;
+    if (rgba.empty() || w <= 0 || h <= 0) return false;
+    // About 192 px on the long side: the tile is magnified to the window, so a
+    // 3 px Gaussian here is a ~22 dp blur on screen, matching the stylesheet's
+    // glass radius, while the whole build stays in the hundreds of microseconds.
+    constexpr int kThumbLongSide = 192;
+    const int long_side = std::max(w, h);
+    const int sw = std::max(1, (w * kThumbLongSide + long_side / 2) / long_side);
+    const int sh = std::max(1, (h * kThumbLongSide + long_side / 2) / long_side);
+    std::vector<float> px((size_t)sw * sh * 4, 0.0f);
+    for (int y = 0; y < sh; ++y) {
+        const int y0 = y * h / sh, y1 = std::max(y0 + 1, (y + 1) * h / sh);
+        for (int x = 0; x < sw; ++x) {
+            const int x0 = x * w / sw, x1 = std::max(x0 + 1, (x + 1) * w / sw);
+            float sum[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+            int count = 0;
+            for (int yy = y0; yy < y1; ++yy) {
+                for (int xx = x0; xx < x1; ++xx) {
+                    const uint8_t* s = &rgba[((size_t)yy * w + xx) * 4];
+                    for (int c = 0; c < 4; ++c) sum[c] += (float)s[c];
+                    ++count;
+                }
+            }
+            float* d = &px[((size_t)y * sw + x) * 4];
+            for (int c = 0; c < 4; ++c) d[c] = count ? sum[c] / (float)count : 0.0f;
+        }
+    }
+    const float sigma = 3.0f;
+    const int radius = (int)std::ceil(3.0f * sigma);
+    std::vector<float> weight((size_t)2 * radius + 1);
+    float total = 0.0f;
+    for (int i = -radius; i <= radius; ++i) {
+        weight[(size_t)(i + radius)] = std::exp(-(float)(i * i) / (2.0f * sigma * sigma));
+        total += weight[(size_t)(i + radius)];
+    }
+    std::vector<float> tmp(px.size(), 0.0f);
+    for (int y = 0; y < sh; ++y) {
+        for (int x = 0; x < sw; ++x) {
+            for (int c = 0; c < 4; ++c) {
+                float acc = 0.0f;
+                for (int i = -radius; i <= radius; ++i) {
+                    const int sx = std::min(sw - 1, std::max(0, x + i));
+                    acc += px[((size_t)y * sw + sx) * 4 + c] * weight[(size_t)(i + radius)];
+                }
+                tmp[((size_t)y * sw + x) * 4 + c] = acc / total;
+            }
+        }
+    }
+    for (int y = 0; y < sh; ++y) {
+        for (int x = 0; x < sw; ++x) {
+            for (int c = 0; c < 4; ++c) {
+                float acc = 0.0f;
+                for (int i = -radius; i <= radius; ++i) {
+                    const int sy = std::min(sh - 1, std::max(0, y + i));
+                    acc += tmp[((size_t)sy * sw + x) * 4 + c] * weight[(size_t)(i + radius)];
+                }
+                const float v = acc / total;
+                px[((size_t)y * sw + x) * 4 + c] = v < 0.0f ? 0.0f : (v > 255.0f ? 255.0f : v);
+            }
+        }
+    }
+    std::vector<uint8_t> bytes(px.size());
+    for (size_t i = 0; i < px.size(); ++i) bytes[i] = (uint8_t)(px[i] + 0.5f);
+    const ImTextureID tex = sponsor_texture_update(bytes.data(), sw, sh, generation, kUiBlurredBackdropSlot);
+    if (!tex) return false;
+    b.texture = tex;
+    b.generation = generation;
+    b.width = w;
+    b.height = h;
+    b.ready = true;
+    return true;
+}
+
+/// The frosted slice of the wallpaper behind a rounded panel: the blurred
+/// picture, cropped to the panel's rectangle, then the darkness scrim the
+/// wallpaper itself carries. The caller paints its translucent glass fill over
+/// this. Does nothing when no wallpaper is drawn.
+static void home_glass_backdrop(ImDrawList* draw, const ImVec2& min, const ImVec2& max, float rounding) {
+    if (!draw) return;
+    const BackdropBlurState& b = s_backdrop_blur;
+    if (!b.ready || !b.texture || b.display.x <= 0.0f || b.display.y <= 0.0f) return;
+    const float ux = (b.uv1.x - b.uv0.x) / b.display.x;
+    const float uy = (b.uv1.y - b.uv0.y) / b.display.y;
+    const ImVec2 a(std::clamp(b.uv0.x + min.x * ux, b.uv0.x, b.uv1.x),
+                   std::clamp(b.uv0.y + min.y * uy, b.uv0.y, b.uv1.y));
+    const ImVec2 c(std::clamp(b.uv0.x + max.x * ux, b.uv0.x, b.uv1.x),
+                   std::clamp(b.uv0.y + max.y * uy, b.uv0.y, b.uv1.y));
+    draw->AddImageRounded(b.texture, min, max, a, c, IM_COL32_WHITE, rounding);
+    const int dim = std::clamp(g_app.background_dim, 0, 100);
+    if (dim > 0)
+        draw->AddRectFilled(min, max, IM_COL32(0, 0, 0, (dim * 255 + 50) / 100), rounding);
+}
+
 /// `rgba` over the whole window: scaled to cover it, cropped around its centre.
 static bool draw_background_picture(const ImGuiIO& io, const std::vector<uint8_t>& rgba, int w, int h,
                                     uint64_t generation) {
@@ -3080,6 +3197,10 @@ static bool draw_background_picture(const ImGuiIO& io, const std::vector<uint8_t
         uv1.x = 0.5f + 0.5f * w_frac;
     }
     ImGui::GetBackgroundDrawList()->AddImage(tex, ImVec2(0.0f, 0.0f), io.DisplaySize, uv0, uv1);
+    s_backdrop_blur.uv0 = uv0;
+    s_backdrop_blur.uv1 = uv1;
+    s_backdrop_blur.display = io.DisplaySize;
+    s_backdrop_blur.ready = backdrop_blur_ensure(rgba, w, h, generation);
     // A black scrim over the image implements the independent darkness setting.
     const int dim = std::clamp(g_app.background_dim, 0, 100);
     if (dim > 0) {
@@ -3093,6 +3214,8 @@ static bool draw_background_picture(const ImGuiIO& io, const std::vector<uint8_t
 /// Draw the background the setting names: the built-in picture, one the user
 /// added, or nothing. Returns whether a picture is behind the window.
 static bool draw_mountain_background(const ImGuiIO& io) {
+    // Until this frame's picture (if any) refreshes it, panels draw no frost.
+    s_backdrop_blur.ready = false;
     if (background_custom_active()) {
         if (background_load_pixels())
             return draw_background_picture(io, s_custom_background.rgba, s_custom_background.w,
@@ -7715,13 +7838,18 @@ bool ui_tray_action_pending() {
 /// the sky is the brightest part. The panel has no colour of its own: it is
 /// the window's colour without a picture (`ImGuiCol_WindowBg` in ui_style.h),
 /// 30% see-through. With "Background: None" it is that background.
-static void home_panel_background(const ImVec2& min, const ImVec2& max, float rounding = 10.0f) {
-    // 86% rather than 70%: the artwork behind the page was showing through the
-    // panels far enough to wash out the colours of the stat row, which is the
-    // one place on this page that is meant to be read as colour and not as
-    // texture. The RmlUi panels are the same tone.
-    ImGui::GetWindowDrawList()->AddRectFilled(min, max,
-        IM_COL32(0, 0, 0, (std::clamp(g_app.ui_background_opacity, 0, 100) * 255 + 50) / 100), rounding);
+static void home_panel_background(const ImVec2& min, const ImVec2& max, float rounding = 10.0f,
+                                  bool key_card = false) {
+    // Same glass recipe as UpdateScrim() in the RmlUi host: the UI surface
+    // opacity scaled by 0.92 over the frosted wallpaper, in the same navy
+    // tone, with the 65 % floor the connection field and sponsor card keep
+    // so their contents stay readable. The frosted slice goes down first,
+    // then the translucent glass fill over it.
+    const int surface_alpha = std::max(24,
+        (std::clamp(g_app.ui_background_opacity, 0, 100) * 92 + 50) / 100);
+    const int alpha = (std::max(surface_alpha, key_card ? 65 : 0) * 255 + 50) / 100;
+    home_glass_backdrop(ImGui::GetWindowDrawList(), min, max, rounding);
+    ImGui::GetWindowDrawList()->AddRectFilled(min, max, IM_COL32(10, 22, 40, alpha), rounding);
 }
 /// The room a Home panel leaves around what it holds.
 static float home_panel_padding() {
@@ -7894,6 +8022,7 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
         (std::clamp(g_app.ui_background_opacity, 0, 100) * 92 + 50) / 100);
     const int card_alpha = (std::max(surface_alpha, 65) * 255 + 50) / 100;
     const ImU32 card_fill = IM_COL32(10, 22, 40, card_alpha);
+    home_glass_backdrop(draw, card_min, card_max, card_radius);
     draw->AddRectFilled(card_min, card_max, card_fill, card_radius);
     draw->AddRect(card_min, card_max, IM_COL32(255, 255, 255, 32), card_radius, 0, 1.0f);
     draw->AddLine(ImVec2(card_min.x + card_radius, card_min.y + 1.5f),
@@ -8161,7 +8290,7 @@ static void render_home_summary() {
         const ImVec2 panel_cursor = ImGui::GetCursorScreenPos();
         const ImVec2 panel_min(std::floor(panel_cursor.x), std::floor(panel_cursor.y));
         const ImVec2 panel_max(panel_min.x + panel_w, panel_min.y + sponsor_total_h + panel_pad * 2.0f);
-        home_panel_background(panel_min, panel_max);
+        home_panel_background(panel_min, panel_max, 10.0f, true);
 
         ImGui::BeginGroup();
         {

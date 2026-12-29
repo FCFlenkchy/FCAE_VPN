@@ -1184,10 +1184,12 @@ bool ui_core_group_remove(int group, std::string& error);
 
 // Implemented by each desktop renderer (OpenGL or DX11).
 // Shared backend texture slots: sponsor foreground/background, CAPTCHA,
-// backdrop, and the shared About, refresh and sound glyphs. Hosts release all slots.
+// backdrop, the shared About, refresh and sound glyphs, and the blurred copy of
+// the backdrop the ImGui glass panels sample. Hosts release all slots.
 constexpr int kUiSoundOnIconSlot = 6;
 constexpr int kUiSoundOffIconSlot = 7;
-constexpr int kUiTextureSlotCount = 8;
+constexpr int kUiBlurredBackdropSlot = 8;
+constexpr int kUiTextureSlotCount = 9;
 constexpr int kUiAboutIconSlot = 4;
 constexpr int kUiRefreshIconSlot = 5;
 ImTextureID sponsor_texture_update(const uint8_t* rgba, int width, int height, uint64_t generation, int slot);
