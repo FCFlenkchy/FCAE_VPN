@@ -3640,6 +3640,7 @@ static void firefox_account_rows(const std::string& root) {
 }
 
 #include "fcae_ui/shared/region_labels.h"
+#include "fcae_ui/shared/address_text.h"
 
 // The discovery cache is shared by both frontends; never rewrite the selected
 // identifier just because a provider temporarily omits it from its list.
@@ -7813,15 +7814,13 @@ float ui_sponsor_card_height(unsigned message_scale) {
     return std::max(62.0f, (line + spacing) * 2.0f * scale + 28.0f);
 }
 
-// The exit-IP card on the Dear ImGui page: the Rust core owns the lookups --
-// fcae_fetch_exit_ip runs the HTTPS requests (both address families) on a
-// worker thread -- and this side only paints the answer, so both UI layers
-// show the same two rows without either of them speaking HTTP itself.
-// Mirrors the RmlUi home's IP card.
-static void render_home_ip_card(bool connected) {
-    // Both renderers poll the same Rust cache. In particular, do not add a
-    // second worker here: a connected card must not race a direct lookup or
-    // publish an answer from an earlier listener.
+// The connection glass field on the Dear ImGui page: the exit flag and its
+// two addresses, then the round trip, the two rates and the age in a 2x2 grid
+// of rounded tiles -- the same seven facts as the RmlUi field and nothing
+// else. The Rust core owns the lookups (fcae_fetch_exit_ip runs the HTTPS
+// requests on a worker thread); this side paints the shared cache and asks
+// for a refresh when the round button is pressed.
+static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected) {
     (void)connected; // the Rust cache owns the route state, including starting
     uint64_t exit_ip_generation = 0;
     uint32_t exit_ip_state = FCAE_EXIT_IP_DISCONNECTED;
@@ -7834,109 +7833,289 @@ static void render_home_ip_card(bool connected) {
         exit_country, sizeof(exit_country));
     (void)exit_ip_generation;
     if (exit_ip_status != FCAE_OK) exit_ip_state = FCAE_EXIT_IP_FAILED;
-    // The cache returns the last successful answer for this route even while a
-    // refresh is loading or a retry is failing. Only a hidden disconnected
-    // route has no answer to show; route changes are invalidated in the cache.
     const bool hidden_disconnected = exit_ip_state == FCAE_EXIT_IP_DISCONNECTED
         && !g_app.show_disconnected_real_ip;
     const bool has_cached = exit_ip_status == FCAE_OK && !hidden_disconnected
         && (exit_ip4[0] || exit_ip6[0] || exit_country[0]);
     const std::string ip4_text = has_cached && exit_ip4[0] ? std::string(exit_ip4) : std::string("-");
-    const std::string ip6_text = has_cached && exit_ip6[0] ? std::string(exit_ip6) : std::string("-");
+    // Abbreviated the same way the RmlUi field does (shared/address_text.h)
+    // so a full 39-character IPv6 address fits its pill on a phone.
+    const std::string ip6_text = has_cached && exit_ip6[0]
+        ? AddressText::shorten_ipv6(exit_ip6) : std::string("-");
     const std::string country = has_cached ? RegionUi::upper(exit_country) : std::string();
     const char* cc_text = country.c_str();
     const bool country_code = country.size() == 2
         && cc_text[0] >= 'A' && cc_text[0] <= 'Z'
         && cc_text[1] >= 'A' && cc_text[1] <= 'Z';
     // FCAE-Emoji.ttf maps each supported regional-indicator pair to one
-    // private-use glyph. ImGui does not shape the two code points into that
-    // glyph itself, so use the same mapping as UiBidi's text path. This draws
-    // the actual COLR/CPAL flag, never two replacement diamonds or a code badge.
+    // private-use glyph; use the shared mapping for the actual flag.
     const char32_t flag_code = country_code
         ? UiBidi::flag_glyph(0x1F1E6 + (cc_text[0] - 'A'), 0x1F1E6 + (cc_text[1] - 'A'))
         : 0;
     std::string flag;
     if (flag_code) UiBidi::append_utf8(flag, flag_code);
-    // A missing or invalid country is an unknown flag, not an empty slot. This
-    // also covers a first loading lookup and privacy-hidden disconnected state.
-    else flag = u8"❔";
+    else flag = u8"\u2754";
 
     const ImGuiStyle& style = ImGui::GetStyle();
-    const float panel_pad = home_panel_padding();
-    const float panel_w = std::floor(std::max(1.0f, ImGui::GetContentRegionAvail().x));
+    const float u = std::clamp(ImGui::GetTextLineHeight() / 16.0f, 0.8f, 1.6f);
+    const float pad = std::max(10.0f * u, home_panel_padding());
+    const float width = std::floor(std::max(1.0f, ImGui::GetContentRegionAvail().x));
     const float base_x = ImGui::GetCursorPosX();
     const float card_y = ImGui::GetCursorPosY();
-    const float flag_w = 36.0f, flag_h = 24.0f;
-    const float refresh_size = icon_button_size();
-    const float row_h = std::max(flag_h, refresh_size);
-    // Refresh is on this row, beside the addresses, not on an extra row below.
-    const float card_h = panel_pad * 2.0f + row_h;
     const ImVec2 card_min = ImGui::GetCursorScreenPos();
-    home_panel_background(card_min, ImVec2(card_min.x + panel_w, card_min.y + card_h));
+    ImDrawList* const draw = ImGui::GetWindowDrawList();
 
-    ImDrawList* draw = ImGui::GetWindowDrawList();
-    const ImVec2 flag_min(card_min.x + panel_pad,
-                          card_min.y + panel_pad + (row_h - flag_h) * 0.5f);
-    const ImVec2 flag_max(flag_min.x + flag_w, flag_min.y + flag_h);
+    const bool wide = width >= 560.0f * u;
+    const float gap = 10.0f * u;
+    const float flag_size = (wide ? 50.0f : 44.0f) * u;
+    const float flag_radius = 14.0f * u;
+    const float pill_h = 21.0f * u;
+    const float pill_gap = 4.0f * u;
+    const float ip_row_h = std::max(flag_size, pill_h * 2.0f + pill_gap);
+    const float refresh_size = icon_button_size();
+    const float tile_gap = 8.0f * u;
+    const float tile_h = (wide ? 68.0f : 50.0f) * u;
+    const float grid_h = tile_h * 2.0f + tile_gap;
+    const float grid_gap = 20.0f * u;
+
+    const float inner_w = width - pad * 2.0f;
+    const float ip_block_w = wide ? std::floor((inner_w - grid_gap) * 0.5f) : inner_w;
+    const float grid_w = wide ? inner_w - grid_gap - ip_block_w : inner_w;
+    const float content_h = wide ? std::max(ip_row_h, grid_h) : ip_row_h + gap + grid_h;
+    const float card_h = pad * 2.0f + content_h;
+    const float card_radius = 22.0f * u;
+    const ImVec2 card_max(card_min.x + width, card_min.y + card_h);
+
+    // Glass body, hairline border and a soft top highlight, matching the
+    // RmlUi field's translucent fill over the background art.
+    // Same surface recipe as UpdateScrim() in the RmlUi host: the UI surface
+    // opacity scaled by 0.92, floored at 65 % so the field stays legible.
+    const int surface_alpha = std::max(24,
+        (std::clamp(g_app.ui_background_opacity, 0, 100) * 92 + 50) / 100);
+    const int card_alpha = (std::max(surface_alpha, 65) * 255 + 50) / 100;
+    const ImU32 card_fill = IM_COL32(10, 22, 40, card_alpha);
+    draw->AddRectFilled(card_min, card_max, card_fill, card_radius);
+    draw->AddRect(card_min, card_max, IM_COL32(255, 255, 255, 32), card_radius, 0, 1.0f);
+    draw->AddLine(ImVec2(card_min.x + card_radius, card_min.y + 1.5f),
+                  ImVec2(card_max.x - card_radius, card_min.y + 1.5f),
+                  IM_COL32(255, 255, 255, 24), 1.0f);
+
+    // --- exit flag + IPv4 / IPv6 pills + refresh -------------------------
+    const ImVec2 ip_origin(card_min.x + pad,
+        card_min.y + pad + (wide ? (content_h - ip_row_h) * 0.5f : 0.0f));
+    const ImVec2 flag_min = ip_origin;
+    const ImVec2 flag_max(flag_min.x + flag_size, flag_min.y + flag_size);
+    const ImU32 cyan = IM_COL32(34, 211, 238, 255);
+    const ImU32 blue = IM_COL32(59, 130, 246, 255);
+    // Soft halo, then the rounded cyan tile with a blue inner wash: a
+    // rounded approximation of the RmlUi cyan-to-blue gradient.
+    draw->AddRectFilled(ImVec2(flag_min.x - 5.0f * u, flag_min.y - 5.0f * u),
+                        ImVec2(flag_max.x + 5.0f * u, flag_max.y + 5.0f * u),
+                        IM_COL32(34, 211, 238, 26), flag_radius + 5.0f * u);
+    draw->AddRectFilled(flag_min, flag_max, cyan, flag_radius);
+    const float wash = flag_size * 0.30f;
+    draw->AddRectFilled(ImVec2(flag_min.x + flag_size - wash, flag_min.y + 4.0f * u),
+                        ImVec2(flag_max.x - 4.0f * u, flag_max.y - 4.0f * u),
+                        IM_COL32(59, 130, 246, 130), flag_radius - 3.0f * u);
+    draw->AddRect(flag_min, flag_max, IM_COL32(255, 255, 255, 77), flag_radius, 0, 1.0f);
     ImFontBaked* const baked_font = ImGui::GetFontBaked();
     const bool flag_supported = !flag.empty() && (flag_code
         ? baked_font->FindGlyphNoFallback((ImWchar)flag_code)
         : baked_font->FindGlyphNoFallback((ImWchar)0x2754));
     if (flag_supported) {
-        ImGui::PushFont(nullptr, flag_h);
-        const ImVec2 flag_size = ImGui::CalcTextSize(flag.c_str());
+        ImGui::PushFont(nullptr, flag_size * 0.42f);
+        const ImVec2 fs = ImGui::CalcTextSize(flag.c_str());
         draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
-                      ImVec2(flag_min.x + (flag_w - flag_size.x) * 0.5f,
-                             flag_min.y + (flag_h - flag_size.y) * 0.5f),
-                      IM_COL32(255, 255, 255, 255), flag.c_str());
+            ImVec2(flag_min.x + (flag_size - fs.x) * 0.5f,
+                   flag_min.y + (flag_size - fs.y) * 0.5f),
+            IM_COL32(4, 18, 38, 255), flag.c_str());
+        ImGui::PopFont();
+    } else {
+        const char* fallback = country_code ? cc_text : "-";
+        ImGui::PushFont(nullptr, flag_size * 0.34f);
+        const ImVec2 fs = ImGui::CalcTextSize(fallback);
+        draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
+            ImVec2(flag_min.x + (flag_size - fs.x) * 0.5f,
+                   flag_min.y + (flag_size - fs.y) * 0.5f),
+            IM_COL32(4, 18, 38, 255), fallback);
         ImGui::PopFont();
     }
 
-    // Two family rows inside the flag's height: the key small and muted, the
-    // address beside it, and a missing family reading a dash. The flag slot
-    // separately shows ❔ when the country is unknown.
-    const float text_x = flag_max.x + 10.0f;
-    const float line_h = flag_h / 2.0f;
-    const ImVec4 key_ink(0.545f, 0.596f, 0.678f, 1.0f);  // #8b98ad
-    const ImVec4 addr_ink(0.910f, 0.929f, 0.961f, 1.0f); // #e8edf5
-    const float refresh_x = card_min.x + panel_w - panel_pad - refresh_size;
-    const float refresh_y = card_min.y + panel_pad + (row_h - refresh_size) * 0.5f;
-    const float cc_w = cc_text[0] ? ImGui::CalcTextSize(cc_text).x : 0.0f;
-    const float cc_right = refresh_x - 8.0f;
-    const float cc_x = cc_right - cc_w;
-    const float address_right = cc_text[0] ? cc_x - 8.0f : cc_right;
-    auto family_row = [&](int row, const char* key, const char* addr) {
-        const float top = flag_min.y + (float)row * line_h;
-        const float clip_right = std::max(text_x + 1.0f, address_right);
-        const ImVec4 text_clip(text_x - 2.0f, top, clip_right, top + line_h);
-        draw->PushClipRect(ImVec2(text_clip.x, text_clip.y),
-                           ImVec2(text_clip.z, text_clip.w), true);
-        ImGui::PushFont(nullptr, 9.5f);
+    const float lines_x = flag_max.x + 10.0f * u;
+    const float lines_w = std::max(1.0f,
+        ip_block_w - flag_size - 10.0f * u - gap - refresh_size);
+    const float pills_h = pill_h * 2.0f + pill_gap;
+    const float pill_top = ip_origin.y + (ip_row_h - pills_h) * 0.5f;
+    auto draw_ip_pill = [&](int row, const char* key, const std::string& address,
+                            ImU32 address_col, float address_size) {
+        const float y = pill_top + (float)row * (pill_h + pill_gap);
+        const ImVec2 pmin(lines_x, y);
+        const ImVec2 pmax(lines_x + lines_w, y + pill_h);
+        const float radius = pill_h * 0.5f;
+        draw->AddRectFilled(pmin, pmax, IM_COL32(255, 255, 255, 11), radius);
+        draw->AddRect(pmin, pmax, IM_COL32(255, 255, 255, 22), radius, 0, 1.0f);
+        draw->PushClipRect(pmin, pmax, true);
+        ImGui::PushFont(nullptr, 9.0f * u);
         const float key_w = ImGui::CalcTextSize(key).x;
-        const ImVec2 key_pos(text_x, top + (line_h - ImGui::GetFontSize()) * 0.5f);
-        draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(), key_pos,
-                      ImGui::GetColorU32(key_ink), key, nullptr, 0.0f, &text_clip);
+        draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
+            ImVec2(pmin.x + 9.0f * u, pmin.y + (pill_h - ImGui::GetFontSize()) * 0.5f),
+            IM_COL32(107, 126, 153, 255), key);
         ImGui::PopFont();
-        ImGui::PushFont(nullptr, 11.5f);
-        const ImVec2 addr_pos(text_x + key_w + 6.0f,
-                              top + (line_h - ImGui::GetFontSize()) * 0.5f);
-        draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(), addr_pos,
-                      ImGui::GetColorU32(addr_ink), addr, nullptr, 0.0f, &text_clip);
+        const float addr_x = pmin.x + 9.0f * u + key_w + 6.0f * u;
+        ImGui::PushFont(UiText::code_font(), address_size);
+        draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
+            ImVec2(addr_x, pmin.y + (pill_h - ImGui::GetFontSize()) * 0.5f),
+            address_col, address.c_str());
         ImGui::PopFont();
         draw->PopClipRect();
     };
-    family_row(0, "IPv4:", ip4_text.c_str());
-    family_row(1, "IPv6:", ip6_text.c_str());
+    draw_ip_pill(0, "IPv4", ip4_text, IM_COL32(230, 240, 252, 255), 11.5f * u);
+    draw_ip_pill(1, "IPv6", ip6_text, IM_COL32(168, 184, 206, 255), 10.5f * u);
 
-    if (cc_text[0]) {
-        draw->AddText(ImVec2(cc_x,
-                             flag_min.y + (flag_h - ImGui::GetTextLineHeight()) * 0.5f),
-                      IM_COL32(139, 152, 174, 255), cc_text);
-    }
+    // --- the four live figures: 2x2 rounded tiles ------------------------
+    char dl_fmt[32], ul_fmt[32];
+    fmt_rate(dl_fmt, sizeof(dl_fmt), telem.rx_bytes_sec);
+    fmt_rate(ul_fmt, sizeof(ul_fmt), telem.tx_bytes_sec);
+    auto split_quantity = [](char* text, char* value, size_t value_len,
+                             char* unit, size_t unit_len) {
+        char* space = std::strchr(text, ' ');
+        if (space) {
+            *space = '\0';
+            snprintf(value, value_len, "%s", text);
+            snprintf(unit, unit_len, "%s", space + 1);
+        } else {
+            snprintf(value, value_len, "%s", text);
+            unit[0] = '\0';
+        }
+    };
+    char dl_value[24], dl_unit[16], ul_value[24], ul_unit[16];
+    split_quantity(dl_fmt, dl_value, sizeof(dl_value), dl_unit, sizeof(dl_unit));
+    split_quantity(ul_fmt, ul_value, sizeof(ul_value), ul_unit, sizeof(ul_unit));
 
-    // This is the sponsor refresh control itself: the same round surface and
-    // the same cached kRefresh texture used by the sponsor button. Clicking it
-    // only asks the shared cache for a new lookup; it never starts HTTP here.
+    // A session is connected before its tunnel has answered; a round trip
+    // that was tried and got nothing back (UINT32_MAX) reads "-1 ms" in red.
+    const bool rtt_failed = (telem.state == FCAE_STATE_CONNECTED && telem.rtt_ms == UINT32_MAX);
+    const bool rtt_live = (telem.state == FCAE_STATE_CONNECTED && telem.rtt_ms > 0 && !rtt_failed);
+    char ping_value[16] = "--";
+    char ping_unit[8] = "";
+    if (rtt_failed) { snprintf(ping_value, sizeof(ping_value), "-1"); snprintf(ping_unit, sizeof(ping_unit), "ms"); }
+    else if (rtt_live) { snprintf(ping_value, sizeof(ping_value), "%u", telem.rtt_ms); snprintf(ping_unit, sizeof(ping_unit), "ms"); }
+
+    char uptime_value[48] = "--";
+    if (telem.state == FCAE_STATE_CONNECTED)
+        telemetry_format_duration(telem.uptime_secs, uptime_value, sizeof(uptime_value));
+
+    const float grid_x = wide ? card_min.x + pad + ip_block_w + grid_gap : card_min.x + pad;
+    const float grid_y = wide ? card_min.y + pad + (content_h - grid_h) * 0.5f
+                              : card_min.y + pad + ip_row_h + gap;
+    const float tile_w = std::max(1.0f, (grid_w - tile_gap) * 0.5f);
+
+    enum class MetricGlyph { Download, Upload, Ping, Uptime };
+    auto draw_glyph = [&](MetricGlyph glyph, ImVec2 c, float size, ImU32 col) {
+        const float r = size * 0.5f;
+        const float t = std::max(1.4f * u, size * 0.12f);
+        switch (glyph) {
+        case MetricGlyph::Download:
+            draw->AddLine(ImVec2(c.x, c.y - r), ImVec2(c.x, c.y + r), col, t);
+            draw->AddLine(ImVec2(c.x - r * 0.65f, c.y + r * 0.35f), ImVec2(c.x, c.y + r), col, t);
+            draw->AddLine(ImVec2(c.x + r * 0.65f, c.y + r * 0.35f), ImVec2(c.x, c.y + r), col, t);
+            break;
+        case MetricGlyph::Upload:
+            draw->AddLine(ImVec2(c.x, c.y - r), ImVec2(c.x, c.y + r), col, t);
+            draw->AddLine(ImVec2(c.x - r * 0.65f, c.y - r * 0.35f), ImVec2(c.x, c.y - r), col, t);
+            draw->AddLine(ImVec2(c.x + r * 0.65f, c.y - r * 0.35f), ImVec2(c.x, c.y - r), col, t);
+            break;
+        case MetricGlyph::Ping: {
+            const ImVec2 pts[] = {
+                ImVec2(c.x - r, c.y + r * 0.15f), ImVec2(c.x - r * 0.55f, c.y + r * 0.15f),
+                ImVec2(c.x - r * 0.2f, c.y - r * 0.8f), ImVec2(c.x + r * 0.25f, c.y + r * 0.8f),
+                ImVec2(c.x + r * 0.55f, c.y + r * 0.15f), ImVec2(c.x + r, c.y + r * 0.15f)
+            };
+            draw->AddPolyline(pts, 6, col, 0, t);
+            break;
+        }
+        case MetricGlyph::Uptime:
+            draw->AddCircle(c, r * 0.92f, col, 20, t);
+            draw->AddLine(c, ImVec2(c.x, c.y - r * 0.5f), col, t);
+            draw->AddLine(c, ImVec2(c.x + r * 0.42f, c.y + r * 0.2f), col, t);
+            break;
+        }
+    };
+
+    auto draw_tile = [&](int col, int row, const char* label, const char* value,
+                         const char* unit, ImU32 tone, ImU32 glyph_col, ImU32 value_col,
+                         MetricGlyph glyph) {
+        const ImVec2 tmin(grid_x + (float)col * (tile_w + tile_gap),
+                          grid_y + (float)row * (tile_h + tile_gap));
+        const ImVec2 tmax(tmin.x + tile_w, tmin.y + tile_h);
+        const float radius = 16.0f * u;
+        draw->AddRectFilled(tmin, tmax, IM_COL32(255, 255, 255, 13), radius);
+        draw->AddRect(tmin, tmax, IM_COL32(255, 255, 255, 24), radius, 0, 1.0f);
+        draw->PushClipRect(tmin, tmax, true);
+        const float ico_size = (wide ? 34.0f : 26.0f) * u;
+        const ImVec2 ico_min(tmin.x + 10.0f * u, tmin.y + (tile_h - ico_size) * 0.5f);
+        const ImVec2 ico_max(ico_min.x + ico_size, ico_min.y + ico_size);
+        draw->AddRectFilled(ico_min, ico_max, tone, 9.0f * u);
+        draw->AddRect(ico_min, ico_max, IM_COL32(255, 255, 255, 38), 9.0f * u, 0, 1.0f);
+        draw_glyph(glyph, ImVec2((ico_min.x + ico_max.x) * 0.5f,
+                                 (ico_min.y + ico_max.y) * 0.5f),
+                   ico_size * 0.46f, glyph_col);
+        const float copy_x = ico_max.x + 9.0f * u;
+        const float label_size = (wide ? 9.5f : 8.5f) * u;
+        const float value_size = (wide ? 18.0f : 14.5f) * u;
+        const float unit_size = (wide ? 11.0f : 9.0f) * u;
+        ImGui::PushFont(nullptr, label_size);
+        const float label_lh = ImGui::GetFontSize() * 1.2f;
+        ImGui::PopFont();
+        ImGui::PushFont(nullptr, value_size);
+        const float value_lh = ImGui::GetFontSize() * 1.2f;
+        ImGui::PopFont();
+        const float block_h = label_lh + 1.0f * u + value_lh;
+        const float top = tmin.y + (tile_h - block_h) * 0.5f;
+        ImGui::PushFont(nullptr, label_size);
+        draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(copy_x, top),
+                      IM_COL32(107, 126, 153, 255), label);
+        ImGui::PopFont();
+        const float value_y = top + label_lh + 1.0f * u;
+        ImGui::PushFont(nullptr, value_size);
+        const float value_w = ImGui::CalcTextSize(value).x;
+        draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(copy_x, value_y),
+                      value_col, value);
+        ImGui::PopFont();
+        if (unit && unit[0]) {
+            ImGui::PushFont(nullptr, unit_size);
+            const float us = ImGui::GetFontSize();
+            draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
+                ImVec2(copy_x + value_w + 4.0f * u, value_y + value_size - us),
+                IM_COL32(107, 126, 153, 255), unit);
+            ImGui::PopFont();
+        }
+        draw->PopClipRect();
+    };
+
+    const ImU32 muted_live = IM_COL32(244, 248, 255, 255);
+    const ImU32 dim = IM_COL32(139, 152, 174, 255);
+    const ImU32 ping_col = rtt_failed ? IM_COL32(251, 113, 133, 255)
+                                      : (rtt_live ? muted_live : dim);
+    const ImU32 uptime_col = telem.state == FCAE_STATE_CONNECTED
+        ? IM_COL32(52, 211, 153, 255) : dim;
+    draw_tile(0, 0, "DOWNLOAD", dl_value, dl_unit,
+              IM_COL32(34, 211, 238, 40), IM_COL32(34, 211, 238, 255),
+              IM_COL32(34, 211, 238, 255), MetricGlyph::Download);
+    draw_tile(1, 0, "UPLOAD", ul_value, ul_unit,
+              IM_COL32(167, 139, 250, 44), IM_COL32(196, 181, 253, 255),
+              IM_COL32(196, 181, 253, 255), MetricGlyph::Upload);
+    draw_tile(0, 1, "PING", ping_value, ping_unit,
+              IM_COL32(52, 211, 153, 40), IM_COL32(52, 211, 153, 255),
+              ping_col, MetricGlyph::Ping);
+    draw_tile(1, 1, "UPTIME", uptime_value, "",
+              IM_COL32(148, 163, 184, 40), IM_COL32(148, 163, 184, 255),
+              uptime_col, MetricGlyph::Uptime);
+
+    // The refresh control is a real ImGui button, positioned where the RmlUi
+    // field puts it (right edge of the address row).
+    const float refresh_x = card_min.x + pad + ip_block_w - refresh_size;
+    const float refresh_y = ip_origin.y + (ip_row_h - refresh_size) * 0.5f;
     ImGui::SetCursorScreenPos(ImVec2(refresh_x, refresh_y));
     if (round_icon_button("##exit_ip_refresh", UiIcon::Refresh, false, "Refresh exit IP"))
         (void)fcae_refresh_exit_ip();
@@ -9727,152 +9906,14 @@ void render_ui() {
     if (main_page == 1) {
             ImGui::BeginChild("##home_scroll", ImVec2(0, 0), ImGuiChildFlags_None);
             ImGui::Spacing();
-            {
-    char dl_rate[32], dl_total[32], ul_rate[32], ul_total[32], rtt_buf[24];
-                fmt_rate(dl_rate, sizeof(dl_rate), telem.rx_bytes_sec);
-                fmt_bytes(dl_total, sizeof(dl_total), telem.total_rx);
-                fmt_rate(ul_rate, sizeof(ul_rate), telem.tx_bytes_sec);
-                fmt_bytes(ul_total, sizeof(ul_total), telem.total_tx);
-                // The round trip keeps its place between the two rates. It has
-                // no caption: "ms" already says what the number is. A session
-                // is connected before its tunnel has answered, so a round trip
-                // that was tried and got nothing back (the core reports
-                // UINT32_MAX for it) reads "-1 ms", in red, until one lands.
-                const bool rtt_failed = (telem.state == FCAE_STATE_CONNECTED && telem.rtt_ms == UINT32_MAX);
-                const bool rtt_live = (telem.state == FCAE_STATE_CONNECTED && telem.rtt_ms > 0 && !rtt_failed);
-                if (rtt_failed)
-                    snprintf(rtt_buf, sizeof(rtt_buf), "-1 ms");
-                else if (rtt_live)
-                    snprintf(rtt_buf, sizeof(rtt_buf), "%u ms", telem.rtt_ms);
-                else
-                    snprintf(rtt_buf, sizeof(rtt_buf), "--");
+            // The two choices that decide what a session is -- the route and
+            // whether it carries a tunnel -- sit above the glass field so the
+            // live facts read directly under the controls they describe. The
+            // field is the only place this page shows the exit, the ping, the
+            // rates and the age; nothing else carries a number.
 
-                char state_caption[96];
-                const char* status = startup ? "STARTING" : errored ? "ERROR" :
-                    busy ? "CONNECTING" : s_tun_paused ? "PAUSED" : connected ? "CONNECTED" : "DISCONNECTED";
-                if (connected || s_tun_paused)
-                    snprintf(state_caption, sizeof(state_caption), "%s - %s", status, session_is_tun() ? "TUN" : "PROXY");
-                else snprintf(state_caption, sizeof(state_caption), "%s", status);
-                char ping_value[40];
-                snprintf(ping_value, sizeof(ping_value), "Ping %s", rtt_buf);
-                char dl_total_line[48], ul_total_line[48];
-                snprintf(dl_total_line, sizeof(dl_total_line), "Total %s", dl_total);
-                snprintf(ul_total_line, sizeof(ul_total_line), "Total %s", ul_total);
-                const char* const dl_total_text = dl_total_line;
-                const char* const ul_total_text = ul_total_line;
-
-                char uptime_text[80];
-                if (telem.state == FCAE_STATE_CONNECTED) {
-                    char duration[48];
-                    telemetry_format_duration(telem.uptime_secs, duration, sizeof(duration));
-                    snprintf(uptime_text, sizeof(uptime_text), "Uptime %s", duration);
-                } else {
-                    snprintf(uptime_text, sizeof(uptime_text), "Uptime --");
-                }
-
-                const ImGuiStyle& style = ImGui::GetStyle();
-                const float avail_w = std::max(1.0f, ImGui::GetContentRegionAvail().x);
-                const float base_x = ImGui::GetCursorPosX();
-                const float card_y = ImGui::GetCursorPosY();
-                const float line_h = ImGui::GetTextLineHeight();
-                const float row_gap = style.ItemSpacing.y;
-
-                // Keep all three metrics on one shared surface.
-                const float box_pad = 7.0f;
-                const float cell_gap_y = 2.0f;
-                const float small_h = line_h * 0.74f;
-                const float value_h = line_h;
-                const float box_w = std::max(1.0f, avail_w / 3.0f);
-                const float box_h = box_pad * 2.0f + small_h + cell_gap_y + value_h
-                                    + cell_gap_y + small_h;
-                const ImVec2 card_min = ImGui::GetCursorScreenPos();
-
-                struct StatCell
-                {
-                    const char* caption;
-                    const char* value;
-                    const char* foot;
-                    ImU32 accent;
-                };
-                const StatCell cells[3] = {
-                    { "DOWNLOAD", dl_rate, dl_total_text, IM_COL32(77, 176, 255, 255) },
-                    { state_caption, ping_value, uptime_text,
-                      rtt_failed ? IM_COL32(242, 86, 75, 255)
-                                 : (rtt_live ? IM_COL32(70, 224, 150, 255) : IM_COL32(139, 152, 174, 255)) },
-                    { "UPLOAD", ul_rate, ul_total_text, IM_COL32(245, 176, 90, 255) },
-                };
-
-                ImDrawList* const strip_draw = ImGui::GetWindowDrawList();
-                auto to_screen = [&](float lx, float ly) {
-                    return ImVec2(card_min.x + (lx - base_x), card_min.y + (ly - card_y));
-                };
-
-                const float text_top = card_y + box_pad;
-                const float foot_y = card_y + box_h - box_pad - small_h;
-                const ImVec2 card_max = to_screen(base_x + avail_w, card_y + box_h);
-                home_panel_background(card_min, card_max);
-                for (int c = 0; c < 3; c++)
-                {
-                    const float box_x = base_x + box_w * (float)c;
-                    const ImVec2 box_min = to_screen(box_x, card_y);
-                    const ImVec2 box_max = to_screen(box_x + box_w, card_y + box_h);
-
-                    const StatCell& cell = cells[c];
-                    const float content_w = std::max(1.0f, box_w - 16.0f);
-                    ImGui::PushClipRect(box_min, box_max, true);
-                    // Fit each line to the box, then centre it: long rates and
-                    // state names shrink instead of touching a neighbour.
-                    auto centered = [&](const char* text, float y, float wanted, ImVec4 color) {
-                        float size = style.FontSizeBase * wanted;
-                        float width = 0.0f;
-                        for (int attempt = 0; attempt < 4; ++attempt) {
-                            ImGui::PushFont(nullptr, size);
-                            width = ImGui::CalcTextSize(text).x;
-                            ImGui::PopFont();
-                            if (width <= content_w || size <= 6.0f) break;
-                            size = std::max(6.0f, size * (content_w / width) * 0.96f);
-                        }
-                        ImGui::PushFont(nullptr, size);
-                        width = ImGui::CalcTextSize(text).x;
-                        const ImVec2 pos(to_screen(box_x + (box_w - width) * 0.5f, y));
-                        const ImVec4 text_clip(box_min.x, box_min.y, box_max.x, box_max.y);
-                        strip_draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(), pos,
-                                            ImGui::GetColorU32(color), text, nullptr, 0.0f,
-                                            &text_clip);
-                        ImGui::PopFont();
-                    };
-                    const ImVec4 ink = ImColor(cell.accent).Value;
-                    const ImVec4 caption = c == 1 ? (errored ? ImVec4(0.95f, 0.38f, 0.38f, 1) :
-                        busy || s_tun_paused ? ImVec4(0.95f, 0.72f, 0.24f, 1) :
-                        connected ? ImVec4(0.24f, 0.77f, 0.46f, 1) : ImVec4(0.55f, 0.62f, 0.75f, 1)) : ink;
-                    centered(cell.caption, text_top, 0.74f, caption);
-                    centered(cell.value, text_top + small_h + cell_gap_y, 1.0f, ink);
-                    if (cell.foot)
-                        centered(cell.foot, foot_y, 0.74f, ImVec4(ink.x, ink.y, ink.z, 0.72f));
-                    ImGui::PopClipRect();
-                }
-
-                ImGui::SetCursorPos(ImVec2(base_x, card_y + box_h + row_gap));
-                ImGui::Dummy(ImVec2(0.0f, 0.0f));
-            }
-
-            // No separator between the strip and the card either: both are
-            // panels, and the same hairline between panels is the same stray
-            // line. The gap is the divider.
-            ImGui::Spacing();
-
-            // The protocol editor and the mode used to sit here as a full-width
-            // bar and a combo under it. They are settings, not telemetry, and
-            // one full-width button under the numbers read as part of the
-            // numbers. Both are on the Settings page; this page is the session.
-
-            // The two choices that decide what a session is: the route, and
-            // whether it carries a tunnel. They were on this page once as a
-            // full-width bar and a combo under it, then taken away -- but RmlUi
-            // kept them beside the sponsor slot, and the two layers have to offer
-            // the same controls. This card is that pair, in the same order.
             render_home_transport_card();
-            render_home_ip_card(connected);
+            render_home_metrics_card(telem, connected);
             render_home_summary();
             ImGui::EndChild();
         }

@@ -46,7 +46,6 @@
 					<button class="btn btn-secondary transport-action" id="protocol-button" tab-index="auto" title="Choose protocol">
 						<span class="tr-icon icon-stack" aria-hidden="true"></span>
 						<span class="transport-label">Protocol</span>
-						<span class="transport-inline" id="transport-line"><span></span></span>
 					</button>
 				</div>
 				<button class="btn btn-secondary transport-action" id="connection-info" tab-index="auto" title="Connection details">
@@ -283,88 +282,56 @@
 					     was noise on top of information the UI already shows. -->
 				</div>
 
-				<!-- Right: Side column (Active Route, Live Network, Sponsor) -->
+				<!-- Right: Side column (Connection glass field, Sponsor) -->
 				<div class="col side-col">
 
-					<!-- Active Route card -->
-					<div class="card route-card" id="route-card" role="button" tab-index="auto" title="Open the protocol editor">
-						<div class="card-head">
-							<span class="caption head-title">ACTIVE ROUTE</span>
-							<div class="spacer"></div>
-							<span class="pill-mini auto-chip"><span>AUTO</span></span>
-						</div>
-						<!-- The ping lives in the sub-line's markup (the phone shows it
-						     inline, leading that row); the desktop lifts it out to the card's
-						     right edge, where its positioned parent is .route-main (absolute,
-						     24dp in from the card) and the offsets are against that box. -->
-						<div class="route-main">
-							<div class="flag-tile">
-								<span class="ip-cc" id="exit-cc">-</span>
+					<!-- Connection glass field: only the session's live facts --
+					     the exit flag and its two addresses, the round trip, the
+					     two rates and the age. Keeps #wedge and every telemetry ID
+					     the host writes. -->
+					<div class="card metrics-card" id="wedge">
+						<div class="metrics-ip-row">
+							<div class="flag-tile" id="exit-flag"><span class="flag-glyph" id="exit-flag-glyph">❔</span></div>
+							<div class="ip-lines">
+								<div class="ip-pill"><span class="ip-key">IPv4</span><span class="ip-address" id="exit-ip">-</span></div>
+								<div class="ip-pill ip-line6"><span class="ip-key">IPv6</span><span class="ip-address" id="exit-ip6">-</span></div>
 							</div>
-							<div class="route-meta">
-								<span class="route-name" id="route-name">No exit IP</span>
-								<span class="route-sub"><span class="route-ping" id="route-ping">-- ms</span><span class="route-sep"> · </span><span class="route-detail"><span class="route-strategy-wrap"><span id="route-strategy">Auto-select · Best ping</span> · </span><span id="route-mode">TUN</span> · <span id="route-chain">Direct</span></span></span>
-							</div>
-							<div class="spacer"></div>
-						</div>
-						<!-- The exit addresses, under the row on a phone, where the
-						     network card keeps only the figures. -->
-						<div class="route-ips" id="route-ips">
-							<span class="route-ip"><span class="ip-key">IPv4</span><span class="ip-address" id="route-ip4">-</span></span>
-							<span class="route-ip route-ip6"><span class="ip-key">IPv6</span><span class="ip-address" id="route-ip6">-</span></span>
-						</div>
-						<div class="card-divider"></div>
-						<div class="route-foot">
-							<span class="tag-chip tag-accent"><span>VLESS</span></span>
-							<span class="tag-chip"><span>Reality</span></span>
-							<span class="tag-chip"><span>Port 443</span></span>
-							<div class="spacer"></div>
-							<span class="switch-link route-switch"><span>Switch route</span><span class="switch-chev icon-chevron-right"></span></span>
-						</div>
-					</div>
-
-					<!-- Live Network card (preserves #wedge and every telemetry ID) -->
-					<div class="card net-card" id="wedge">
-						<div class="net-card-surface" aria-hidden="true"></div>
-						<div class="card-head">
-							<span class="caption head-title">LIVE NETWORK</span>
-							<div class="spacer"></div>
-							<span class="caption state-chip off" id="state-label"><span class="state-dot"></span><span class="state-text" id="state-label-text">IDLE</span></span>
-						</div>
-						<div class="ip-row">
-							<span class="ip-flag empty" id="exit-flag"><span class="flag-glyph" id="exit-flag-glyph"></span></span>
-							<span class="ip-lines">
-								<span class="ip-line"><span class="ip-key">IPv4</span><span class="ip-address" id="exit-ip">-</span></span>
-								<span class="ip-line ip-line6"><span class="ip-key">IPv6</span><span class="ip-address" id="exit-ip6">-</span></span>
-							</span>
-							<div class="spacer"></div>
 							<div class="icon-button icon-refresh" id="exit-ip-refresh" title="Refresh the shared exit-IP lookup" tab-index="auto"></div>
 						</div>
-						<div class="net-divider card-divider"></div>
 						<div class="stat-grid">
-							<div class="stat-tile stat-row row-ping">
-								<span class="stat-ico icon-pulse"></span>
-								<span class="stat-label">PING</span>
-								<span class="stat-value"><span class="value" id="rtt">-</span><span class="u unit" id="rtt-unit"></span></span>
+							<div class="stat-line">
+								<div class="stat-tile row-download">
+									<span class="stat-ico"><span class="stat-ico-glyph icon-download"></span></span>
+									<span class="stat-copy">
+										<span class="stat-label">DOWNLOAD</span>
+										<span class="stat-value v-accent"><span class="v value" id="download-rate">-</span><span class="u unit" id="download-unit"></span></span>
+									</span>
+								</div>
+								<div class="stat-tile row-upload">
+									<span class="stat-ico"><span class="stat-ico-glyph icon-upload"></span></span>
+									<span class="stat-copy">
+										<span class="stat-label">UPLOAD</span>
+										<span class="stat-value v-violet"><span class="v value" id="upload-rate">-</span><span class="u unit" id="upload-unit"></span></span>
+									</span>
+								</div>
 							</div>
-							<div class="stat-tile stat-row row-download">
-								<span class="stat-ico icon-download"></span>
-								<span class="stat-label">DOWNLOAD</span>
-								<span class="stat-value v-accent"><span class="v value" id="download-rate">-</span><span class="u unit" id="download-unit"></span></span>
-							</div>
-							<div class="stat-tile stat-row row-upload">
-								<span class="stat-ico icon-upload"></span>
-								<span class="stat-label">UPLOAD</span>
-								<span class="stat-value v-violet"><span class="v value" id="upload-rate">-</span><span class="u unit" id="upload-unit"></span></span>
-							</div>
-							<div class="stat-tile stat-row row-uptime">
-								<span class="stat-ico icon-clock"></span>
-								<span class="stat-label">UPTIME</span>
-								<span class="stat-value"><span id="connection-uptime">-</span></span>
+							<div class="stat-line">
+								<div class="stat-tile row-ping">
+									<span class="stat-ico"><span class="stat-ico-glyph icon-pulse"></span></span>
+									<span class="stat-copy">
+										<span class="stat-label">PING</span>
+										<span class="stat-value"><span class="value" id="rtt">-</span><span class="u unit" id="rtt-unit"></span></span>
+									</span>
+								</div>
+								<div class="stat-tile row-uptime">
+									<span class="stat-ico"><span class="stat-ico-glyph icon-clock"></span></span>
+									<span class="stat-copy">
+										<span class="stat-label">UPTIME</span>
+										<span class="stat-value"><span id="connection-uptime">-</span></span>
+									</span>
+								</div>
 							</div>
 						</div>
-						<div class="stat-row totals hidden"><span class="stat-label">&#160;</span><span class="stat-foot"><span id="download-total">Total 0 B</span> <span id="upload-total">Total 0 B</span></span></div>
-						<div class="quality hidden"><i class="on"></i><i class="on"></i><i class="on"></i></div>
 					</div>
 
 					<!-- Sponsor card -->
