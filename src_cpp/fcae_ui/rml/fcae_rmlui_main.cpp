@@ -3987,13 +3987,25 @@ void UpdateSponsorCard(Rml::ElementDocument* document)
     last_generation = g_document_generation;
     last_signature = std::move(signature);
 
+    // On a phone the stylesheet owns the sponsor strip's size (a 38dp row with
+    // a 12dp title), so the desktop's inline sizing (a 62dp+ card, a 14.5dp
+    // title) must be skipped -- writing it over the mobile CSS is what pushed
+    // the label off the strip's centre line.
+    const Rml::Context* sctx = document->GetContext();
+    const bool phone = sctx && g_pixel_ratio > 0.0f &&
+        (float)sctx->GetDimensions().x / g_pixel_ratio < 720.0f;
+
     if (Rml::Element* body = ById(document, "sponsor-body")) {
-        // A design length, like the stylesheet's: `dp`, so it grows with the
-        // display's pixel ratio the way the card around it does. The fallback
-        // card is a flat row with the artwork tile, so it keeps auto height.
-        const std::string height = campaign
-            ? std::to_string(ui_sponsor_card_height(info.message_scale)) + "dp" : "auto";
-        body->SetProperty("height", height);
+        if (phone) {
+            body->RemoveProperty(Rml::PropertyId::Height);
+        } else {
+            // A design length, like the stylesheet's: `dp`, so it grows with the
+            // display's pixel ratio the way the card around it does. The fallback
+            // card is a flat row with the artwork tile, so it keeps auto height.
+            const std::string height = campaign
+                ? std::to_string(ui_sponsor_card_height(info.message_scale)) + "dp" : "auto";
+            body->SetProperty("height", height);
+        }
     }
     auto css_color = [](uint32_t argb, uint32_t fallback, unsigned opacity) {
         const uint32_t color=argb ? argb : fallback;
@@ -4009,12 +4021,14 @@ void UpdateSponsorCard(Rml::ElementDocument* document)
     auto typography = [&](const char* id, unsigned scale, uint32_t color,
                           uint32_t fallback, unsigned opacity, float base) {
         if (Rml::Element* element=ById(document, id)) {
-            const unsigned value=campaign ? std::clamp(scale ? scale : 100u,50u,200u) : 100u;
-            // Design lengths: `dp`, so a campaign's type scales with the display
-            // the way the stylesheet's does.
-            const float size=base*(float)value/100.0f;
-            element->SetProperty("font-size",std::to_string(size)+"dp");
-            element->SetProperty("line-height",std::to_string(size*1.2f)+"dp");
+            if (!phone) {
+                const unsigned value=campaign ? std::clamp(scale ? scale : 100u,50u,200u) : 100u;
+                // Design lengths: `dp`, so a campaign's type scales with the
+                // display the way the stylesheet's does.
+                const float size=base*(float)value/100.0f;
+                element->SetProperty("font-size",std::to_string(size)+"dp");
+                element->SetProperty("line-height",std::to_string(size*1.2f)+"dp");
+            }
             element->SetProperty("color",campaign ? css_color(color,fallback,opacity)
                 : css_color(0,fallback,100));
         }
@@ -4593,6 +4607,12 @@ void UpdateScrim(Rml::ElementDocument* document)
     // Design glass: surface alpha = opacity * 0.92 (72 % -> 66 % of #081527),
     // with a readable floor so text never sits on bare wallpaper.
     const int surface_alpha = std::max(24, (std::clamp(g_app.ui_background_opacity, 0, 100) * 92 + 50) / 100);
+    // On a phone the hero sits on the scene with no card box (mobile.js
+    // heroStage); the inline surface colour below would otherwise paint a dark
+    // panel behind the portal, so the hero is left transparent at this width.
+    const Rml::Context* sctx = document->GetContext();
+    const bool phone = sctx && g_pixel_ratio > 0.0f &&
+        (float)sctx->GetDimensions().x / g_pixel_ratio < 720.0f;
     for (Rml::Element* element : ScrimSurfaces(document)) {
         // Dialogs and interactive controls stay opaque even when the user
         // chooses transparent page surfaces. Never tint cards inside a modal.
@@ -4601,13 +4621,17 @@ void UpdateScrim(Rml::ElementDocument* document)
             const auto& id = p->GetId();
             if (id.size() >= 8 && id.compare(id.size() - 8, 8, "-overlay") == 0) { in_dialog = true; break; }
         }
-        if (!in_dialog) {
-            const bool key_card = element->GetId() == "wedge" || element->GetId() == "sponsor-card";
-            const int alpha = key_card ? std::max(surface_alpha, 65) : surface_alpha;
-            char panel_colour[64];
-            std::snprintf(panel_colour, sizeof(panel_colour), "rgba(10, 22, 40, %d%%)", alpha);
-            element->SetProperty("background-color", panel_colour);
+        if (in_dialog)
+            continue;
+        if (phone && element->GetId() == "control") {
+            element->SetProperty("background-color", "transparent");
+            continue;
         }
+        const bool key_card = element->GetId() == "wedge" || element->GetId() == "sponsor-card";
+        const int alpha = key_card ? std::max(surface_alpha, 65) : surface_alpha;
+        char panel_colour[64];
+        std::snprintf(panel_colour, sizeof(panel_colour), "rgba(10, 22, 40, %d%%)", alpha);
+        element->SetProperty("background-color", panel_colour);
     }
     const bool no_image = std::strcmp(g_app.background_mode, "none") == 0;
     const uint8_t* pixels = nullptr;

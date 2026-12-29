@@ -232,6 +232,7 @@ public:
                 { "fcae://icon/sun", fcae_icons::kSun },
                 { "fcae://icon/plus", fcae_icons::kPlus },
                 { "fcae://icon/check", fcae_icons::kCheck },
+                { "fcae://icon/check-dark", fcae_icons::kCheckDark },
                 { "fcae://icon/terminal", fcae_icons::kTerminal }, { "fcae://icon/trash", fcae_icons::kTrash },
                 { "fcae://icon/palette", fcae_icons::kPalette },
                 { "fcae://icon/wrench", fcae_icons::kWrench },

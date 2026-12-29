@@ -212,9 +212,11 @@ body {
 	100% { transform: rotate(0deg); }
 }
 
+/* The design's aura is a steady glow; a deep pulse made every static frame
+   catch it at half strength and read dim. Breathe, but stay near full. */
 @keyframes pulse-glow {
-	0%   { opacity: 0.55; transform: scale(0.97); }
-	100% { opacity: 0.92; transform: scale(1.03); }
+	0%   { opacity: 0.82; transform: scale(0.99); }
+	100% { opacity: 1; transform: scale(1.015); }
 }
 
 @keyframes spin {
@@ -562,10 +564,13 @@ body {
 	flex-direction: column;
 	background: rgba(10, 22, 40, 68%);
 	border-width: 1dp;
-	border-color: rgba(255, 255, 255, 12%);
+	border-color: rgba(255, 255, 255, 15%);
 	border-radius: 24dp;
 	padding: 18dp 20dp;
-	box-shadow: 0 20dp 44dp rgba(2, 8, 18, 50%);
+	/* Glass edge-light: a 1dp highlight along the top inner edge catches the
+	   light the way a frosted panel's rim does (the fill itself is driven by
+	   the UI-surface-opacity setting, so the surface stays translucent). */
+	box-shadow: 0 20dp 44dp rgba(2, 8, 18, 50%), inset 0 1dp 0 rgba(255, 255, 255, 0.09);
 }
 
 .card.tight, .panel.tight {
@@ -1568,7 +1573,10 @@ select selectbox option:checked {
 	decorator: horizontal-gradient( #34d399 #22d3ee );
 	border-width: 1.5dp;
 	border-color: rgba(255, 255, 255, 50%);
-	box-shadow: 0 0 18dp rgba(52, 211, 153, 62%);
+	/* Above the portal disc (z-index 3) so the badge is not clipped by it;
+	   the design's drop shadow lifts it off the disc (desktop.js:229). */
+	z-index: 4;
+	box-shadow: 0 0 18dp rgba(52, 211, 153, 62%), 0 4dp 10dp rgba(2, 8, 18, 50%);
 }
 
 .spinner-badge {
@@ -1801,7 +1809,7 @@ select selectbox option:checked {
 	border-color: rgba(255, 255, 255, 12%);
 	border-radius: 24dp;
 	padding: 16dp 18dp;
-	box-shadow: 0 20dp 44dp rgba(2, 8, 18, 50%);
+	box-shadow: 0 20dp 44dp rgba(2, 8, 18, 50%), inset 0 1dp 0 rgba(255, 255, 255, 0.09);
 }
 
 .net-card-surface { display: none; }
@@ -1925,7 +1933,7 @@ select selectbox option:checked {
 	border-color: rgba(255, 255, 255, 12%);
 	border-radius: 24dp;
 	padding: 14dp 16dp;
-	box-shadow: 0 20dp 44dp rgba(2, 8, 18, 50%);
+	box-shadow: 0 20dp 44dp rgba(2, 8, 18, 50%), inset 0 1dp 0 rgba(255, 255, 255, 0.09);
 	gap: 8dp;
 }
 
@@ -2296,7 +2304,7 @@ select selectbox option:checked {
 	background: rgba(8, 20, 38, 85%);
 	border-width: 1dp;
 	border-color: rgba(255, 255, 255, 18%);
-	box-shadow: 0 20dp 40dp rgba(2, 8, 18, 60%), 0 0dp 36dp rgba(59, 130, 246, 16%);
+	box-shadow: 0 20dp 40dp rgba(2, 8, 18, 60%), 0 0dp 36dp rgba(59, 130, 246, 16%), inset 0 1dp 0 rgba(255, 255, 255, 0.10);
 	pointer-events: auto;
 }
 
@@ -4867,7 +4875,7 @@ input.text-field.port {
 #sponsor-card, .sponsor-card { position: relative; }
 #sponsor-audio { position: absolute; right: 20dp; top: 50dp; }
 .badge-glyph { display: block; width: 20dp; height: 20dp; }
-.badge-glyph.check-glyph { decorator: image( fcae://icon/check ); }
+.badge-glyph.check-glyph { decorator: image( fcae://icon/check-dark ); }
 .spinner-ring { display: block; width: 22dp; height: 22dp; border-radius: 11dp; border-width: 2dp; border-color: rgba(255,255,255,18%); border-top-color: #fbbf24; animation: orbit-spin 0.9s linear infinite; }
 .route-chip-ico { display: block; width: 14dp; height: 14dp; margin-right: 6dp; flex: none; decorator: image( fcae://icon/sparkles ); }
 .btn-icon { display: block; width: 16dp; height: 16dp; margin-right: 8dp; flex: none; }
@@ -5444,8 +5452,11 @@ input.text-field.port {
 	.portal #connect-label { font-size: 9.5dp; letter-spacing: 2dp; }
 	.portal .satellite.s1 { left: 215dp; top: 211dp; width: 8dp; height: 8dp; border-radius: 4dp; }
 	.portal .satellite.s2 { left: 9dp; top: 120dp; width: 6dp; height: 6dp; border-radius: 3dp; }
-	.portal .check-badge { left: 164dp; top: 164dp; width: 32dp; height: 32dp; border-radius: 16dp; }
-	.portal .spinner-badge { left: 167dp; top: 167dp; width: 30dp; height: 30dp; border-radius: 15dp; }
+	/* mobile.js:108-112 -- the badge sits at cx+48, cy+48 (the portal is 264
+	   wide, so 132+48 = 180), and the spinner at cx+50. */
+	.portal .check-badge { left: 180dp; top: 180dp; width: 32dp; height: 32dp; border-radius: 16dp; }
+	.portal .spinner-badge { left: 182dp; top: 182dp; width: 30dp; height: 30dp; border-radius: 15dp; }
+	.badge-glyph { width: 16dp; height: 16dp; }
 	#tun-stop { width: 152dp; height: 30dp; padding: 0 10dp 0 5dp; margin-top: 6dp; }
 	.tun-stop-icon-tile { width: 20dp; height: 20dp; border-radius: 10dp; margin-right: 7dp; }
 	.tun-stop-icon { width: 9dp; height: 9dp; }
@@ -5650,7 +5661,7 @@ input.text-field.port {
 @keyframes m-fade-4 { 0%, 36% { opacity: 0; } 100% { opacity: 1; } }
 @keyframes m-rise-in { 0% { opacity: 0; transform: translateY(10dp); } 100% { opacity: 1; transform: translateY(0dp); } }
 @keyframes m-glyph-breathe { 0% { transform: scale(1); } 100% { transform: scale(1.06); } }
-@keyframes m-glow-bloom { 0% { opacity: 0.5; transform: scale(0.92); } 100% { opacity: 1; transform: scale(1.08); } }
+@keyframes m-glow-bloom { 0% { opacity: 0.85; transform: scale(0.97); } 100% { opacity: 1; transform: scale(1.03); } }
 @keyframes m-badge-pop { 0% { opacity: 0; transform: scale(0.3); } 62% { opacity: 1; transform: scale(1.14); } 100% { opacity: 1; transform: scale(1); } }
 @keyframes m-spinner-pop { 0% { opacity: 0; transform: scale(0.55) rotate(-40deg); } 100% { opacity: 1; transform: scale(1) rotate(0deg); } }
 @keyframes m-dot-pulse { 0% { opacity: 0.5; transform: scale(0.82); } 100% { opacity: 1; transform: scale(1.16); } }
@@ -5663,7 +5674,7 @@ input.text-field.port {
 @keyframes m-live-border { 0% { border-color: rgba(52,211,153,24%); } 100% { border-color: rgba(52,211,153,54%); } }
 @keyframes m-row-enter { 0% { opacity: 0; transform: translateY(8dp); } 100% { opacity: 1; transform: translateY(0dp); } }
 @keyframes m-row-wash { 0% { background-color: rgba(34,211,238,30%); } 100% { background-color: rgba(34,211,238,9%); } }
-@keyframes m-ring-glow { 0% { opacity: 0.55; transform: scale(1); } 100% { opacity: 1; transform: scale(1.035); } }
+@keyframes m-ring-glow { 0% { opacity: 0.8; transform: scale(1); } 100% { opacity: 1; transform: scale(1.02); } }
 @keyframes m-soft-pulse { 0% { opacity: 0.6; } 100% { opacity: 1; } }
 @keyframes m-tab-pop { 0% { opacity: 0.45; transform: translateY(5dp) scale(0.9); } 60% { opacity: 1; transform: translateY(0dp) scale(1.04); } 100% { opacity: 1; transform: translateY(0dp) scale(1); } }
 @keyframes m-icon-pop { 0% { transform: scale(0.72) rotate(-8deg); } 100% { transform: scale(1) rotate(0deg); } }
@@ -5890,24 +5901,23 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 /* text child of a flex container as zero width.                     */
 /* ================================================================ */
 @media (min-width: 1100dp) {
-	/* Hero 700 x 592 at (100, 196): no scrollbar, no wrapped chips. */
+	/* Hero 700 x 528 at (100, 196): the headline/sub under the portal are
+	   gone, so the card shrinks to match the side column (route 172 + 16 +
+	   network 212 + 16 + sponsor 112 = 528) and the portal + TUN stop sit
+	   vertically centred beneath the pinned state row. */
 	#control, .hero-panel {
 		flex: 0 0 700dp; width: 700dp;
-		min-height: 592dp; height: 592dp;
+		min-height: 528dp; height: 528dp;
 		padding: 25dp 27dp 11dp 27dp;
-		justify-content: flex-start;
+		justify-content: center;
 		overflow: hidden;
 	}
-	.hero-top-row { width: 100%; height: 32dp; }
+	.hero-top-row { position: absolute; top: 25dp; left: 27dp; right: 27dp; width: auto; height: 32dp; }
 	.hero-top-row #session-state, .hero-top-row .state-pill { min-width: 158dp; height: 32dp; justify-content: center; }
 	.hero-top-row .route-chip { width: 214dp; height: 32dp; justify-content: center; }
 	.hero-top-row .route-chip-text { flex: none; }
-	.portal { flex: none; margin: 10dp 0 0 0; }
-	#tun-stop { flex: none; margin-top: -2dp; height: 34dp; }
-	.hero-text { margin-top: 6dp; flex: none; }
-	#tun-stop.hidden + .hero-text { margin-top: 38dp; }
-	.hero-title { margin-top: 0; line-height: 42dp; }
-	.hero-sub { margin-top: 6dp; line-height: 24dp; }
+	.portal { flex: none; margin: 0; }
+	#tun-stop { flex: none; margin-top: 8dp; height: 34dp; }
 
 	/* Active route 516 x 172 at (824, 196). */
 	#route-card, .route-card { position: relative; flex: none; height: 172dp; padding: 0; gap: 0; }
@@ -6781,7 +6791,7 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 .log-line.latest .log-time { color: #a8b8ce; }
 
 /* The console card carries the same glass shadow as every other card. */
-.console-card { box-shadow: 0 20dp 44dp rgba(2, 8, 18, 50%); }
+.console-card { box-shadow: 0 20dp 44dp rgba(2, 8, 18, 50%), inset 0 1dp 0 rgba(255, 255, 255, 0.09); }
 
 /* Page-head rhythm: overline/title/sub land on the spec lines and the console
    top matches. */
@@ -7018,23 +7028,24 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 	.log-console, .console-card,
 	#nav, .dock,
 	.dialog {
-		box-shadow: 0 8dp 8dp rgba(2, 8, 18, 48%);
+		box-shadow: 0 8dp 8dp rgba(2, 8, 18, 48%), inset 0 1dp 0 rgba(255, 255, 255, 0.09);
 	}
 }
 
-/* ---- Mobile hero stage: spec positions once the status band exists ----
-   mobile.js places the pill at 102, the portal ring at 136..392, the TUN
-   stop pill at 396..426, the title at 432 and the route card at 536. The
-   38dp portal margin was tuned while the header sat 37px too high (pill at
-   65); with the 44dp band in place the pill is at 102, so the portal margin
-   collapses to 0 and the stop pill, title and route card land on spec. The
-   hero panel keeps its 424dp footprint so the cards below stay put. */
+/* ---- Mobile hero stage ----
+   The headline/sub under the portal are gone (the state pill and the portal
+   carry the session state), so the hero sizes to its content: pill row,
+   portal, TUN stop pill. The portal/stop margins (set with the stat grid
+   below) give the stack its breathing room. */
 @media (max-width: 719dp) {
-	#control, .hero-panel { height: 424dp; }
-	.portal { margin: 0 auto 0 auto; }
-	#tun-stop { margin: 0 auto 0 auto; }
-	.hero-text { margin-top: 5dp; }
-	#tun-stop.hidden + .hero-text { margin-top: 35dp; }
+	#control, .hero-panel { height: auto; }
+	/* The hero sits on the scene with no card: no fill (the host leaves it
+	   transparent at this width) and no shadow, so nothing darkens the
+	   mountain behind the portal. */
+	#control, .hero-panel { box-shadow: none; }
+	/* mobile.js:51 -- the second aura is r=140 (280dp) on a phone, not the
+	   desktop's r=190. */
+	.hero-glow-2 { width: 280dp; height: 280dp; margin-left: -140dp; margin-top: -140dp; }
 }
 
 @media (max-width: 719dp) {
@@ -7067,19 +7078,30 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 	#auto-scroll.toggle .knob { width: 16dp; height: 16dp; top: 2dp; left: 3dp; border-radius: 8dp; }
 	#auto-scroll.toggle.on .knob { left: 19dp; }
 
-	/* Home stat strip: all four tiles (PING / DOWNLOAD / UPLOAD / UPTIME) in
-	   one row. PING and UPTIME take compact fixed widths, DOWNLOAD and UPLOAD
-	   share the rest, so "783.20 KB/s" fits without clipping. */
+	/* Home stat strip: a 2x2 grid (PING / DOWNLOAD / UPLOAD / UPTIME). Four
+	   tiles in one row made "783.20 KB/s" clip at 13dp; two columns give each
+	   tile room for the full figure at a readable size, matching the desktop
+	   tiles' label/value hierarchy. */
 	#wedge .row-upload { display: flex; }
-	#wedge .stat-grid { gap: 6dp; }
-	#wedge .row-ping { flex: 0 0 54dp; }
-	#wedge .row-uptime { flex: 0 0 86dp; }
-	#wedge .row-download, #wedge .row-upload { flex: 1 1 0%; min-width: 0; }
-	#wedge .stat-tile { padding: 7dp 8dp; }
-	#wedge .stat-value, #wedge #download-rate, #wedge #upload-rate, #wedge #connection-uptime {
-		font-size: 13dp; line-height: 20dp; letter-spacing: -0.2dp;
+	/* The 2x2 grid is ~128dp tall; the strip's fixed 58dp height would let it
+	   overflow onto the sponsor card below, so let it size to its content. */
+	#wedge, .net-card { height: auto; min-height: 0; }
+	#wedge .stat-grid { flex-wrap: wrap; gap: 8dp; height: auto; }
+	#wedge .stat-tile {
+		flex: 0 0 173dp; width: 173dp; height: 60dp;
+		padding: 8dp 14dp; border-radius: 16dp;
+		flex-direction: column; align-items: flex-start; justify-content: center; gap: 3dp;
 	}
-	#wedge .stat-value .u, #wedge .stat-value .unit { font-size: 8.5dp; margin-left: 2dp; }
+	#wedge .stat-label { font-size: 9dp; }
+	#wedge .stat-value, #wedge #download-rate, #wedge #upload-rate, #wedge #connection-uptime {
+		font-size: 16dp; line-height: 22dp; letter-spacing: -0.2dp;
+	}
+	#wedge .stat-value .u, #wedge .stat-value .unit { font-size: 10dp; margin-left: 3dp; }
+	/* The hero no longer carries a headline, so the stack breathes through the
+	   portal/stop margins and a slightly looser column gap instead. */
+	#home-body.home-grid { gap: 16dp; }
+	.portal { margin: 14dp auto 0 auto; }
+	#tun-stop { margin: 12dp auto 0 auto; }
 
 	/* The update button's glyph follows its state: the bell read as a
 	   notification icon while idle. Idle/busy show the update arrow, an
@@ -7090,3 +7112,5 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 	#title-bar .update-pill.ok .update-bell { decorator: image( fcae://icon/check ); }
 	#title-bar .update-pill.failed .update-bell { decorator: image( fcae://icon/warning ); }
 }
+
+

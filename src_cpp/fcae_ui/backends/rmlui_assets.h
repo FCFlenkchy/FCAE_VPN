@@ -158,6 +158,7 @@ inline bool load(const std::string& source, Image& out) {
         {"fcae://icon/sliders",fcae_icons::kSliders}, {"fcae://icon/tree",fcae_icons::kTree},
         {"fcae://icon/moon",fcae_icons::kMoon}, {"fcae://icon/sun",fcae_icons::kSun},
         {"fcae://icon/plus",fcae_icons::kPlus}, {"fcae://icon/check",fcae_icons::kCheck},
+        {"fcae://icon/check-dark",fcae_icons::kCheckDark},
         {"fcae://icon/terminal",fcae_icons::kTerminal}, {"fcae://icon/trash",fcae_icons::kTrash}, {"fcae://icon/palette",fcae_icons::kPalette},
         {"fcae://icon/wrench",fcae_icons::kWrench}, {"fcae://icon/shield-check",fcae_icons::kShieldCheck},
         {"fcae://icon/star",fcae_icons::kStar}, {"fcae://icon/lock",fcae_icons::kLock},

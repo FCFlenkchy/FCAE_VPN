@@ -37,7 +37,6 @@
 		<div class="page-head-copy">
 			<span class="overline">PREFERENCES</span>
 			<div class="page-title">Settings</div>
-			<div class="page-sub">Appearance — changes apply instantly.</div>
 		</div>
 	</div>
 
@@ -140,9 +139,7 @@
 						<div class="app-side">
 							<div class="card s-card glass access-card" id="card-access">
 								<span class="access-title">Accessibility</span>
-								<span class="access-sub">Readable in any light.</span>
 								<div class="access-row"><span class="access-ico icon-globe"></span><span class="access-label">High-contrast outlines</span><div class="spacer"></div><div class="toggle" id="high-contrast-toggle" data-set="high_contrast" data-hint="Stronger hairlines and brighter secondary text for low-vision or bright-room use."><span class="toggle-track"><span class="knob"></span></span></div></div>
-								<span class="note">Stronger hairlines and brighter secondary text.</span>
 							</div>
 						</div>
 					</div>

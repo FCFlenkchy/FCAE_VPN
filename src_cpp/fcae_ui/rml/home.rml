@@ -39,7 +39,6 @@
 			<div class="page-head-copy">
 				<span class="overline">SECURE TUNNEL</span>
 				<span class="page-title">Connection</span>
-				<span class="page-sub">One tap between you and the open internet.</span>
 			</div>
 			<div class="spacer"></div>
 			<div class="transport-row">
@@ -278,12 +277,10 @@
 						<span class="tun-stop-key"><span>TUN</span></span>
 					</div>
 
-					<div class="hero-text">
-						<div class="hero-state hidden" id="hero-state"><span>DISCONNECTED</span></div>
-						<div class="hero-title" id="hero-title">Not connected</div>
-						<div class="hero-sub" id="hero-sub">Your traffic isn't protected yet. Connect in one tap.</div>
-					</div>
-
+					<!-- No headline/sub under the portal: the state pill and the
+					     portal itself carry the session state; the marketing copy
+					     ("You're protected", "Encrypted via your active route…")
+					     was noise on top of information the UI already shows. -->
 				</div>
 
 				<!-- Right: Side column (Active Route, Live Network, Sponsor) -->
@@ -385,7 +382,6 @@
 								<div class="sponsor-logo"><span class="sponsor-star"></span></div>
 								<div class="sponsor-copy">
 									<span class="sponsor-title" id="sponsor-title">Become a sponsor</span>
-									<span class="sponsor-message" id="sponsor-message">Reach privacy-minded users on every connect.</span>
 								</div>
 							</div>
 						</div>
