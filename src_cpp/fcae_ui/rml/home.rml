@@ -46,7 +46,7 @@
 					<button class="btn btn-secondary transport-action" id="protocol-button" tab-index="auto" title="Choose protocol">
 						<span class="tr-icon icon-stack" aria-hidden="true"></span>
 						<span class="transport-label">Protocol</span>
-						<span class="transport-inline" id="transport-line"><span>Direct</span></span>
+						<span class="transport-inline" id="transport-line"><span></span></span>
 					</button>
 				</div>
 				<button class="btn btn-secondary transport-action" id="connection-info" tab-index="auto" title="Connection details">
@@ -293,21 +293,26 @@
 							<div class="spacer"></div>
 							<span class="pill-mini auto-chip"><span>AUTO</span></span>
 						</div>
+						<!-- The ping lives in the sub-line's markup (the phone shows it
+						     inline, leading that row); the desktop lifts it out to the card's
+						     right edge, where its positioned parent is .route-main (absolute,
+						     24dp in from the card) and the offsets are against that box. -->
 						<div class="route-main">
 							<div class="flag-tile">
 								<span class="ip-cc" id="exit-cc">-</span>
 							</div>
 							<div class="route-meta">
-								<span class="route-name" id="route-name">Active route</span>
-								<span class="route-sub"><span id="route-strategy">Auto-select · Best ping</span> · TUN · <span id="route-chain">Direct</span></span>
+								<span class="route-name" id="route-name">No exit IP</span>
+								<span class="route-sub"><span class="route-ping" id="route-ping">-- ms</span><span class="route-sep"> · </span><span class="route-detail"><span class="route-strategy-wrap"><span id="route-strategy">Auto-select · Best ping</span> · </span><span id="route-mode">TUN</span> · <span id="route-chain">Direct</span></span></span>
 							</div>
 							<div class="spacer"></div>
 						</div>
-						<!-- The ping is a direct child of #route-card (not of .route-main):
-						     it is positioned against the card, so top:60dp puts it on the
-						     name row. Inside .route-main the same top resolves against the
-						     route-main box (52dp down) and lands on the divider instead. -->
-						<span class="route-ping" id="route-ping">-- ms</span>
+						<!-- The exit addresses, under the row on a phone, where the
+						     network card keeps only the figures. -->
+						<div class="route-ips" id="route-ips">
+							<span class="route-ip"><span class="ip-key">IPv4</span><span class="ip-address" id="route-ip4">-</span></span>
+							<span class="route-ip route-ip6"><span class="ip-key">IPv6</span><span class="ip-address" id="route-ip6">-</span></span>
+						</div>
 						<div class="card-divider"></div>
 						<div class="route-foot">
 							<span class="tag-chip tag-accent"><span>VLESS</span></span>

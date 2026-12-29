@@ -16,6 +16,7 @@
 // the same code as a change on the Dear ImGui page.
 
 #include "RmlUi/Core.h"
+#include "RmlUi/Core/ElementUtilities.h"
 #include "RmlUi/Core/TextInputHandler.h"
 
 #include "fcae.h"
@@ -2207,15 +2208,11 @@ private:
                 field->SetClass("open", open);
             if (!open)
                 continue;
-            // A height, not a max-height. RmlUi lays a block out to its content
-            // and treats `max-height` on a clipped box as advice: with twelve
-            // routes in it the list drew straight off the bottom of the page
-            // and had nothing to scroll. The height is the content's, capped at
-            // the most that fits under the field.
-            // A height, not a max-height, and one per list. The mode list is a
-            // caption and two 58dp rows; with the 8dp padding that is 159dp, so
-            // the whole list shows without a scrollbar inside the popup.
-            menu->SetProperty("height", "159dp");
+            // The popup is as tall as its rows: a caption and two rows, one of
+            // which wraps its explanation on a phone. A fixed height here was
+            // needed by the editor's scrollable route list, not by this list,
+            // and would clip the wrapped row.
+            menu->SetProperty("height", "auto");
         }
         menu_open = id;
     }
@@ -3747,13 +3744,40 @@ void UpdateExitIpCard(Rml::ElementDocument* document)
         && !g_app.show_disconnected_real_ip;
     const bool has_cached = exit_ip_status == FCAE_OK && !hidden_disconnected
         && (exit_ip4[0] || exit_ip6[0] || exit_country[0]);
-    SetExitIpText(ById(document, "exit-ip"), has_cached && exit_ip4[0] ? std::string(exit_ip4) : std::string("-"));
-    SetExitIpText(ById(document, "exit-ip6"), has_cached && exit_ip6[0] ? std::string(exit_ip6) : std::string("-"));
+    const std::string ip4_text = has_cached && exit_ip4[0] ? std::string(exit_ip4) : std::string("-");
+    const std::string ip6_text = has_cached && exit_ip6[0] ? std::string(exit_ip6) : std::string("-");
+    SetExitIpText(ById(document, "exit-ip"), ip4_text);
+    SetExitIpText(ById(document, "exit-ip6"), ip6_text);
+    // The route card shows the same two addresses under its row on a phone,
+    // where the network card keeps only the figures; the IPv6 line is only
+    // there when the session has one.
+    SetExitIpText(ById(document, "route-ip4"), ip4_text);
+    SetExitIpText(ById(document, "route-ip6"), ip6_text);
+    if (Rml::Element* ips = ById(document, "route-ips"))
+        ips->SetClass("has-ip6", has_cached && exit_ip6[0] != '\0');
     // The route card's flag tile shows the exit country when one is known and
     // a dash otherwise, matching the network card's unknown-state glyph -- an
     // empty tile kept the cyan gradient and read as a blank blue pill.
     SetExitIpText(ById(document, "exit-cc"),
                   exit_country[0] != '\0' ? std::string(exit_country) : std::string("-"));
+    // The card's headline is where the route exits -- the country the exit IP
+    // resolves to, the way the design's card names the location. The protocol
+    // is the Protocol button's value now; repeating it here beside that button
+    // read as a placeholder. Without a country the address stands in; without
+    // either, the card says which of the two it is waiting for.
+    std::string headline = "Exit unknown";
+    if (has_cached && exit_country[0] != '\0') {
+        const std::string code = RegionUi::upper(exit_country);
+        const auto found = RegionUi::countries().find(code);
+        headline = found != RegionUi::countries().end() ? found->second : std::string(exit_country);
+    } else if (has_cached && exit_ip4[0] != '\0') {
+        headline = exit_ip4;
+    } else if (exit_ip_state == FCAE_EXIT_IP_LOADING) {
+        headline = "Locating\xe2\x80\xa6";
+    } else if (exit_ip_state == FCAE_EXIT_IP_DISCONNECTED) {
+        headline = "No exit IP";
+    }
+    SetExitIpText(ById(document, "route-name"), headline);
     const std::string flag = has_cached ? RegionUi::flag(RegionUi::upper(exit_country)) : std::string();
     const std::string flag_text = !flag.empty() ? flag : std::string("-");
     SetExitIpText(ById(document, "exit-flag-glyph"), flag_text);
@@ -4124,6 +4148,29 @@ static Rml::String EscapeRouteName(const std::string& value) {
     } return out;
 }
 
+/// A label cut to the room it has, on a character boundary (never inside a
+/// UTF-8 sequence), with an ellipsis -- measured in the element's own font.
+/// The RmlUi counterpart of the Dear ImGui page's fit_core_name: RmlUi has no
+/// text-overflow, so a value that outgrows its control is cut here, once,
+/// against the width the control actually has.
+static Rml::String FitText(Rml::Element* measure, const Rml::String& text, float room) {
+    if (room <= 0.0f) return Rml::String();
+    if ((float)Rml::ElementUtilities::GetStringWidth(measure, text) <= room) return text;
+    static const char kEllipsis[] = "\xe2\x80\xa6";
+    const float ellipsis = (float)Rml::ElementUtilities::GetStringWidth(measure, kEllipsis);
+    size_t best = 0;
+    for (size_t i = 0; i < text.size();) {
+        size_t next = i + 1;
+        while (next < text.size() && ((unsigned char)text[next] & 0xC0) == 0x80) ++next;
+        const float width = (float)Rml::ElementUtilities::GetStringWidth(
+            measure, Rml::StringView(text, 0, next)) + ellipsis;
+        if (width > room) break;
+        best = next;
+        i = next;
+    }
+    return text.substr(0, best) + kEllipsis;
+}
+
 void BuildProtocolMenu(Rml::ElementDocument* document) {
     Rml::Element* list = ById(document, "protocol-list");
     if (!list) return;
@@ -4247,12 +4294,9 @@ void UpdateTransportLine(Rml::ElementDocument* document)
     if (!line && !route_chain)
         return;
     const TransportLabels& labels = transport_labels_cached(false);
-    // The two fields above this line already say the route and the mode, so the
-    // line is only the chain -- introduced as such, which is what it is.
-    // The command is the route and the mode; the line under it is introduced as
-    // the chain, because that is what the button beside it edits.
-    // No caption and no filler: the line is either the chain or the word
-    // "Direct", and the button beside it is the way in.
+    // The chain is the route card's sub-line: "Direct", or the hops joined by
+    // arrows. It is what the Protocol button's editor edits, in the words the
+    // Dear ImGui card prints for the same setting.
     Rml::String chain;
     if (g_app.chain_transports.empty())
     {
@@ -4268,11 +4312,39 @@ void UpdateTransportLine(Rml::ElementDocument* document)
                 ? Rml::String(labels.names[(size_t)hop]) : Rml::String("?");
         }
     }
+    if (route_chain && route_chain->GetInnerRML() != chain) route_chain->SetInnerRML(chain);
+    if (!line)
+        return;
+
+    // The Protocol button's value is the route it edits: the chosen transport,
+    // or Auto-select -- the label the editor lists (desktop.js: the button
+    // reads "Protocol  VLESS + Reality"). The route card's headline used to
+    // carry it, which left the button saying nothing about its own subject.
+    const int current = current_transport();
+    const bool auto_route = current < 0 || (size_t)current >= labels.names.size();
+    const Rml::String route = auto_route ? Rml::String("Auto-select")
+                                         : Rml::String(labels.names[(size_t)current]);
+    // Cut to the room the button leaves beside its word and icon. The room is
+    // read from the last layout (this write happens before the frame's layout),
+    // so a resize settles one frame later; before the first layout there is
+    // nothing to measure against and the value waits a frame.
+    Rml::Element* button = ById(document, "protocol-button");
+    Rml::Element* word = button ? button->QuerySelector(".transport-label") : nullptr;
+    Rml::Element* icon = button ? button->QuerySelector(".tr-icon") : nullptr;
+    if (!button || !word || !icon)
+        return;
+    // The word is hidden on the narrowest phones (its box is then 0 wide).
+    const float content = button->GetBox().GetSize().x;
+    if (content <= 0.0f)
+        return;
+    const Rml::Box& icon_box = icon->GetBox();
+    const float room = content - icon_box.GetSize().x
+        - icon_box.GetEdge(Rml::BoxArea::Margin, Rml::BoxEdge::Right)
+        - word->GetBox().GetSize().x - 8.0f * g_pixel_ratio;
     // #transport-line is an inline-flex pill; RmlUi sizes raw text directly
     // inside a flex container to zero width, so the label lives in a span.
-    const Rml::String line_markup = "<span>" + chain + "</span>";
-    if (line && line->GetInnerRML() != line_markup) line->SetInnerRML(line_markup);
-    if (route_chain && route_chain->GetInnerRML() != chain) route_chain->SetInnerRML(chain);
+    const Rml::String line_markup = "<span>" + EscapeRouteName(FitText(line, route, room)) + "</span>";
+    if (line->GetInnerRML() != line_markup) line->SetInnerRML(line_markup);
 }
 
 // --------------------------------------------------------------- the hint --
@@ -5124,27 +5196,26 @@ void UpdateHome(Rml::ElementDocument* document)
             element->SetClass("swap-b", s_swap_phase);
         }
     }
-    // The route card's headline is the active route, not a placeholder: the
-    // same label the protocol editor lists, from the same source. It is written
-    // before the telemetry gate below -- the label comes from the transport
-    // configuration, not from telemetry, so a session with no telemetry (or a
-    // failed poll) must still show the real route instead of the placeholder.
+    // The route card's sub-line names the selection strategy and the mode the
+    // next session will use. Both come from configuration, not telemetry, so
+    // they are written before the telemetry gate below: a session with no
+    // telemetry (or a failed poll) must still show the real command. The
+    // route itself is the Protocol button's value (UpdateTransportLine); the
+    // card's headline is where that route exits (UpdateExitIpCard).
     {
         const TransportLabels& labels = transport_labels_cached(false);
         const int current = current_transport();
         const bool auto_route = current < 0 || (size_t)current >= labels.names.size();
-        const Rml::String route_name = auto_route ? Rml::String("Auto-select")
-            : labels.names[(size_t)current];
-        if (Rml::Element* element = ById(document, "route-name"))
-            if (element->GetInnerRML() != route_name) element->SetInnerRML(route_name);
-        // The sub-line names the selection strategy; when a transport is pinned
-        // the headline already says which, so it must not also claim "Auto-select".
         if (Rml::Element* strategy = ById(document, "route-strategy"))
         {
             const Rml::String strategy_text = auto_route ? Rml::String("Auto-select · Best ping")
                                                          : Rml::String("Best ping");
             if (strategy->GetInnerRML() != strategy_text) strategy->SetInnerRML(strategy_text);
         }
+        const Rml::String mode = g_app.mode == 1 ? "TUN" : "PROXY";
+        for (const char* id : { "mode-value", "route-mode" })
+            if (Rml::Element* element = ById(document, id))
+                if (element->GetInnerRML() != mode) element->SetInnerRML(mode);
     }
     if (!have)
         return;
@@ -5152,12 +5223,6 @@ void UpdateHome(Rml::ElementDocument* document)
     if (Rml::Element* element = ById(document, "connection-uptime"))
     {
         if (element->GetInnerRML() != uptime_text) element->SetInnerRML(uptime_text);
-    }
-
-    if (Rml::Element* element = ById(document, "mode-value"))
-    {
-        const char* mode = g_app.mode == 1 ? "TUN" : "PROXY";
-        if (element->GetInnerRML() != mode) element->SetInnerRML(mode);
     }
 
     // One formatter for both UIs, including values above GB. Keep the number

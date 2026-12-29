@@ -7340,27 +7340,101 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 	#wedge .stat-label, #wedge .stat-value { white-space: nowrap; }
 }
 
-/* The four-across row fits 390dp at 14dp figures; below that the value
-   shrinks with the tile so "00:30:47" and "783.20" never spill over the tile
-   border (they did at 360dp). */
-@media (max-width: 389dp) {
-	#wedge .stat-grid { gap: 5dp; }
-	#wedge .stat-tile { padding: 8dp 8dp; }
-	#wedge .stat-value, #wedge #download-rate, #wedge #upload-rate, #wedge #connection-uptime {
-		font-size: 12.5dp; line-height: 18dp;
+/* --------------------------------------------------------------------------
+   Audit pass 6: the Protocol button carries the route, the route card carries
+   the ping and the exit, a phone-sized mode popup, three figures across.
+   -------------------------------------------------------------------------- */
+
+/* Route card. The ping sits in the sub-line's markup so a phone can show it
+   inline, leading that row; wider layouts lift it to the card's right edge,
+   against .route-main (absolute, inset from the card), and the sub-line is
+   the strategy again. The exit addresses are the phone's (its network card
+   keeps only the figures). */
+#route-card .route-ips { display: none; }
+@media (min-width: 720dp) and (max-width: 1099dp) {
+	#route-card .route-ping { display: inline; font-size: 12dp; line-height: 17dp; margin: 0 2dp 0 0; }
+}
+@media (min-width: 1100dp) {
+	#route-card .route-ping { position: absolute; right: 0; top: 8dp; margin: 0; }
+	#route-card .route-sep { display: none; }
+	#route-card .route-name { white-space: nowrap; overflow: hidden; }
+	/* The Protocol value is a route name now ("MASQUE (HTTP/2)" is 95dp at
+	   11.5dp), not the short chain word the 210dp design width was cut for. */
+	#protocol-button { width: 228dp; }
+}
+
+@media (max-width: 719dp) {
+	/* Transport row: the Protocol value is the route's name now, which can be
+	   long, so the value is plain text with the room to show it (the host cuts
+	   it to that room) and the two controls beside it are as narrow as their
+	   longest word. */
+	#layout > #page-header .transport-inline {
+		margin-left: auto; padding: 0; height: auto;
+		background: transparent; border-width: 0; border-radius: 0;
+		font-size: 11.5dp; font-weight: 600; letter-spacing: 0; color: #a8b8ce;
+		white-space: nowrap;
 	}
+	#layout > #page-header #connection-info { width: 38dp; height: 40dp; }
+	#layout > #page-header #mode-combo { width: 80dp; padding: 0 8dp; }
+
+	/* The mode popup: 250dp is a desktop width. On a phone the same rows fit
+	   in 220dp, the long explanation wraps, and the popup is as tall as its
+	   content (the host no longer fixes the height). */
+	#mode-menu { width: 220dp; }
+	#mode-menu .menu-item { gap: 10dp; padding: 8dp 8dp; }
+	#mode-menu .menu-sub { white-space: normal; }
+
+	/* Route card: the row leads with the ping (the strategy is the AUTO chip's
+	   and the mode is the combo's), and the exit addresses follow under it. */
+	#route-card { height: auto; min-height: 68dp; padding: 0; }
+	#route-card .route-name { display: none; }
+	#route-card .route-sub {
+		display: flex; flex-direction: row; align-items: baseline; gap: 6dp;
+		margin: 0; white-space: nowrap;
+	}
+	#route-card .route-ping {
+		position: static; display: inline; margin: 0;
+		font-family: FCAEText; font-size: 14.5dp; font-weight: 750; line-height: 20dp;
+		letter-spacing: -0.2dp; color: #f4f8ff;
+	}
+	#route-card .route-sep { display: inline; font-size: 11.5dp; color: #6b7e99; }
+	#route-card .route-strategy-wrap { display: none; }
+	#route-card .route-detail { font-size: 11.5dp; font-weight: 500; color: #a8b8ce; }
+	#route-card .route-ips { display: flex; flex-direction: column; gap: 2dp; margin: 60dp 44dp 12dp 66dp; }
+	#route-card .route-ip { display: flex; flex-direction: row; align-items: baseline; gap: 8dp; line-height: 17dp; }
+	#route-card .route-ip .ip-key {
+		flex: none; margin-right: 0; font-family: FCAEText; font-size: 10dp; font-weight: 600;
+		letter-spacing: 0; text-transform: none; color: #6b7e99;
+	}
+	#route-card .route-ip .ip-address { font-family: FCAECode; font-size: 12dp; font-weight: 400; color: #e6f0fc; white-space: nowrap; overflow: hidden; }
+	#route-card .route-ip6 { display: none; }
+	#route-card .route-ips.has-ip6 .route-ip6 { display: flex; }
+	#route-card .route-ip6 .ip-address { font-size: 11.5dp; color: #a8b8ce; }
+
+	/* Hero spacing to the design's (mobile.js: 4dp from the pill to the rings
+	   and from the rings to the stop pill) and 12dp between cards, so the
+	   taller route card still leaves the sponsor row above the dock. */
+	.portal { margin: 6dp auto 0 auto; }
+	#tun-stop { margin: 6dp auto 0 auto; }
+	#home-body.home-grid { gap: 12dp; }
+
+	/* Figures: the ping leads the route row, so the strip is the three rates,
+	   and with three across every figure fits at 16dp on every phone. */
+	#wedge .row-ping { display: none; }
+	#wedge .stat-grid { gap: 8dp; }
+	#wedge .stat-tile { height: 62dp; padding: 8dp 10dp; border-radius: 16dp; }
+	#wedge .stat-label { font-size: 8.5dp; letter-spacing: 0.9dp; line-height: 12dp; }
+	#wedge .stat-value, #wedge #download-rate, #wedge #upload-rate, #wedge #connection-uptime {
+		font-size: 16dp; line-height: 22dp; letter-spacing: -0.3dp;
+	}
+	#wedge .stat-value .u, #wedge .stat-value .unit { font-size: 9dp; line-height: 12dp; }
 }
 @media (max-width: 359dp) {
-	#wedge .stat-tile { padding: 8dp 6dp; }
+	/* Below 360dp the Protocol word gives way to its value, and the figures
+	   step down a size so "00:30:47" keeps its tile. */
+	#layout > #page-header #protocol-button .transport-label { display: none; }
+	#wedge .stat-tile { padding: 8dp 9dp; }
 	#wedge .stat-value, #wedge #download-rate, #wedge #upload-rate, #wedge #connection-uptime {
-		font-size: 11.5dp; line-height: 17dp;
-	}
-}
-@media (max-width: 329dp) {
-	#wedge .stat-grid { gap: 4dp; }
-	#wedge .stat-tile { padding: 8dp 5dp; }
-	#wedge .stat-label { font-size: 7.5dp; letter-spacing: 0.6dp; }
-	#wedge .stat-value, #wedge #download-rate, #wedge #upload-rate, #wedge #connection-uptime {
-		font-size: 10.5dp; line-height: 16dp;
+		font-size: 14.5dp; line-height: 20dp;
 	}
 }
