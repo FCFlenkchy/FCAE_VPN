@@ -154,6 +154,9 @@ struct AppState {
     // backdrop blur off; the opacity is the blend between sharp and blurred.
     bool ui_blur = true;
     int  ui_blur_opacity = 100;
+    // Motion: switch knobs, control hovers, page changes and the live
+    // readings ease between states when on; off snaps straight to every state.
+    bool ui_animations = true;
     // How many tests the app's own Test buttons run at once, 0 to 32. Zero
     // lets every job of a batch run on a worker of its own; two by default,
     // which overlaps a slow route with the next one without starting a core

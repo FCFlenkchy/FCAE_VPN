@@ -43,17 +43,17 @@ inline float MaxF(float a, float b) { return a > b ? a : b; }
 // page next to a restyled one without a seam. Kept here as plain constants so
 // this header does not depend on the paint layer.
 inline ImU32 Rgb(int r, int g, int b, int a = 255) { return IM_COL32(r, g, b, a); }
-inline ImU32 Track() { return Rgb(38, 47, 66); }
-inline ImU32 TrackHover() { return Rgb(52, 63, 86); }
-inline ImU32 Accent() { return Rgb(46, 125, 209); }
-inline ImU32 AccentHover() { return Rgb(60, 140, 225); }
-inline ImU32 AccentLow() { return Rgb(34, 100, 176); }
-inline ImU32 AccentEdge() { return Rgb(90, 175, 250); }
-inline ImU32 AccentRim() { return Rgb(96, 158, 232); }
-inline ImU32 Outline() { return Rgb(255, 255, 255, 34); }
+inline ImU32 Track() { return Rgb(22, 36, 60, 205); }
+inline ImU32 TrackHover() { return Rgb(38, 58, 90, 224); }
+inline ImU32 Accent() { return Rgb(40, 132, 226); }
+inline ImU32 AccentHover() { return Rgb(56, 150, 242); }
+inline ImU32 AccentLow() { return Rgb(27, 103, 188); }
+inline ImU32 AccentEdge() { return Rgb(150, 205, 255); }
+inline ImU32 AccentRim() { return Rgb(190, 224, 255); }
+inline ImU32 Outline() { return Rgb(255, 255, 255, 44); }
 inline ImU32 InkOnAccent() { return Rgb(255, 255, 255); }
-inline ImU32 InkMuted() { return Rgb(150, 163, 186); }
-inline ImU32 KnobOff() { return Rgb(206, 215, 230); }
+inline ImU32 InkMuted() { return Rgb(158, 171, 194); }
+inline ImU32 KnobOff() { return Rgb(238, 245, 255); }
 inline ImU32 InkFaint() { return Rgb(116, 128, 150); }
 inline ImU32 Good() { return Rgb(53, 208, 127); }
 inline ImU32 Warn() { return Rgb(240, 164, 74); }
@@ -115,6 +115,30 @@ inline bool PaintedButton(const char* label, const ImVec2& size = ImVec2(0,0), b
     interaction.hovered=ImGui::IsItemHovered(); interaction.held=ImGui::IsItemActive();
     interaction.focused=ImGui::IsItemFocused();
     interaction.disabled=(g.LastItemData.ItemFlags & ImGuiItemFlags_Disabled)!=0;
+    {
+        // Ease hover and press when motion is on; snap when it is off.
+        const ImGuiID item_id = window->GetID(label);
+        const ImGuiID hover_id = ImHashStr("btn_h", 0, item_id);
+        const ImGuiID held_id = ImHashStr("btn_d", 0, item_id);
+        const float target_h = interaction.hovered ? 1.0f : 0.0f;
+        const float target_d = interaction.held ? 1.0f : 0.0f;
+        float hv = ImGui::GetStateStorage()->GetFloat(hover_id, target_h);
+        float hd = ImGui::GetStateStorage()->GetFloat(held_id, target_d);
+        if (fcae_paint::AnimationsEnabled()) {
+            const float dt = std::min(0.1f, std::max(0.0f, ImGui::GetIO().DeltaTime));
+            const float k = 1.0f - std::exp(-dt * 18.0f);
+            hv += (target_h - hv) * k;
+            hd += (target_d - hd) * k;
+            if (std::fabs(target_h - hv) < 0.002f) hv = target_h;
+            if (std::fabs(target_d - hd) < 0.002f) hd = target_d;
+        } else {
+            hv = target_h; hd = target_d;
+        }
+        ImGui::GetStateStorage()->SetFloat(hover_id, hv);
+        ImGui::GetStateStorage()->SetFloat(held_id, hd);
+        interaction.hover_t = hv;
+        interaction.held_t = hd;
+    }
     splitter.SetCurrentChannel(draw,0);
     if (visible) fcae_paint::ButtonBody(draw,{lo,hi},interaction,fcae_paint::Button_Default,g.Style.FrameRounding,tint);
     splitter.Merge(draw);
@@ -475,20 +499,30 @@ inline bool Switch(const char* label, bool* v, float scale = 1.0f)
     // the app gets the same motion without changing its API.
     const float target = *v ? 1.0f : 0.0f;
     float anim = ImGui::GetStateStorage()->GetFloat(id, target);
-    const float dt = std::min(0.1f, std::max(0.0f, ImGui::GetIO().DeltaTime));
-    anim += (target - anim) * (1.0f - std::exp(-dt * 18.0f));
-    if (std::fabs(target - anim) < 0.002f) anim = target;
+    if (fcae_paint::AnimationsEnabled()) {
+        const float dt = std::min(0.1f, std::max(0.0f, ImGui::GetIO().DeltaTime));
+        anim += (target - anim) * (1.0f - std::exp(-dt * 20.0f));
+        if (std::fabs(target - anim) < 0.002f) anim = target;
+    } else {
+        anim = target;
+    }
     ImGui::GetStateStorage()->SetFloat(id, anim);
     const ImU32 off_fill = held ? detail::TrackHover() : (hovered ? detail::TrackHover() : detail::Track());
     const ImU32 on_fill = held ? detail::AccentLow() : (hovered ? detail::AccentHover() : detail::Accent());
     const ImU32 fill = fcae_paint::Mix(off_fill, on_fill, anim);
     window->DrawList->AddRectFilled(track_bb.Min, track_bb.Max, fill, radius);
-    const ImU32 rim = fcae_paint::Mix(detail::Rgb(255, 255, 255, 26), detail::AccentRim(), anim);
+    window->DrawList->AddRectFilled(track_bb.Min, track_bb.Max,
+                                    detail::Rgb(255, 255, 255, 14), radius);
+    const ImU32 rim = fcae_paint::Mix(detail::Rgb(255, 255, 255, 52), detail::AccentRim(), anim);
     window->DrawList->AddRect(track_bb.Min, track_bb.Max, rim, radius, 0, 1.0f);
+    window->DrawList->AddRectFilled(
+        ImVec2(track_bb.Min.x + radius, track_bb.Min.y + 1.0f),
+        ImVec2(track_bb.Max.x - radius, track_bb.Min.y + 1.6f),
+        detail::Rgb(255, 255, 255, (int)(38.0f + 22.0f * anim)));
     if (anim > 0.01f)
         window->DrawList->AddRect(track_bb.Min, track_bb.Max,
-                                  fcae_paint::Mix(IM_COL32(0, 0, 0, 0), detail::AccentRim(), anim * 0.45f),
-                                  radius, 0, 1.5f);
+                                  fcae_paint::Mix(IM_COL32(0, 0, 0, 0), detail::AccentRim(), anim * 0.55f),
+                                  radius, 0, 1.2f);
 
     // Knob. White when on, muted when off: the position is the primitive signal
     // and the colour only reinforces it, so the control survives a colour-blind

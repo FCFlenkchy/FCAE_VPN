@@ -1692,6 +1692,7 @@ static void apply_config_kv(const std::string& key, const std::string& val) {
     else if (key == "ui_background_opacity") g_app.ui_background_opacity = std::clamp(atoi(val.c_str()), 0, 100);
     else if (key == "ui_blur") g_app.ui_blur = atoi(val.c_str()) != 0;
     else if (key == "ui_blur_opacity") g_app.ui_blur_opacity = std::clamp(atoi(val.c_str()), 0, 100);
+    else if (key == "ui_animations") g_app.ui_animations = atoi(val.c_str()) != 0;
     else if (key == "test_workers") g_app.test_workers = std::clamp(atoi(val.c_str()), 0, 32);
     else if (key == "background_saved") {
         // One line per picture the user added.
@@ -1937,6 +1938,7 @@ static bool save_config(bool quiet = false) {
     fprintf(f, "ui_background_opacity=%d\n", g_app.ui_background_opacity);
     fprintf(f, "ui_blur=%d\n", g_app.ui_blur ? 1 : 0);
     fprintf(f, "ui_blur_opacity=%d\n", g_app.ui_blur_opacity);
+    fprintf(f, "ui_animations=%d\n", g_app.ui_animations ? 1 : 0);
     fprintf(f, "test_workers=%d\n", std::clamp(g_app.test_workers, 0, 32));
     for (const std::string& name : g_app.background_images) fprintf(f, "background_saved=%s\n", name.c_str());
     fprintf(f, "dns_firewall=%d\n", g_app.dns_firewall ? 1 : 0);
@@ -3335,14 +3337,20 @@ static bool home_glass_backdrop(ImDrawList* draw, const ImVec2& min, const ImVec
     return true;
 }
 
-/// The navy glass tint every Home panel and control shares: UI surface
-/// opacity scaled by 0.92, floored at 24 %, and at 65 % for the cards that
-/// hold live readings.
+/// One corner radius for every glass card and pane, so Home, Settings, Logs,
+/// the shop panel and the dock share the same silhouette.
+static float ui_glass_radius() {
+    return std::clamp(std::floor(ImGui::GetTextLineHeight() * 1.02f), 12.0f, 30.0f);
+}
+
+/// The navy glass tint every panel and control shares: UI surface opacity
+/// scaled down, floored for legibility, and 58 % for cards that hold live
+/// readings. Transparent enough that the blurred wallpaper stays visible.
 static ImU32 home_panel_fill(bool key_card) {
-    const int surface_alpha = std::max(24,
-        (std::clamp(g_app.ui_background_opacity, 0, 100) * 92 + 50) / 100);
-    const int alpha = (std::max(surface_alpha, key_card ? 65 : 0) * 255 + 50) / 100;
-    return IM_COL32(10, 22, 40, alpha);
+    const int surface_alpha = std::max(18,
+        (std::clamp(g_app.ui_background_opacity, 0, 100) * 86 + 50) / 100);
+    const int alpha = (std::max(surface_alpha, key_card ? 58 : 0) * 255 + 50) / 100;
+    return IM_COL32(10, 22, 42, alpha);
 }
 
 /// Backdrop painter installed for fcae_paint buttons: the blurred wallpaper
@@ -3360,8 +3368,9 @@ static bool home_frosted_button_backdrop(ImDrawList* draw, const fcae_paint::Rec
         if (w->Flags & (ImGuiWindowFlags_Popup | ImGuiWindowFlags_Modal)) return false;
     }
     if (!home_glass_backdrop(draw, r.Min, r.Max, rounding)) return false;
-    if (surface_tint)
-        draw->AddRectFilled(r.Min, r.Max, surface_tint, rounding);
+    const ImU32 tint = surface_tint ? surface_tint : fcae_paint::BackdropTint();
+    if (tint)
+        draw->AddRectFilled(r.Min, r.Max, tint, rounding);
     return true;
 }
 
@@ -3529,7 +3538,10 @@ void ui_frame() {
     // The painter itself declines inside popups, which have opaque surfaces.
     fcae_paint::BackdropBlur() = home_frosted_button_backdrop;
     fcae_paint::FrostedButtons() = has_background;
+    fcae_paint::AnimationsEnabled() = g_app.ui_animations;
     render_ui();
+    fcae_paint::AnimationsEnabled() = true;
+    fcae_paint::BackdropTint() = 0;
     fcae_paint::FrostedButtons() = false;
     fcae_paint::BackdropBlur() = nullptr;
     ImGui::PopStyleColor();
@@ -8003,19 +8015,30 @@ bool ui_tray_action_pending() {
 /// the sky is the brightest part. The panel has no colour of its own: it is
 /// the window's colour without a picture (`ImGuiCol_WindowBg` in ui_style.h),
 /// 30% see-through. With "Background: None" it is that background.
-static void home_panel_background(const ImVec2& min, const ImVec2& max, float rounding = 10.0f,
+static void home_panel_background(const ImVec2& min, const ImVec2& max, float rounding = 0.0f,
                                   bool key_card = false) {
-    // Frosted slice, translucent glass fill, white veil, hairline and a
-    // specular top edge (home_panel_fill owns the opacity recipe).
+    // The unified iPhone-style glass recipe: soft shadow, blurred wallpaper
+    // slice, translucent navy fill, white veil, hairline rim and a specular
+    // top edge. Every page panel goes through this one painter.
+    if (rounding <= 0.0f) rounding = ui_glass_radius();
     ImDrawList* const draw = ImGui::GetWindowDrawList();
+    if (max.x > min.x && max.y > min.y) {
+        draw->AddRectFilled(ImVec2(min.x + 1.0f, min.y + 3.0f),
+                            ImVec2(max.x - 1.0f, max.y + 4.0f),
+                            IM_COL32(0, 0, 0, 38), rounding);
+    }
     home_glass_backdrop(draw, min, max, rounding);
     draw->AddRectFilled(min, max, home_panel_fill(key_card), rounding);
-    draw->AddRectFilled(min, max, IM_COL32(255, 255, 255, 7), rounding);
-    draw->AddRect(min, max, IM_COL32(255, 255, 255, 30), rounding, 0, 1.0f);
+    draw->AddRectFilled(min, max, IM_COL32(255, 255, 255, key_card ? 10 : 7), rounding);
+    draw->AddRect(min, max, IM_COL32(255, 255, 255, key_card ? 46 : 34), rounding, 0, 1.0f);
     if (rounding > 0.0f) {
-        draw->AddLine(ImVec2(min.x + rounding, min.y + 1.5f),
-                      ImVec2(max.x - rounding, min.y + 1.5f),
-                      IM_COL32(255, 255, 255, 24), 1.0f);
+        const float y = min.y + 1.5f;
+        const ImVec2 a(std::min(max.x, min.x + rounding), y);
+        const ImVec2 b(std::max(a.x, max.x - rounding), y);
+        if (b.x > a.x)
+            draw->AddRectFilledMultiColor(a, ImVec2(b.x, y + 1.0f),
+                IM_COL32(255, 255, 255, 0), IM_COL32(255, 255, 255, 58),
+                IM_COL32(255, 255, 255, 58), IM_COL32(255, 255, 255, 0));
     }
 }
 /// The room a Home panel leaves around what it holds.
@@ -8158,46 +8181,44 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
     const float card_y = ImGui::GetCursorPosY();
     const ImVec2 card_min = ImGui::GetCursorScreenPos();
     ImDrawList* const draw = ImGui::GetWindowDrawList();
+    const bool animations = g_app.ui_animations;
 
-    // Three widths, all the same seven facts: a single telemetry bar when the
-    // page is wide, the address row over four compact tiles at medium and
-    // phone widths, and a 2 x 2 grid on the narrowest phones. The old 2 x 2
-    // grid at every size made the field twice as tall as the data needed.
-    const bool compact = width < 560.0f * u;
-    const bool single_row = width >= 900.0f * u;
+    // Three widths, all the same seven facts: one telemetry bar on wide pages,
+    // the address row over four compact glass tiles at medium and phone
+    // widths, and a 2 x 2 grid on the narrowest phones.
+    const bool compact = width < 580.0f * u;
+    const bool single_row = width >= 880.0f * u;
     const bool two_col = compact && width < 360.0f * u;
-    const float pad_x = compact ? 9.0f * u : 12.0f * u;
-    const float pad_y = compact ? 7.0f * u : 10.0f * u;
-    const float gap = compact ? 5.0f * u : 7.0f * u;
+    const float pad_x = compact ? 10.0f * u : 14.0f * u;
+    const float pad_y = compact ? 8.0f * u : 10.0f * u;
+    const float gap = compact ? 6.0f * u : 8.0f * u;
     const float flag_size = compact ? 32.0f * u : 36.0f * u;
-    const float flag_radius = compact ? 10.0f * u : 11.0f * u;
-    const float pill_h = compact ? 16.0f * u : 18.0f * u;
-    const float pill_gap = compact ? 2.0f * u : 3.0f * u;
+    const float flag_radius = flag_size * 0.30f;
+    const float pill_h = compact ? 17.0f * u : 19.0f * u;
+    const float pill_gap = compact ? 3.0f * u : 4.0f * u;
     const float ip_row_h = std::max(flag_size, pill_h * 2.0f + pill_gap);
-    const float refresh_size = compact ? 17.0f * u : 19.0f * u;
-    const float tile_gap = compact ? 3.0f * u : 6.0f * u;
-    // Slim metric columns, centered inside the main glass surface: no boxes,
-    // just thin separators and compact type.
-    const float tile_h = compact ? 36.0f * u : 40.0f * u;
+    // The refresh button owns its own column at the end of the address block;
+    // the pills end one gap before it, so it can never crowd the addresses.
+    const float refresh_size = compact ? 21.0f * u : 23.0f * u;
+    const float tile_gap = compact ? 4.0f * u : 6.0f * u;
+    const float tile_h = compact ? 39.0f * u : (single_row ? 43.0f * u : 45.0f * u);
     const float inner_w = std::max(1.0f, width - pad_x * 2.0f);
     const float grid_gap = 12.0f * u;
     const int tile_cols = two_col ? 2 : 4;
     const int tile_rows = two_col ? 2 : 1;
     float ip_block_w = inner_w;
     float grid_w = inner_w;
+    ImFont* const code = UiText::code_font();
     if (single_row) {
-        ip_block_w = std::clamp(inner_w * 0.34f, 300.0f * u, 430.0f * u);
-        // Give the address block enough room for the longest real IPv4/IPv6
-        // strings when the row has it, so a full address is not shortened on a
-        // wide window merely because the split favoured the tiles.
-        ImFont* const code = UiText::code_font();
-        const float ip4_w = code->CalcTextSizeA(10.5f * u, FLT_MAX, 0.0f, "255.255.255.255").x;
-        const float ip6_w = code->CalcTextSizeA(9.5f * u, FLT_MAX, 0.0f,
+        const float ip4_w = code->CalcTextSizeA(11.5f * u, FLT_MAX, 0.0f, "255.255.255.255").x;
+        const float ip6_w = code->CalcTextSizeA(10.5f * u, FLT_MAX, 0.0f,
             "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff").x;
         const float key_w = ImGui::GetFont()->CalcTextSizeA(8.0f * u, FLT_MAX, 0.0f, "IPv6").x;
-        const float desired_ip = flag_size + 8.0f * u + gap + refresh_size
-            + 15.0f * u + key_w + 5.0f * u + std::max(ip4_w, ip6_w);
-        ip_block_w = std::min(std::max(ip_block_w, desired_ip), inner_w * 0.55f);
+        const float cc_w = ImGui::GetFont()->CalcTextSizeA(7.2f * u, FLT_MAX, 0.0f, "IR").x + 12.0f * u;
+        const float pill_inner = 9.0f * u + key_w + 6.0f * u
+            + std::max(ip4_w + cc_w + 8.0f * u, ip6_w) + 9.0f * u;
+        const float desired = flag_size + gap + pill_inner + gap + refresh_size;
+        ip_block_w = std::clamp(desired, 280.0f * u, inner_w * 0.56f);
         grid_w = std::max(1.0f, inner_w - ip_block_w - grid_gap);
     }
     const float tile_w = std::max(1.0f,
@@ -8205,35 +8226,23 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
     const float grid_h = tile_h * (float)tile_rows + tile_gap * (float)(tile_rows - 1);
     const float content_h = single_row ? std::max(ip_row_h, grid_h) : ip_row_h + gap + grid_h;
     const float card_h = pad_y * 2.0f + content_h;
-    const float card_radius = compact ? 22.0f * u : 24.0f * u;
+    const float card_radius = ui_glass_radius();
     const ImVec2 card_max(card_min.x + width, card_min.y + card_h);
-
-    // Frosted glass body: blurred wallpaper, translucent navy tint, a soft
-    // white veil, hairline rim and a specular top edge -- the iPhone-style
-    // glass family. The 65 % key-card floor keeps live readings legible.
     const ImU32 card_fill = home_panel_fill(true);
-    home_glass_backdrop(draw, card_min, card_max, card_radius);
-    draw->AddRectFilled(card_min, card_max, card_fill, card_radius);
-    draw->AddRectFilled(card_min, card_max, IM_COL32(255, 255, 255, 8), card_radius);
-    draw->AddRect(card_min, card_max, IM_COL32(255, 255, 255, 40), card_radius, 0, 1.0f);
-    draw->AddLine(ImVec2(card_min.x + card_radius, card_min.y + 1.5f),
-                  ImVec2(card_max.x - card_radius, card_min.y + 1.5f),
-                  IM_COL32(255, 255, 255, 34), 1.0f);
+    home_panel_background(card_min, card_max, card_radius, true);
 
     // --- exit flag + IPv4 / IPv6 pills + refresh -------------------------
     const ImVec2 ip_origin(card_min.x + pad_x,
         card_min.y + pad_y + (single_row ? (content_h - ip_row_h) * 0.5f : 0.0f));
     const ImVec2 flag_min = ip_origin;
     const ImVec2 flag_max(flag_min.x + flag_size, flag_min.y + flag_size);
-    // Glass flag tile: the blurred picture, a cool cyan-tinted translucent
-    // fill, white veil, hairline rim and top specular line -- no solid slab.
     home_glass_backdrop(draw, flag_min, flag_max, flag_radius);
-    draw->AddRectFilled(flag_min, flag_max, IM_COL32(34, 190, 214, 84), flag_radius);
-    draw->AddRectFilled(flag_min, flag_max, IM_COL32(255, 255, 255, 22), flag_radius);
-    draw->AddRect(flag_min, flag_max, IM_COL32(255, 255, 255, 88), flag_radius, 0, 1.0f);
+    draw->AddRectFilled(flag_min, flag_max, IM_COL32(30, 155, 190, 74), flag_radius);
+    draw->AddRectFilled(flag_min, flag_max, IM_COL32(255, 255, 255, 20), flag_radius);
+    draw->AddRect(flag_min, flag_max, IM_COL32(255, 255, 255, 74), flag_radius, 0, 1.0f);
     draw->AddLine(ImVec2(flag_min.x + flag_radius, flag_min.y + 1.5f),
                   ImVec2(flag_max.x - flag_radius, flag_min.y + 1.5f),
-                  IM_COL32(255, 255, 255, 70), 1.0f);
+                  IM_COL32(255, 255, 255, 64), 1.0f);
     ImFontBaked* const baked_font = ImGui::GetFontBaked();
     const bool flag_supported = !flag.empty() && (flag_code
         ? baked_font->FindGlyphNoFallback((ImWchar)flag_code)
@@ -8257,9 +8266,10 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
         ImGui::PopFont();
     }
 
-    const float lines_x = flag_max.x + 8.0f * u;
-    const float lines_w = std::max(1.0f,
-        ip_block_w - flag_size - 8.0f * u - gap - refresh_size);
+    const float refresh_x = ip_origin.x + ip_block_w - refresh_size;
+    const float refresh_y = ip_origin.y + (ip_row_h - refresh_size) * 0.5f;
+    const float lines_x = flag_max.x + gap;
+    const float lines_w = std::max(1.0f, refresh_x - gap - lines_x);
     const float pills_h = pill_h * 2.0f + pill_gap;
     const float pill_top = ip_origin.y + (ip_row_h - pills_h) * 0.5f;
     auto draw_ip_pill = [&](int row, const char* key, const std::string& address,
@@ -8268,45 +8278,45 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
         const ImVec2 pmin(lines_x, y);
         const ImVec2 pmax(lines_x + lines_w, y + pill_h);
         const float radius = pill_h * 0.5f;
-        // Frosted address pills: the same deeper glass layer as the tiles,
-        // so the IPs read as floating capsules over the card.
+        // Frosted address capsules: blurred slice, darker glass body, white
+        // veil, hairline and a top specular edge.
         home_glass_backdrop(draw, pmin, pmax, radius);
-        draw->AddRectFilled(pmin, pmax, card_fill, radius);
-        draw->AddRectFilled(pmin, pmax, IM_COL32(255, 255, 255, 16), radius);
-        draw->AddRect(pmin, pmax, IM_COL32(255, 255, 255, 36), radius, 0, 1.0f);
+        draw->AddRectFilled(pmin, pmax, IM_COL32(6, 16, 32, 80), radius);
+        draw->AddRectFilled(pmin, pmax, IM_COL32(255, 255, 255, 14), radius);
+        draw->AddRect(pmin, pmax, IM_COL32(255, 255, 255, 42), radius, 0, 1.0f);
         draw->AddLine(ImVec2(pmin.x + radius, pmin.y + 1.2f),
                       ImVec2(pmax.x - radius, pmin.y + 1.2f),
-                      IM_COL32(255, 255, 255, 28), 1.0f);
+                      IM_COL32(255, 255, 255, 34), 1.0f);
         draw->PushClipRect(pmin, pmax, true);
         ImGui::PushFont(nullptr, key_size);
         const float key_w = ImGui::CalcTextSize(key).x;
         draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
-            ImVec2(pmin.x + 7.0f * u, pmin.y + (pill_h - ImGui::GetFontSize()) * 0.5f),
-            IM_COL32(127, 146, 173, 255), key);
+            ImVec2(pmin.x + 8.0f * u, pmin.y + (pill_h - ImGui::GetFontSize()) * 0.5f),
+            IM_COL32(134, 154, 182, 255), key);
         ImGui::PopFont();
-        const float addr_x = pmin.x + 7.0f * u + key_w + 5.0f * u;
+        const float addr_x = pmin.x + 8.0f * u + key_w + 5.0f * u;
         // Country code badge, right-aligned inside the IPv4 pill: the country
         // belongs to the whole row, and the IPv4 address is short enough to
         // leave room for it without stealing space from the long IPv6 line.
         const bool show_cc = row == 0 && country_code;
         float cc_w = 0.0f;
         if (show_cc) {
-            ImGui::PushFont(nullptr, 7.0f * u);
-            cc_w = ImGui::CalcTextSize(cc_text).x + 8.0f * u;
+            ImGui::PushFont(nullptr, 7.2f * u);
+            cc_w = ImGui::CalcTextSize(cc_text).x + 9.0f * u;
             ImGui::PopFont();
         }
         const float chip_right = pmax.x - 5.0f * u;
         const float chip_left = chip_right - cc_w;
         if (show_cc) {
-            const float chip_h = std::max(10.0f * u, pill_h - 6.0f * u);
+            const float chip_h = std::max(10.5f * u, pill_h - 6.5f * u);
             const float chip_y = pmin.y + (pill_h - chip_h) * 0.5f;
             const ImVec2 cmin(chip_left, chip_y);
             const ImVec2 cmax(chip_right, chip_y + chip_h);
-            const float cr = std::min(5.0f * u, chip_h * 0.5f);
-            draw->AddRectFilled(cmin, cmax, IM_COL32(34, 190, 214, 58), cr);
+            const float cr = std::min(6.0f * u, chip_h * 0.5f);
+            draw->AddRectFilled(cmin, cmax, IM_COL32(30, 170, 210, 58), cr);
             draw->AddRectFilled(cmin, cmax, IM_COL32(255, 255, 255, 18), cr);
             draw->AddRect(cmin, cmax, IM_COL32(255, 255, 255, 64), cr, 0, 1.0f);
-            ImGui::PushFont(nullptr, 7.0f * u);
+            ImGui::PushFont(nullptr, 7.2f * u);
             const ImVec2 cs = ImGui::CalcTextSize(cc_text);
             draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
                 ImVec2((cmin.x + cmax.x - cs.x) * 0.5f, (cmin.y + cmax.y - cs.y) * 0.5f),
@@ -8315,9 +8325,8 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
         }
         const float avail_w = std::max(1.0f,
             (show_cc ? chip_left - 4.0f * u : pmax.x - 7.0f * u) - addr_x);
-        ImFont* const code_font = UiText::code_font();
         auto measure = [&](const std::string& text, float size) {
-            return code_font->CalcTextSizeA(size, FLT_MAX, 0.0f, text.c_str()).x;
+            return code->CalcTextSizeA(size, FLT_MAX, 0.0f, text.c_str()).x;
         };
         const float min_size = std::max(7.0f * u, address_size * 0.68f);
         auto fit_size = [&](const std::string& text, float start) {
@@ -8346,29 +8355,25 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
                 if (measure(candidate, shown_size) <= avail_w) { shown = candidate; break; }
             }
         }
-        ImGui::PushFont(code_font, shown_size);
+        ImGui::PushFont(code, shown_size);
         draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
             ImVec2(addr_x, pmin.y + (pill_h - ImGui::GetFontSize()) * 0.5f),
             address_col, shown.c_str());
         ImGui::PopFont();
         draw->PopClipRect();
     };
-    draw_ip_pill(0, "IPv4", ip4_text, IM_COL32(230, 240, 252, 255),
-                 (compact ? 10.0f : 10.5f) * u, (compact ? 7.0f : 8.0f) * u);
-    draw_ip_pill(1, "IPv6", ip6_text, IM_COL32(168, 184, 206, 255),
-                 (compact ? 9.0f : 9.5f) * u, (compact ? 7.0f : 8.0f) * u);
+    draw_ip_pill(0, "IPv4", ip4_text, IM_COL32(236, 246, 255, 255),
+                 (compact ? 10.5f : 11.5f) * u, (compact ? 7.2f : 8.0f) * u);
+    draw_ip_pill(1, "IPv6", ip6_text, IM_COL32(180, 198, 222, 255),
+                 (compact ? 9.5f : 10.5f) * u, (compact ? 7.2f : 8.0f) * u);
 
     // --- the four live figures -------------------------------------------
-    // Smooth the readings a little: raw counters jitter every frame, and a
-    // quiet count-up reads better than snapping between values. The tile hover
-    // state and rates are function-local so they animate across frames without
-    // adding anything to AppState or the config file.
     static double anim_rx = 0.0, anim_tx = 0.0;
     static float anim_ping = 0.0f;
     static bool anim_ping_valid = false;
     static float tile_hover[4] = {};
     const float dt = std::clamp(ImGui::GetIO().DeltaTime, 0.001f, 0.1f);
-    const float rate_blend = 1.0f - std::exp(-dt * 6.0f);
+    const float rate_blend = animations ? (1.0f - std::exp(-dt * 6.0f)) : 1.0f;
     anim_rx += ((double)telem.rx_bytes_sec - anim_rx) * rate_blend;
     anim_tx += ((double)telem.tx_bytes_sec - anim_tx) * rate_blend;
     if (anim_rx < 0.5) anim_rx = 0.0;
@@ -8409,7 +8414,8 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
         snprintf(ping_unit, sizeof(ping_unit), "ms");
     } else if (rtt_live) {
         if (!anim_ping_valid) { anim_ping = (float)telem.rtt_ms; anim_ping_valid = true; }
-        else anim_ping += ((float)telem.rtt_ms - anim_ping) * (1.0f - std::exp(-dt * 9.0f));
+        else if (animations) anim_ping += ((float)telem.rtt_ms - anim_ping) * (1.0f - std::exp(-dt * 9.0f));
+        else anim_ping = (float)telem.rtt_ms;
         const unsigned shown = (unsigned)std::max(1L, std::lround(anim_ping));
         snprintf(ping_value, sizeof(ping_value), "%u", shown);
         snprintf(ping_unit, sizeof(ping_unit), "ms");
@@ -8430,6 +8436,8 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
     auto draw_glyph = [&](MetricGlyph glyph, ImVec2 c, float size, ImU32 col) {
         const float r = size * 0.5f;
         const float t = std::max(1.4f * u, size * 0.12f);
+        const bool anim = animations;
+        (void)anim;
         switch (glyph) {
         case MetricGlyph::Download:
             draw->AddLine(ImVec2(c.x, c.y - r), ImVec2(c.x, c.y + r), col, t);
@@ -8471,33 +8479,38 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
         const ImVec2 tmin(grid_x + (float)col * (tile_w + tile_gap),
                           grid_y + (float)row * (tile_h + tile_gap));
         const ImVec2 tmax(tmin.x + tile_w, tmin.y + tile_h);
-        const float radius = compact ? 8.0f * u : 9.0f * u;
+        const float radius = std::clamp(tile_h * 0.30f, 8.0f * u, 14.0f * u);
         const bool hovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows)
             && ImGui::IsMouseHoveringRect(tmin, tmax);
         float& hover = tile_hover[index];
         const float hover_target = hovered ? 1.0f : 0.0f;
-        hover += (hover_target - hover) * (1.0f - std::exp(-dt * 15.0f));
-        if (std::fabs(hover) < 0.002f) hover = 0.0f;
-        // One hairline between columns; a faint accent wash only on hover.
-        // The main card provides the glass, so readings sit directly on it.
-        if (col > 0)
-            draw->AddLine(ImVec2(tmin.x - tile_gap * 0.5f, tmin.y + 3.0f * u),
-                          ImVec2(tmin.x - tile_gap * 0.5f, tmax.y - 3.0f * u),
-                          IM_COL32(255, 255, 255, 20), 1.0f);
-        if (row > 0 && col == 0)
-            draw->AddLine(ImVec2(grid_x + 2.0f * u, tmin.y - tile_gap * 0.5f),
-                          ImVec2(grid_x + grid_w - 2.0f * u, tmin.y - tile_gap * 0.5f),
-                          IM_COL32(255, 255, 255, 20), 1.0f);
+        if (animations) {
+            hover += (hover_target - hover) * (1.0f - std::exp(-dt * 15.0f));
+            if (std::fabs(hover_target - hover) < 0.002f) hover = hover_target;
+        } else {
+            hover = hover_target;
+        }
+        // Inset glass tile: a darker translucent wash, a faint white veil and
+        // hairline, plus a soft accent lift while hovered.
+        draw->AddRectFilled(tmin, tmax, IM_COL32(6, 16, 32, 76), radius);
+        draw->AddRectFilled(tmin, tmax, IM_COL32(255, 255, 255, (int)(8.0f + 10.0f * hover)), radius);
+        draw->AddRect(tmin, tmax, IM_COL32(255, 255, 255, (int)(24.0f + 30.0f * hover)),
+                      radius, 0, 1.0f);
+        if (radius > 2.0f)
+            draw->AddLine(ImVec2(tmin.x + radius, tmin.y + 1.2f),
+                          ImVec2(tmax.x - radius, tmin.y + 1.2f),
+                          IM_COL32(255, 255, 255, (int)(28.0f + 24.0f * hover)), 1.0f);
         if (hover > 0.01f)
-            draw->AddRectFilled(tmin, tmax, with_alpha(accent, (int)std::lround(10.0f * hover)), radius);
+            draw->AddRectFilled(tmin, tmax,
+                with_alpha(accent, (int)std::lround(14.0f * hover)), radius);
         draw->PushClipRect(tmin, tmax, true);
         const ImU32 glyph_col = accent;
-        const ImU32 label_col = IM_COL32(128, 144, 168, 255);
-        const ImU32 total_col = IM_COL32(108, 124, 148, 255);
-        const float icon_size = compact ? 11.0f * u : 12.0f * u;
-        const float label_size = compact ? 6.5f * u : 8.0f * u;
-        const float value_size = compact ? 12.5f * u : 14.5f * u;
-        const float total_size = compact ? 6.5f * u : 7.5f * u;
+        const ImU32 label_col = IM_COL32(140, 158, 184, 255);
+        const ImU32 total_col = IM_COL32(118, 136, 162, 255);
+        const float icon_size = compact ? 11.5f * u : 12.5f * u;
+        const float label_size = compact ? 7.0f * u : 7.8f * u;
+        const float value_size = compact ? 13.5f * u : 15.0f * u;
+        const float total_size = compact ? 6.8f * u : 7.6f * u;
         const float unit_gap = 2.5f * u;
         ImGui::PushFont(nullptr, label_size);
         const ImVec2 label_box = ImGui::CalcTextSize(label);
@@ -8513,8 +8526,8 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
             ImGui::PopFont();
         }
         const float label_gap = 3.0f * u;
-        const float value_gap = 1.5f * u;
-        const float total_gap = 1.0f * u;
+        const float value_gap = 2.0f * u;
+        const float total_gap = 1.5f * u;
         const float row_h = std::max(icon_size, label_box.y);
         // Reserve the total line for every column so the labels and values
         // line up across the row even where there is no total (Ping, Uptime).
@@ -8567,16 +8580,22 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
     draw_tile(2, "PING", ping_value, ping_unit, nullptr,
               IM_COL32(52, 211, 153, 255), ping_col, MetricGlyph::Ping);
     draw_tile(3, "UPTIME", uptime_value, "", nullptr,
-              IM_COL32(148, 163, 184, 255), uptime_col, MetricGlyph::Uptime);
+              IM_COL32(148, 163, 198, 255), uptime_col, MetricGlyph::Uptime);
 
-    // The refresh control is a real ImGui button at the right edge of the
-    // address row, frosted like the other button-shaped glass on this page.
-    const float refresh_x = ip_origin.x + ip_block_w - refresh_size;
-    const float refresh_y = ip_origin.y + (ip_row_h - refresh_size) * 0.5f;
+    // The refresh control has its own reserved column at the end of the
+    // address block, frosted like the other controls. While the lookup runs,
+    // a thin arc sweeps around it when motion is enabled.
     ImGui::SetCursorScreenPos(ImVec2(refresh_x, refresh_y));
     if (round_icon_button("##exit_ip_refresh", UiIcon::Refresh, false, "Refresh exit IP",
                           refresh_size, card_fill))
         (void)fcae_refresh_exit_ip();
+    if (animations && exit_ip_state == FCAE_EXIT_IP_LOADING) {
+        const ImVec2 c(refresh_x + refresh_size * 0.5f, refresh_y + refresh_size * 0.5f);
+        const float r = refresh_size * 0.5f + 1.6f * u;
+        const float a0 = (float)(ImGui::GetTime() * 5.2);
+        draw->PathArcTo(c, r, a0, a0 + 1.85f, 18);
+        draw->PathStroke(IM_COL32(120, 200, 255, 220), 0, std::max(1.4f, 1.5f * u));
+    }
 
     ImGui::SetCursorPos(ImVec2(base_x, card_y + card_h + style.ItemSpacing.y));
     ImGui::Dummy(ImVec2(0.0f, 0.0f));
@@ -8619,7 +8638,7 @@ static void render_home_summary() {
         const ImVec2 panel_cursor = ImGui::GetCursorScreenPos();
         const ImVec2 panel_min(std::floor(panel_cursor.x), std::floor(panel_cursor.y));
         const ImVec2 panel_max(panel_min.x + panel_w, panel_min.y + sponsor_total_h + panel_pad * 2.0f);
-        home_panel_background(panel_min, panel_max, 10.0f, true);
+        home_panel_background(panel_min, panel_max, 0.0f, true);
 
         ImGui::BeginGroup();
         {
@@ -8692,11 +8711,11 @@ static void render_home_summary() {
             // No campaign means metadata is zero-initialised, not a request
             // for a transparent card; use the opaque empty-state surface.
             const ImVec4 card_color = sponsor_has_content
-                ? sponsor_color(s_sponsor.card_color, ImVec4(0.08f, 0.13f, 0.22f, 1.0f), s_sponsor.background_color_opacity)
-                : ImVec4(20.0f/255.0f, 33.0f/255.0f, 56.0f/255.0f, 1.0f);
+                ? sponsor_color(s_sponsor.card_color, ImVec4(0.08f, 0.13f, 0.22f, 0.78f), s_sponsor.background_color_opacity)
+                : ImVec4(14.0f/255.0f, 26.0f/255.0f, 46.0f/255.0f, 0.62f);
             ImGui::PushStyleColor(ImGuiCol_ChildBg, card_color);
-            ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.28f, 0.49f, 0.76f, 1.0f));
-            ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 6.0f);
+            ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(1.0f, 1.0f, 1.0f, 0.20f));
+            ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ui_glass_radius() * 0.62f);
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
             ImGui::SetNextWindowScroll(ImVec2(0.0f, 0.0f));
             ImGui::BeginChild("##sponsor_card", ImVec2(card_w, sponsor_card_height),
@@ -9008,7 +9027,7 @@ static void render_home_transport_card()
     const float card_h = pad * 2.0f + combo_h;
 
     const ImVec2 card_min = ImGui::GetCursorScreenPos();
-    home_panel_background(card_min, ImVec2(card_min.x + width, card_min.y + card_h));
+    home_panel_background(card_min, ImVec2(card_min.x + width, card_min.y + card_h), 0.0f, true);
 
     const bool tun = (g_app.mode == 1);
     const char* modes[] = { "PROXY", "TUN" };
@@ -9018,7 +9037,10 @@ static void render_home_transport_card()
 
     // The containing panel follows UI background opacity; the action buttons
     // take the globally installed frosted backdrop, like every other button.
+    // The tint restores this card's glass behind each control so the blur
+    // slice never shows as a brighter patch inside the card.
     fcae_paint::SetSurfaceOpacity(100);
+    fcae_paint::BackdropTint() = home_panel_fill(true);
     // Protocol opens the route editor; it is an action, not a selection field.
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 9.0f);
     ImGui::SetCursorScreenPos(ImVec2(left_min.x, left_min.y));
@@ -9062,6 +9084,7 @@ static void render_home_transport_card()
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
         UiText::Tooltip("Connection listeners -- the ports the session opened.");
     fcae_paint::SetSurfaceOpacity(g_app.ui_background_opacity);
+    fcae_paint::BackdropTint() = 0;
     if (compact) { ImGui::PopStyleVar(); ImGui::PopFont(); }
 
     ImGui::SetCursorScreenPos(ImVec2(card_min.x, card_min.y + card_h + 12.0f));
@@ -9596,12 +9619,15 @@ static void ui_auto_route_tick() {
 static void settings_section_title(const char* title) {
     const ImVec2 pos = ImGui::GetCursorScreenPos();
     const ImVec2 text = ImGui::CalcTextSize(title);
-    const float pad_x = 9.0f, pad_y = 4.0f;
-    ImGui::GetWindowDrawList()->AddRectFilled(pos,
-        ImVec2(pos.x + text.x + pad_x * 2.0f, pos.y + text.y + pad_y * 2.0f),
-        IM_COL32(42, 93, 147, 110), 6.0f);
+    const float pad_x = 11.0f, pad_y = 4.0f;
+    const float radius = 8.0f;
+    const ImVec2 bx(pos.x + text.x + pad_x * 2.0f, pos.y + text.y + pad_y * 2.0f);
+    ImDrawList* const draw = ImGui::GetWindowDrawList();
+    draw->AddRectFilled(pos, bx, IM_COL32(30, 130, 198, 48), radius);
+    draw->AddRectFilled(pos, bx, IM_COL32(255, 255, 255, 10), radius);
+    draw->AddRect(pos, bx, IM_COL32(255, 255, 255, 52), radius, 0, 1.0f);
     ImGui::SetCursorScreenPos(ImVec2(pos.x + pad_x, pos.y + pad_y));
-    ImGui::TextColored(ImVec4(0.70f, 0.86f, 1.0f, 1.0f), "%s", title);
+    ImGui::TextColored(ImVec4(0.76f, 0.90f, 1.0f, 1.0f), "%s", title);
     ImGui::SetCursorScreenPos(ImVec2(pos.x, pos.y + text.y + pad_y * 2.0f));
     ImGui::Dummy(ImVec2(0, 0));
 }
@@ -10376,8 +10402,25 @@ void render_ui() {
     const float nav_y = ImGui::GetWindowContentRegionMax().y - nav_height;
     const float page_height = std::max(1.0f, nav_y - ImGui::GetCursorPosY()
                                        - page_style.ItemSpacing.y);
+    const bool animations = g_app.ui_animations;
+    const ImVec2 page_origin = ImGui::GetCursorScreenPos();
+    const float page_width = std::max(1.0f, ImGui::GetContentRegionAvail().x);
     ImGui::BeginChild("##main_page_content", ImVec2(0, page_height), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+
+    // Switching pages fades the new page in from a soft dark veil. The timer
+    // restarts only when the page really changes; with motion off it stays at
+    // the end, so the overlay is never drawn.
+    static int s_page_shown = -1;
+    static float s_page_fade = 1.0f;
+    if (s_page_shown != main_page) {
+        s_page_shown = main_page;
+        s_page_fade = animations ? 0.0f : 1.0f;
+    }
+    if (animations && s_page_fade < 1.0f) {
+        s_page_fade = std::min(1.0f, s_page_fade + std::clamp(ImGui::GetIO().DeltaTime, 0.0f, 0.1f) / 0.24f);
+        ui_request_redraw();
+    }
 
     if (main_page == 1) {
             ImGui::BeginChild("##home_scroll", ImVec2(0, 0), ImGuiChildFlags_None);
@@ -10395,10 +10438,21 @@ void render_ui() {
         }
 
         if (main_page == 0) {
-            ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0,
-                std::clamp(g_app.ui_background_opacity, 0, 100) / 100.0f));
-            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12, 10));
-            ImGui::BeginChild("##settings_scroll", ImVec2(0, 0),
+            // The settings page is one frosted glass sheet like the Home card:
+            // the scroll view is inset inside the pane and controls borrow the
+            // same glass tint for their frosted backdrops.
+            const ImVec2 set_area_min = ImGui::GetCursorScreenPos();
+            const ImVec2 set_area_avail = ImGui::GetContentRegionAvail();
+            const float set_glass_pad = 10.0f;
+            home_panel_background(set_area_min,
+                ImVec2(set_area_min.x + set_area_avail.x, set_area_min.y + set_area_avail.y),
+                0.0f, true);
+            ImGui::SetCursorScreenPos(ImVec2(set_area_min.x + set_glass_pad,
+                                             set_area_min.y + set_glass_pad));
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10, 8));
+            fcae_paint::BackdropTint() = home_panel_fill(true);
+            ImGui::BeginChild("##settings_scroll",
+                              ImVec2(0, std::max(1.0f, set_area_avail.y - set_glass_pad * 2.0f)),
                               ImGuiChildFlags_AlwaysUseWindowPadding,
                               ImGuiWindowFlags_AlwaysVerticalScrollbar | ImGuiWindowFlags_HorizontalScrollbar);
             int& settings_category = s_settings_category;
@@ -10420,7 +10474,7 @@ void render_ui() {
             ImGui::Spacing();
 
             if (settings_category == 0) {
-                const bool compact_app_settings = ImGui::GetContentRegionAvail().x < 360.0f;
+                const bool compact_app_settings = ImGui::GetContentRegionAvail().x < 520.0f;
                 settings_section_title("App settings");
     #if defined(ANDROID)
                 android_ui_render_controls();
@@ -10513,6 +10567,12 @@ void render_ui() {
                     if (ImGui::IsItemHovered())
                         UiText::Tooltip("How much of the wallpaper behind glass is blurred.\n0 keeps the picture sharp, 100 is full frosted glass.");
                 }
+                if (fcae::Switch("Animations", &g_app.ui_animations)) {
+                    save_config();
+                    ui_request_redraw();
+                }
+                if (ImGui::IsItemHovered())
+                    UiText::Tooltip("Ease switch knobs, control hovers, card readings and page changes.\nOff snaps every transition instantly.");
                 if (compact_app_settings) ImGui::TextUnformatted("UI background opacity");
                 ImGui::SetNextItemWidth(std::min(320.0f, ImGui::GetContentRegionAvail().x));
                 if (touch_slider_int(compact_app_settings ? "##UI background opacity" : "UI background opacity", &g_app.ui_background_opacity, 0, 100, "%d%%"))
@@ -10960,11 +11020,29 @@ void render_ui() {
             }
             ImGui::EndChild();
             ImGui::PopStyleVar();
-            ImGui::PopStyleColor();
+            fcae_paint::BackdropTint() = 0;
+            ImGui::SetCursorScreenPos(ImVec2(set_area_min.x, set_area_min.y + set_area_avail.y));
+            ImGui::Dummy(ImVec2(0.0f, 0.0f));
         }
 
         s_log_scroll_pending = false;
         if (main_page == 2) {
+            // The logs page is one frosted sheet like Home and Settings: the
+            // toolbar, rows and footer sit inset on the shared glass pane.
+            const ImVec2 log_area_min = ImGui::GetCursorScreenPos();
+            const ImVec2 log_area_avail = ImGui::GetContentRegionAvail();
+            const float log_glass_pad = 10.0f;
+            home_panel_background(log_area_min,
+                ImVec2(log_area_min.x + log_area_avail.x, log_area_min.y + log_area_avail.y),
+                0.0f, true);
+            ImGui::SetCursorScreenPos(ImVec2(log_area_min.x + log_glass_pad,
+                                             log_area_min.y + log_glass_pad));
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8, 6));
+            fcae_paint::BackdropTint() = home_panel_fill(true);
+            ImGui::BeginChild("##logs_scroll",
+                              ImVec2(0, std::max(1.0f, log_area_avail.y - log_glass_pad * 2.0f)),
+                              ImGuiChildFlags_AlwaysUseWindowPadding,
+                              ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
             bool& follow_tail = s_log_follow_tail;
             static bool manual_scroll_last_frame = false;
             static uint64_t rendered_revision = 0;
@@ -10996,9 +11074,9 @@ void render_ui() {
                 const ImVec2 log_min = ImGui::GetCursorScreenPos();
                 home_panel_background(log_min,
                     ImVec2(log_min.x + std::max(1.0f, ImGui::GetContentRegionAvail().x), log_min.y + log_height),
-                    ImGui::GetStyle().ChildRounding);
+                    ui_glass_radius());
             }
-            ImGui::BeginChild("##log", ImVec2(0, log_height), ImGuiChildFlags_Borders,
+            ImGui::BeginChild("##log", ImVec2(0, log_height), ImGuiChildFlags_None,
                               ImGuiWindowFlags_HorizontalScrollbar | ImGuiWindowFlags_AlwaysVerticalScrollbar);
 
             // Take a thread-safe snapshot of the logs for rendering.
@@ -11342,9 +11420,26 @@ void render_ui() {
                 if (compact) ImGui::PopFont();
             }
             ImGui::EndChild();
+            ImGui::EndChild();
+            ImGui::PopStyleVar();
+            fcae_paint::BackdropTint() = 0;
+            ImGui::SetCursorScreenPos(ImVec2(log_area_min.x, log_area_min.y + log_area_avail.y));
+            ImGui::Dummy(ImVec2(0.0f, 0.0f));
         }
 
     ImGui::EndChild();
+
+    // Page-switch veil: eases from a soft navy wash to clear over the content
+    // pane. Drawn in the parent window so it covers every custom-painted panel.
+    if (animations && s_page_fade < 1.0f) {
+        const float t = std::clamp(s_page_fade, 0.0f, 1.0f);
+        const float eased = 1.0f - (1.0f - t) * (1.0f - t) * (1.0f - t);
+        const int veil = (int)std::lround(150.0f * (1.0f - eased));
+        if (veil > 0)
+            ImGui::GetWindowDrawList()->AddRectFilled(page_origin,
+                ImVec2(page_origin.x + page_width, page_origin.y + page_height),
+                IM_COL32(7, 16, 32, veil));
+    }
 
     // The content pane ends above the fixed bottom navigation row, so each
     // page gets the full remaining width and height without the nav covering it.
@@ -11362,8 +11457,46 @@ void render_ui() {
     const ImVec2 nav_end(nav_origin.x + nav_width_all, nav_origin.y + nav_height);
     const float nav_radius = nav_height * 0.5f;
     home_glass_backdrop(nav_draw, nav_origin, nav_end, nav_radius);
-    nav_draw->AddRectFilled(nav_origin, nav_end, IM_COL32(8, 20, 38, 217), nav_radius);
-    nav_draw->AddRect(nav_origin, nav_end, IM_COL32(255, 255, 255, 46), nav_radius, 0, 1.0f);
+    nav_draw->AddRectFilled(nav_origin, nav_end, IM_COL32(10, 24, 44, 186), nav_radius);
+    nav_draw->AddRectFilled(nav_origin, nav_end, IM_COL32(255, 255, 255, 9), nav_radius);
+    nav_draw->AddRect(nav_origin, nav_end, IM_COL32(255, 255, 255, 52), nav_radius, 0, 1.0f);
+    if (nav_height > 20.0f)
+        nav_draw->AddRectFilled(ImVec2(nav_origin.x + nav_radius, nav_origin.y + 1.5f),
+                                ImVec2(nav_end.x - nav_radius, nav_origin.y + 2.2f),
+                                IM_COL32(255, 255, 255, 46));
+    // The selected capsule slides between the three buttons; its eased
+    // position is the page index as a float, so switching pages glides instead
+    // of jumping. With motion off it snaps.
+    static float s_nav_sel = 1.0f;
+    static bool s_nav_sel_init = false;
+    if (!s_nav_sel_init) { s_nav_sel = (float)main_page; s_nav_sel_init = true; }
+    if (animations) {
+        const float dt = std::clamp(ImGui::GetIO().DeltaTime, 0.0f, 0.1f);
+        s_nav_sel += ((float)main_page - s_nav_sel) * (1.0f - std::exp(-dt * 16.0f));
+        if (std::fabs((float)main_page - s_nav_sel) < 0.002f) s_nav_sel = (float)main_page;
+        if (s_nav_sel != (float)main_page) ui_request_redraw();
+    } else {
+        s_nav_sel = (float)main_page;
+    }
+    {
+        const float pill_x = nav_origin.x + nav_gap + s_nav_sel * (nav_width + nav_gap);
+        const ImVec2 pmin(pill_x, nav_origin.y + nav_gap);
+        const ImVec2 pmax(pill_x + nav_width, nav_end.y - nav_gap);
+        const float pr = (pmax.y - pmin.y) * 0.5f;
+        nav_draw->AddRectFilled(ImVec2(pmin.x + 1.0f, pmin.y + 2.0f),
+                                ImVec2(pmax.x - 1.0f, pmax.y + 2.0f),
+                                IM_COL32(0, 0, 0, 46), pr);
+        nav_draw->AddRectFilled(pmin, pmax, IM_COL32(46, 104, 168, 232), pr);
+        nav_draw->AddRectFilled(pmin, pmax, IM_COL32(255, 255, 255, 16), pr);
+        nav_draw->AddRect(pmin, pmax, IM_COL32(146, 200, 255, 200), pr, 0, 1.0f);
+        if (pmax.x - pmin.x > 24.0f)
+            nav_draw->AddRectFilled(ImVec2(pmin.x + pr, pmin.y + 1.4f),
+                                    ImVec2(pmax.x - pr, pmin.y + 2.1f),
+                                    IM_COL32(255, 255, 255, 76));
+    }
+    static float nav_hover[3] = {};
+    const float nav_dt = std::clamp(ImGui::GetIO().DeltaTime, 0.0f, 0.1f);
+    const float nav_hover_blend = animations ? (1.0f - std::exp(-nav_dt * 18.0f)) : 1.0f;
     ImGui::SetCursorScreenPos(ImVec2(nav_origin.x + nav_gap, nav_origin.y + nav_gap));
     auto nav_button = [&](const char* label, int page) {
         const bool selected = main_page == page;
@@ -11373,13 +11506,23 @@ void render_ui() {
         const bool held = ImGui::IsItemActive();
         const bool focused = ImGui::IsItemFocused();
         const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
-        const ImU32 fill = held ? IM_COL32(36, 75, 120, 235) :
-            selected ? (hovered ? IM_COL32(61, 120, 185, 255) : IM_COL32(49, 95, 154, 255)) :
-            hovered ? IM_COL32(255, 255, 255, 18) : IM_COL32(0, 0, 0, 0);
-        nav_draw->AddRectFilled(min, max, fill, (max.y-min.y)*0.5f);
-        if (selected || hovered || focused)
-            nav_draw->AddRect(min, max, focused ? IM_COL32(208, 235, 255, 255) :
-                              selected ? IM_COL32(118, 184, 250, 255) : IM_COL32(77, 130, 184, 255), (max.y-min.y)*0.5f);
+        float& hv = nav_hover[page];
+        const float htarget = (hovered || held) ? 1.0f : 0.0f;
+        if (animations) {
+            hv += (htarget - hv) * nav_hover_blend;
+            if (std::fabs(htarget - hv) < 0.002f) hv = htarget;
+            else ui_request_redraw();
+        } else {
+            hv = htarget;
+        }
+        // How much of this button the sliding selected capsule covers; text
+        // brightens as the capsule arrives and dims as it leaves.
+        const float sel_cover = std::clamp(1.0f - std::fabs(s_nav_sel - (float)page), 0.0f, 1.0f);
+        if (!selected && hv > 0.01f && sel_cover < 0.5f)
+            nav_draw->AddRectFilled(min, max,
+                IM_COL32(255, 255, 255, (int)std::lround(18.0f * hv)), (max.y-min.y)*0.5f);
+        if (focused)
+            nav_draw->AddRect(min, max, IM_COL32(208, 235, 255, 255), (max.y-min.y)*0.5f);
         ImGui::PushFont(nullptr, ImGui::GetFontSize() * 0.78f);
         const float text_width = ImGui::CalcTextSize(label).x;
         const float inner_width = std::max(1.0f, nav_width - 12.0f);
@@ -11404,7 +11547,9 @@ void render_ui() {
         const float block_top = min.y + std::floor((size.y - block_h) * 0.5f);
         const float icon_y = block_top - icon_ink_top;
         const float label_y = block_top + icon_ink_h + label_gap;
-        const ImU32 ink = selected || hovered || focused ? IM_COL32_WHITE : IM_COL32(174, 189, 209, 255);
+        const ImU32 ink = focused ? IM_COL32_WHITE
+            : fcae_paint::Mix(IM_COL32(170, 188, 212, 255), IM_COL32(255, 255, 255, 255),
+                              std::max(sel_cover, hv * 0.75f));
         const float sw = 1.8f;
         if (page == 2) { // Logs: a document with three lines.
             nav_draw->AddRect(ImVec2(cx-8, icon_y+1), ImVec2(cx+8, icon_y+20), ink, 2.0f, 0, sw);
@@ -11429,7 +11574,7 @@ void render_ui() {
         const ImVec2 text_pos(std::floor(min.x + (size.x - text_size.x) * 0.5f), label_y);
         const ImVec4 clip(min.x, min.y, max.x, max.y);
         nav_draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(), text_pos,
-                          selected || hovered || focused ? IM_COL32_WHITE : IM_COL32(174, 189, 209, 255), label, nullptr, 0.0f, &clip);
+                          ink, label, nullptr, 0.0f, &clip);
         if (shrink_text) ImGui::PopFont();
         ImGui::PopFont();
         if (pressed && main_page != page) { main_page = page; ui_request_redraw(); }

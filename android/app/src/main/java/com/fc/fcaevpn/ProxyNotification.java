@@ -41,6 +41,20 @@ public class ProxyNotification extends Service {
     private static final String PSI_SNAPSHOT_PREFS = "psiphon_ui_snapshot";
     private boolean externalPsiphon;
 
+    /** Session start for the notification chronometer; shared across owner
+     *  recreation in this process so traffic updates never reset the timer. */
+    private static volatile long sSessionStartedAtMs;
+
+    private static synchronized long sessionStartedAtMs() {
+        if (sSessionStartedAtMs <= 0L)
+            sSessionStartedAtMs = System.currentTimeMillis();
+        return sSessionStartedAtMs;
+    }
+
+    private static synchronized void resetSessionTimer() {
+        sSessionStartedAtMs = 0L;
+    }
+
     /**
      * A session was asked of this owner. The service is also started for
      * one-shot commands — the Psiphon region refresh — and an instance that was
@@ -378,6 +392,7 @@ public class ProxyNotification extends Service {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setStyle(new Notification.BigTextStyle().bigText(VpnNotification.zeroTrafficText()));
+        VpnNotification.applySessionTimer(nb, sessionStartedAtMs(), true);
         nb.addAction(buildAction(context, "Disconnect", ACTION_DISCONNECT_KILL, 21));
         return nb.build();
     }
@@ -417,6 +432,7 @@ public class ProxyNotification extends Service {
             // startForegroundService obliges this start to answer.
             if (!sessionRequested) {
                 showNotification(VpnNotification.zeroTrafficText(), BUTTONS_CONNECTING);
+                resetSessionTimer();
                 stopForeground(STOP_FOREGROUND_REMOVE);
             }
             return START_STICKY;
@@ -582,6 +598,7 @@ public class ProxyNotification extends Service {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setStyle(new Notification.BigTextStyle().bigText(text));
+        VpnNotification.applySessionTimer(nb, sessionStartedAtMs(), true);
 
         // Disconnect only, in every state: Stop/Start are TUN-mode
         // controls (the data plane can be halted and resumed there); a
@@ -745,6 +762,7 @@ public class ProxyNotification extends Service {
         lastPsiphonStats = null;
         stopping = true;
         sessionRequested = false;
+        resetSessionTimer();
         if (sessionWakeLock != null) sessionWakeLock.release();
         engineStartPending = false;
         pendingPsiphonSession = null;
@@ -797,6 +815,7 @@ public class ProxyNotification extends Service {
         if (!tornDown) {
             // An earlier stop can already be in flight; it must still exit
             // when this remote Disconnect arrives.
+            resetSessionTimer();
             try {
                 stopForeground(STOP_FOREGROUND_REMOVE);
             } catch (Throwable ignored) {

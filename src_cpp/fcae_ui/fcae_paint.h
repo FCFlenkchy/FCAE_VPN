@@ -116,6 +116,12 @@ namespace fcae_paint
     using BackdropBlurFn = bool (*)(ImDrawList*, const Rect&, float, ImU32);
     inline BackdropBlurFn& BackdropBlur() { static BackdropBlurFn fn = nullptr; return fn; }
     inline bool& FrostedButtons() { static bool enabled = false; return enabled; }
+    // The glass tint of the panel a control currently sits on. Zero means the
+    // control is directly over the wallpaper. The application sets it while a
+    // glass card is being drawn so a frosted control restores the same tint.
+    inline ImU32& BackdropTint() { static ImU32 tint = 0; return tint; }
+    // Off snaps every transition instead of easing; set from the app setting.
+    inline bool& AnimationsEnabled() { static bool enabled = true; return enabled; }
 
     // ---------------------------------------------------------------------
     // Small helpers
@@ -142,6 +148,10 @@ namespace fcae_paint
         bool held    = false;
         bool focused = false;
         bool disabled = false;
+        // Eased 0..1 values when the caller animates hover/press; negative
+        // means "use the boolean state directly" (no animation).
+        float hover_t = -1.0f;
+        float held_t  = -1.0f;
 
         static Interaction From(bool hovered, bool held, bool focused = false)
         {
@@ -151,7 +161,9 @@ namespace fcae_paint
             s.focused = focused;
             return s;
         }
-        float Lift() const { return held ? 1.0f : (hovered ? 0.5f : 0.0f); }
+        float Hover() const { return hover_t >= 0.0f ? hover_t : (hovered ? 1.0f : 0.0f); }
+        float Held()  const { return held_t  >= 0.0f ? held_t  : (held    ? 1.0f : 0.0f); }
+        float Lift() const { return Clamp01(Hover() * 0.5f + Held() * 0.5f); }
     };
 
     // ---------------------------------------------------------------------
@@ -290,55 +302,79 @@ namespace fcae_paint
     inline void ButtonBody(ImDrawList* dl, const Rect& r, const Interaction& s,
                            ButtonKind kind, float rounding, const Tint& tint = Tint())
     {
+        const float hv = s.Hover();
+        const float hd = s.Held();
         ImU32 fill;
-        ImU32 outline = s.hovered || s.held ? Cv(125, 191, 248, 220) : Cv(135, 174, 211, 155);
+        ImU32 outline;
         float round = rounding;
+        bool glass = false;
         switch (kind)
         {
         case Button_Primary:
-            fill = s.held ? col_accent_lo() : (s.hovered ? Mix(col_accent(), col_accent_hi(), 0.55f) : col_accent());
-            outline = Mix(col_accent_hi(), IM_COL32(255, 255, 255, 40), 0.35f);
+            fill = Mix(col_accent(), Mix(col_accent(), col_accent_hi(), 0.55f), hv);
+            fill = Mix(fill, col_accent_lo(), hd);
+            outline = Mix(Mix(col_accent_hi(), IM_COL32(255, 255, 255, 40), 0.35f),
+                          Cv(255, 255, 255, 120), hv * 0.55f);
             round = Min(rounding, radius::kPill);
-            if (s.hovered && !s.held)
-                Shadow(dl, r, round, 0.8f);
+            if (hv > 0.02f)
+                Shadow(dl, r, round, 0.8f * hv * (1.0f - hd));
             break;
         case Button_Quiet:
-            fill = s.held ? col_accent_soft() : (s.hovered ? col_surface_hi() : IM_COL32(0, 0, 0, 0));
-            outline = s.hovered || s.held ? col_outline_soft() : IM_COL32(0, 0, 0, 0);
+            fill = Mix(IM_COL32(0, 0, 0, 0), col_surface_hi(), hv);
+            fill = Mix(fill, col_accent_soft(), hd);
+            outline = Mix(IM_COL32(0, 0, 0, 0), col_outline_soft(), Max(hv, hd));
             break;
         case Button_Danger:
-            fill = s.held ? Cv(150, 46, 58) : (s.hovered ? Cv(178, 56, 70) : Cv(140, 44, 56));
-            outline = Cv(224, 106, 118, 120);
+            fill = Mix(Cv(140, 44, 56), Cv(178, 56, 70), hv);
+            fill = Mix(fill, Cv(150, 46, 58), hd);
+            outline = Mix(Cv(224, 106, 118, 120), Cv(255, 150, 160, 170), hv);
             break;
         default:
-            // Controls are opaque, legible surfaces independent of wallpaper
-            // opacity. Distinct hover/pressed fills make interaction visible.
-            fill = s.held ? Cv(34, 61, 86) : (s.hovered ? Cv(52, 74, 99) : Cv(38, 54, 76));
+            // Frosted glass controls: blurred wallpaper, a translucent navy
+            // body, white hairline and a top specular edge -- the same family
+            // as the cards and the dock. Without a backdrop the fill is solid.
             if (!tint.present && FrostedButtons()) {
-                if (BackdropBlurFn fn = BackdropBlur(); fn && fn(dl, r, round, 0)) {
-                    // Real frosted glass: the host painted the blurred
-                    // backdrop, so the body itself can be translucent instead
-                    // of opaque and let the wallpaper read through.
-                    fill = s.held ? Cv(34, 61, 86, 210)
-                                  : (s.hovered ? Cv(52, 74, 99, 225) : Cv(38, 54, 76, 185));
+                if (BackdropBlurFn fn = BackdropBlur(); fn && fn(dl, r, round, BackdropTint())) {
+                    glass = true;
+                    const ImU32 base = Cv(22, 46, 80, 148);
+                    const ImU32 hovc = Cv(42, 82, 130, 186);
+                    const ImU32 heldc = Cv(20, 44, 76, 212);
+                    fill = Mix(Mix(base, hovc, hv), heldc, hd);
                 }
             }
+            if (!glass) {
+                fill = Mix(Cv(38, 54, 76), Cv(52, 74, 99), hv);
+                fill = Mix(fill, Cv(34, 61, 86), hd);
+            }
+            outline = glass
+                ? Mix(Cv(255, 255, 255, 48), Cv(255, 255, 255, 96), Max(hv, hd))
+                : Mix(Cv(135, 174, 211, 155), Cv(125, 191, 248, 220), Max(hv, hd));
             if (tint.present)
             {
-                // Keep the FCAE surface and bevel, take the meaning from the tint.
-                // Take the meaning, keep the FCAE bevel: a pushed colour that
-                // signals an action (red DISCONNECT, green CONNECT) must stay as
-                // prominent as the screen intends, so the tint is nearly opaque.
-                const ImU32 t = s.held ? (tint.active ? tint.active : tint.base)
-                                       : (s.hovered ? (tint.hover ? tint.hover : tint.base) : tint.base);
+                const ImU32 t = Mix(Mix(tint.base, tint.hover ? tint.hover : tint.base, hv),
+                                    tint.active ? tint.active : tint.base, hd);
                 fill = Mix(fill, t, 0.88f);
-                outline = Mix(col_outline(), t, 0.55f);
+                outline = Mix(outline, t, 0.55f);
             }
             break;
         }
         if (s.disabled)
             fill = Mix(fill, col_canvas(), 0.55f);
         Fill(dl, r, fill, round, true, outline);
+        if (glass)
+        {
+            dl->AddRectFilled(r.Min, r.Max, Cv(255, 255, 255, (int)(8.0f + 8.0f * hv)), round);
+            if (r.GetHeight() >= 22.0f)
+                dl->AddRectFilled(ImVec2(r.Min.x + round, r.Min.y + 1.0f),
+                                  ImVec2(r.Max.x - round, r.Min.y + 1.6f),
+                                  Cv(255, 255, 255, 52));
+        }
+        else if (kind == Button_Primary && r.GetHeight() >= 22.0f)
+        {
+            dl->AddRectFilled(ImVec2(r.Min.x + round, r.Min.y + 1.0f),
+                              ImVec2(r.Max.x - round, r.Min.y + 1.6f),
+                              Cv(255, 255, 255, 26));
+        }
     }
 
     // Checkbox: a rounded square that fills with the accent when checked, with a

@@ -34,6 +34,43 @@ public class VpnNotification {
     private final Notification.Action stopAction;
     private final Notification.Action startAction;
 
+    /**
+     * When the current foreground session began, in wall-clock milliseconds.
+     * Android renders the chronometer from Notification.when itself, so every
+     * traffic refresh must stamp the same value or the displayed timer would
+     * restart on each tick. Zero means no session timer is running.
+     */
+    private static volatile long sSessionStartedAtMs;
+
+    static synchronized void resetSessionTimer() {
+        sSessionStartedAtMs = 0L;
+    }
+
+    private static synchronized long sessionStartedAtMs() {
+        if (sSessionStartedAtMs <= 0L)
+            sSessionStartedAtMs = System.currentTimeMillis();
+        return sSessionStartedAtMs;
+    }
+
+    /**
+     * Apply the elapsed-time counter to a foreground status notification.
+     * The system owns the ticking (it shows minutes and seconds from `when`);
+     * this only opts the notification into the chronometer and keeps the
+     * original session start across live traffic updates. Paused sessions
+     * show no timer and clear it, so resuming starts a fresh count.
+     */
+    @SuppressWarnings("deprecation")
+    static void applySessionTimer(Notification.Builder nb, long startedAtMs, boolean running) {
+        if (running) {
+            nb.setWhen(startedAtMs)
+              .setShowWhen(true)
+              .setUsesChronometer(true);
+        } else {
+            nb.setShowWhen(false)
+              .setUsesChronometer(false);
+        }
+    }
+
     public VpnNotification(Context context) {
         this.context = context;
         this.manager = context.getSystemService(NotificationManager.class);
@@ -88,6 +125,16 @@ public class VpnNotification {
           .setVisibility(Notification.VISIBILITY_PUBLIC)
           .setPriority(Notification.PRIORITY_HIGH)
           .setStyle(new Notification.BigTextStyle().bigText(text));
+
+        // Android draws the elapsed time itself in the notification header;
+        // it is not part of the title or body text.
+        final boolean timerRunning = buttons != BUTTONS_PAUSED;
+        if (timerRunning)
+            applySessionTimer(nb, sessionStartedAtMs(), true);
+        else {
+            resetSessionTimer();
+            applySessionTimer(nb, 0L, false);
+        }
 
         // Notification actions are the command source of truth. The app UI
         // follows whatever these send into FCAEVpnService.
@@ -149,6 +196,7 @@ public class VpnNotification {
     }
 
     public void dismiss() {
+        resetSessionTimer();
         try {
             if (manager != null) manager.cancel(NOTIFICATION_ID);
         } catch (Exception e) {
