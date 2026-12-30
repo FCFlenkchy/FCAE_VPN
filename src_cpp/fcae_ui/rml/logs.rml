@@ -28,7 +28,7 @@
 				<span class="dot"></span>
 				<span class="label" id="update-label">CHECK</span>
 			</div>
-			<div class="icon-button icon-help" title="About FCAE VPN" data-hint="Version, build and licence of this copy of FCAE VPN." tab-index="auto"></div>
+			<div class="icon-button icon-help" id="topbar-help" title="About FCAE VPN" data-hint="Version, build and licence of this copy of FCAE VPN." tab-index="auto"></div>
 		</div>
 	</div>
 

@@ -1783,6 +1783,11 @@ public:
         }
         for (const char* id : {"core-config-open", "core-config-close", "core-test-all", "core-config-list", "core-config-overlay", "core-tab-saved", "core-tab-listeners", "core-add", "core-editor-save", "core-editor-cancel", "core-paste", "core-import", "core-import-submit", "core-import-cancel", "core-group-save", "core-group-remove", "core-group-confirm-remove", "core-group-confirm-cancel"})
             if (Rml::Element* e = ById(document, id)) e->AddEventListener("click", this);
+        // The Test-all buttons are identified by a data attribute instead of
+        // an id: Home has one in the protocol dialog, Settings has two.
+        Rml::ElementList test_all;
+        document->QuerySelectorAll(test_all, "[data-protocol-test-all]");
+        for (Rml::Element* button : test_all) button->AddEventListener("click", this);
         return true;
     }
 
@@ -2328,6 +2333,24 @@ private:
         if (info_overlay)
             info_overlay->AddEventListener("click", this);
         UpdateConnectionInfo(document, info_open);
+        // The title-bar About button every page carries: the Dear ImGui header
+        // opens the About panel from it, so the same control must not be inert
+        // here. It opens Settings on its About section.
+        topbar_help = BySelector(document, "#title-bar .icon-help");
+        if (topbar_help)
+        {
+            topbar_help->AddEventListener("click", this);
+            topbar_help->AddEventListener("keydown", this);
+        }
+    }
+
+    void OpenAbout()
+    {
+        if (g_state.page != 0) Show(0);
+        if (auto* category = dynamic_cast<Rml::ElementFormControl*>(ById(document, "settings-category")))
+            category->SetValue("6");
+        UpdateSettingsNavigation();
+        ui_request_redraw();
     }
 
     void WireSettingsScroll()
@@ -2544,6 +2567,12 @@ private:
             const int key = event.GetParameter<int>("key_identifier", 0);
             if (key == Rml::Input::KI_RETURN || key == Rml::Input::KI_SPACE)
             {
+                if (topbar_help && event.GetCurrentElement() == topbar_help)
+                {
+                    event.StopPropagation();
+                    OpenAbout();
+                    return;
+                }
                 const int page = NavPage(event.GetCurrentElement());
                 if (page >= 0)
                 {
@@ -2582,6 +2611,19 @@ private:
         }
 
         Rml::Element* clicked = event.GetTargetElement();
+        // "Test all routes" / "Test all protocols" carry the same delegated
+        // attribute on Home and Settings; handle them before any page-specific
+        // guard so the Settings buttons (no transport dialog on that page)
+        // are not ignored.
+        if (clicked) {
+            for (Rml::Element* hit = clicked; hit; hit = hit->GetParentNode()) {
+                if (!hit->HasAttribute("data-protocol-test-all")) continue;
+                ui_test_all_protocols();
+                event.StopPropagation();
+                ui_request_redraw();
+                return;
+            }
+        }
         if(clicked && ById(document, "app-route-overlay")) {
             auto id=clicked->GetId();auto* overlay=ById(document, "app-route-overlay");
             auto get=[&](const char* key){auto* e=dynamic_cast<Rml::ElementFormControl*>(ById(document, key));return e?std::string(e->GetValue().c_str()):std::string();};
@@ -2788,6 +2830,19 @@ private:
             return;
         }
 
+        // The title-bar About button (all three pages).
+        if (topbar_help)
+        {
+            Rml::Element* hit = clicked;
+            while (hit && hit != topbar_help) hit = hit->GetParentNode();
+            if (hit == topbar_help)
+            {
+                event.StopPropagation();
+                OpenAbout();
+                return;
+            }
+        }
+
         // The Info dialog: its button opens it, its close button and the scrim
         // behind it close it. Checked before the dial so a press on the dialog
         // can never reach the control underneath it.
@@ -2870,9 +2925,6 @@ private:
                 if (hit->HasAttribute("data-protocol-test")) {
                     ui_test_protocol(hit->GetAttribute<int>("data-protocol-test", -1));
                     event.StopPropagation(); ui_request_redraw(); return;
-                }
-                if (hit->HasAttribute("data-protocol-test-all")) {
-                    ui_test_all_protocols(); event.StopPropagation(); ui_request_redraw(); return;
                 }
                 if (hit->HasAttribute("data-protocol-group-test")) {
                     const int index = hit->GetAttribute<int>("data-protocol-group-test", -1);
@@ -3092,6 +3144,7 @@ private:
     Rml::Element* info_logs_button = nullptr;
     Rml::Element* info_close_footer = nullptr;
     Rml::Element* info_overlay = nullptr;
+    Rml::Element* topbar_help = nullptr;
     bool info_open = false;
     std::vector<Rml::Element*> sponsor_controls;
     // The logs footer's button, and the listener it owns. One per document, so
@@ -3632,6 +3685,31 @@ void BindDocument(Rml::ElementDocument* document, bool fresh)
             text += fcae_display_version();
             version->SetInnerRML(text);
         }
+        // The About panel states the build this copy really is, like the
+        // Dear ImGui About popup; the design's sample copy had 1.6.0/Stable/
+        // Desktop baked in, which went stale on prerelease and mobile builds.
+        const char* version_text = fcae_display_version();
+        const char* channel_text = build_is_prerelease() ? "Pre-release" : "Stable";
+#if defined(ANDROID)
+        const char* platform_text = "Android";
+#elif defined(FCAE_IOS) || defined(__IPHONE_OS_VERSION_MIN_REQUIRED)
+        const char* platform_text = "iOS";
+#elif defined(_WIN32)
+        const char* platform_text = "Windows";
+#elif defined(__APPLE__)
+        const char* platform_text = "macOS";
+#else
+        const char* platform_text = "Linux";
+#endif
+        Rml::String chip = "v";
+        chip += version_text;
+        chip += " \xc2\xb7 ";
+        chip += build_is_prerelease() ? "PRE-RELEASE" : "STABLE";
+        if (Rml::Element* e = ById(document, "about-channel-chip")) e->SetInnerRML(chip);
+        if (Rml::Element* e = ById(document, "about-version-stat")) e->SetInnerRML(version_text);
+        if (Rml::Element* e = ById(document, "about-version-row")) e->SetInnerRML(version_text);
+        if (Rml::Element* e = ById(document, "about-channel-row")) e->SetInnerRML(channel_text);
+        if (Rml::Element* e = ById(document, "about-platform-row")) e->SetInnerRML(platform_text);
     }
     if (fresh) {
         if (auto* selector = dynamic_cast<Rml::ElementFormControlSelect*>(ById(document, "tun-engine-select"))) {
@@ -5037,10 +5115,6 @@ void UpdateHome(Rml::ElementDocument* document)
                       total / 3600ull, (total / 60ull) % 60ull, total % 60ull);
     }
 
-    // High contrast is a stored setting: keep the document class in step.
-    if (document->IsClassSet("high-contrast") != g_app.high_contrast)
-        document->SetClass("high-contrast", g_app.high_contrast);
-
     // The hero headline under the portal mirrors the same state machine, so
     // the page never shows a stale phrase from an earlier session.
     bool title_changed = false;
@@ -6115,6 +6189,14 @@ void Frame(double)
     // is what gets the new rows measured before this frame is painted.
     if (Rml::ElementDocument* document = g_host.pages.Get())
     {
+        // High contrast is a stored setting edited on Settings: keep the active
+        // document's class in step here so the toggle applies on the page that
+        // changed it, not only after visiting Home or switching tabs.
+        if (document->IsClassSet("high-contrast") != g_app.high_contrast)
+        {
+            document->SetClass("high-contrast", g_app.high_contrast);
+            ui_request_redraw();
+        }
         UpdateBrandColour(document);
         UpdateArtCover(document);
         UpdateHeaderUpdate(document, g_host.pages.UpdateDialogHost());

@@ -28,7 +28,7 @@
 				<span class="dot"></span>
 				<span class="label" id="update-label">CHECK</span>
 			</div>
-			<div class="icon-button icon-help" title="About FCAE VPN" data-hint="Version, build and licence of this copy of FCAE VPN." tab-index="auto"></div>
+			<div class="icon-button icon-help" id="topbar-help" title="About FCAE VPN" data-hint="Version, build and licence of this copy of FCAE VPN." tab-index="auto"></div>
 		</div>
 	</div>
 
@@ -739,13 +739,13 @@
 									<div class="about-brand-copy">
 										<span class="about-name">FCAE VPN</span>
 										<span class="about-theme">Privacy-first VPN</span>
-										<span class="mini-chip accent about-ver"><span>v1.6.0 · STABLE</span></span>
+										<span class="mini-chip accent about-ver"><span id="about-channel-chip">v1.6.0 · STABLE</span></span>
 										<span class="about-desc">A privacy-first multi-protocol VPN client with a Rust core.</span>
 									</div>
 								</div>
 								<div class="hairline"></div>
 								<div class="about-stats">
-									<div class="about-stat"><span class="about-stat-key">VERSION</span><span class="about-stat-val">1.6.0</span></div>
+									<div class="about-stat"><span class="about-stat-key">VERSION</span><span class="about-stat-val" id="about-version-stat">1.6.0</span></div>
 									<div class="about-stat"><span class="about-stat-key">RENDERING LAYER</span><span class="about-stat-val">RmlUi</span></div>
 									<div class="about-stat"><span class="about-stat-key">CORE</span><span class="about-stat-val">Rust · fcae-ffi</span></div>
 								</div>
@@ -767,10 +767,10 @@
 									<select class="text-field wide conn-select" id="ui-layer" data-set="ui_layer" aria-label="Rendering layer"><option value="0">Dear ImGui</option><option value="1">RmlUi</option></select>
 								</div>
 								<div class="hairline"></div>
-								<div class="info-row"><span class="info-key">Version</span><span class="info-val">1.6.0</span></div>
-								<div class="info-row"><span class="info-key">Channel</span><span class="info-val">Stable</span></div>
+								<div class="info-row"><span class="info-key">Version</span><span class="info-val" id="about-version-row">1.6.0</span></div>
+								<div class="info-row"><span class="info-key">Channel</span><span class="info-val" id="about-channel-row">Stable</span></div>
 								<div class="info-row"><span class="info-key">Core</span><span class="info-val mono">Rust · fcae-ffi</span></div>
-								<div class="info-row"><span class="info-key">Platform</span><span class="info-val mono">Desktop</span></div>
+								<div class="info-row"><span class="info-key">Platform</span><span class="info-val mono" id="about-platform-row">Desktop</span></div>
 							</div>
 
 							<div class="card s-card glass built-card">
