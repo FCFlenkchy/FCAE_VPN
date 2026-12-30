@@ -6239,6 +6239,20 @@ void Frame(double)
     g_host.context->Update();
     NavCapsuleAfterUpdate();
 
+    // A resize changes the track width the slider fills are measured from.
+    // Refresh after Update() so the boxes are the new viewport's; the binder
+    // skips every control whose stored value did not move, and a slider only
+    // rewrites its fill width when the measured span actually changed.
+    static Rml::Vector2i last_layout_size(-1, -1);
+    const Rml::Vector2i layout_size = g_host.context->GetDimensions();
+    if (layout_size.x != last_layout_size.x || layout_size.y != last_layout_size.y)
+    {
+        const bool first = last_layout_size.x < 0;
+        last_layout_size = layout_size;
+        if (!first && g_state.page == 0)
+            RefreshBindings();
+    }
+
     // The hint, after the layout and before the paint: it needs the page's
     // boxes to know how big its own box is, and it moves the box it just
     // measured, so the next update lays it out where this frame drew it.
