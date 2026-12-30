@@ -35,6 +35,15 @@ bool initialized = false;
 bool runtime_started = false;
 bool renderer_initialized = false;
 bool paused = false;
+// The shared interface is designed at a 22 px base font; Android body text is
+// 16 dp, so one layout unit is 16/22 dp. Display size is reported in layout
+// units and the framebuffer scale (physical pixels per layout unit) carries the
+// rest, so layout proportions and glyph sharpness both stay correct.
+static constexpr float kUiBaseFontSize = 22.0f;
+static constexpr float kAndroidBaseFontDp = 16.0f;
+static float android_logical_density(float raw_density) {
+    return std::max(0.5f, std::max(0.5f, raw_density) * (kAndroidBaseFontDp / kUiBaseFontSize));
+}
 float density = 1.0f;
 int surface_width = 1;
 int surface_height = 1;
@@ -494,9 +503,17 @@ Java_com_fc_fcaevpn_ImGuiBridge_nativeSurface(JNIEnv* env, jclass type, jstring 
 #endif
         io.BackendPlatformName = "fcae_android";
         io.ConfigWindowsMoveFromTitleBarOnly = true;
+        // The interface is laid out against a 22 px base text size (the same
+        // as the desktop hosts), but an Android screen is measured in dp, where
+        // 16 dp is body text. Treating one logical UI unit as 16/22 dp keeps
+        // the layout's proportions -- a 22-unit button is ~41 dp -- instead of
+        // leaving the desktop-scaled padding around 16 px letters, which read
+        // as a zoomed-in interface with tiny text. Glyphs are still rasterised
+        // at the device's true pixel density.
+        density = android_logical_density(scale);
         ImFontConfig font;
-        font.SizePixels = 16.0f;
-        font.RasterizerDensity = std::max(0.5f, scale);
+        font.SizePixels = kUiBaseFontSize;
+        font.RasterizerDensity = density;
         ui_add_fonts(font);
         ui_apply_style(font.SizePixels);
         ImGui::GetStyle().TouchExtraPadding = ImVec2(3.0f, 3.0f);
@@ -514,7 +531,7 @@ Java_com_fc_fcaevpn_ImGuiBridge_nativeSurface(JNIEnv* env, jclass type, jstring 
         }
         if (settings) settings->refresh();
     }
-    density = std::max(0.5f, scale);
+    density = android_logical_density(scale);
     input->reset();
     input->set_touch_slop(touch_slop / density);
     if (renderer_initialized) ImGui_ImplOpenGL3_Shutdown();

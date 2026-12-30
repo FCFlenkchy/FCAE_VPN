@@ -9744,18 +9744,8 @@ void render_ui() {
         const float pill_w = update_pill_width(pill);
         const float pill_h = update_pill_height();
         const float row_h = std::max(about_size, pill_h);
-        // The title row sits in its own frosted capsule, like the dock below,
-        // so the brand, update pill and About button share one glass surface
-        // instead of floating separately over the wallpaper.
-        const float cap_pad_x = 8.0f;
-        const float cap_pad_y = io.DisplaySize.y < 500.0f ? 2.0f : 5.0f;
-        const ImVec2 cap_min(header_origin.x - cap_pad_x, header_origin.y - cap_pad_y);
-        const ImVec2 cap_max(header_origin.x + header_width + cap_pad_x,
-                             header_origin.y + row_h + cap_pad_y);
-        const float cap_radius = std::min(ui_glass_radius() + 4.0f,
-                                          (cap_max.y - cap_min.y) * 0.46f);
-        home_panel_background(cap_min, cap_max, cap_radius, false);
-        const ImU32 header_surface = home_panel_fill(false);
+        // The title row is set straight on the wallpaper: no panel behind the
+        // brand, update pill or About button.
         const ImTextureID logo = ui_logo_texture();
         if (logo)
             ImGui::GetWindowDrawList()->AddImage(logo,
@@ -9769,7 +9759,6 @@ void render_ui() {
         header_draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(version_x, text_y), ImGui::GetColorU32(build_is_prerelease()
             ? ImVec4(1.0f, 0.72f, 0.20f, 1.0f) : ImVec4(0.62f, 0.66f, 0.74f, 1.0f)), build_text);
         const float about_x = header_origin.x + header_width - about_size;
-        fcae_paint::BackdropTint() = header_surface;
         ImGui::SetCursorScreenPos(ImVec2(about_x - 6.0f - pill_w, header_origin.y + (row_h - pill_h) * 0.5f));
         draw_update_pill(pill);
         ImGui::SetCursorScreenPos(ImVec2(about_x, header_origin.y + (row_h - about_size) * 0.5f));
