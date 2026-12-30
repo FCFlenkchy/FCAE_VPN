@@ -839,12 +839,17 @@ Java_com_fc_fcaevpn_ImGuiBridge_nativeWheel(JNIEnv*, jclass, jfloat x, jfloat y)
     if (!initialized) return;
 #if FCAE_RMLUI_COMPILED
     if (fcae_ui_layer::UsingRmlUi()) {
-        fcae_rmlui::Context()->ProcessMouseWheel(Rml::Vector2f(-x, -y), 0);
+        // AXIS_HSCROLL is positive to the right, the same direction RmlUi's
+        // positive wheel_delta_x scrolls; AXIS_VSCROLL is positive up, so it
+        // keeps the vertical negation.
+        fcae_rmlui::Context()->ProcessMouseWheel(Rml::Vector2f(x, -y), 0);
         interaction_until = ui_now_seconds() + 0.25;
         return;
     }
 #endif
-    ImGui::GetIO().AddMouseWheelEvent(x, y);
+    // ImGui's positive MouseWheelH scrolls left, so the Android horizontal
+    // axis takes the opposite sign; its vertical axis already matches.
+    ImGui::GetIO().AddMouseWheelEvent(-x, y);
     interaction_until = ui_now_seconds() + 0.25;
 }
 extern "C" JNIEXPORT void JNICALL
@@ -854,8 +859,15 @@ Java_com_fc_fcaevpn_ImGuiBridge_nativeKey(JNIEnv*, jclass, jint code, jboolean d
     if (fcae_ui_layer::UsingRmlUi()) {
         const auto key = rml_key(code);
         if (key != Rml::Input::KI_UNKNOWN) {
-            if (down) fcae_rmlui::Context()->ProcessKeyDown(key, rml_modifiers(modifiers));
-            else fcae_rmlui::Context()->ProcessKeyUp(key, rml_modifiers(modifiers));
+            if (down) {
+                fcae_rmlui::Context()->ProcessKeyDown(key, rml_modifiers(modifiers));
+                // Multiline widgets insert a line break only through
+                // Textinput; the hardware/IME Enter arrives as a key event.
+                if (key == Rml::Input::KI_RETURN)
+                    fcae_rmlui::Context()->ProcessTextInput("\n");
+            } else {
+                fcae_rmlui::Context()->ProcessKeyUp(key, rml_modifiers(modifiers));
+            }
         }
         interaction_until = ui_now_seconds() + 0.25;
         return;
@@ -922,6 +934,25 @@ Java_com_fc_fcaevpn_ImGuiBridge_nativeError(JNIEnv* env, jclass, jstring value) 
     if (!last_error.empty()) g_app.add_log(FCAE_LOG_ERROR, last_error.c_str());
     g_app.last_telem_t = 0.0;
     ui_request_redraw();
+}
+// Results of the Kotlin update fetch. These run on the Java update worker and
+// must be accepted even while the surface is between views, so there is no
+// `initialized` gate here; ui_update_android_* guards the check generation.
+extern "C" JNIEXPORT void JNICALL
+Java_com_fc_fcaevpn_ImGuiBridge_nativeUpdateManifest(JNIEnv* env, jclass, jstring value,
+                                                     jboolean include_prereleases, jlong generation) {
+    const std::string json = native_string(env, value);
+    ui_update_android_manifest(json.c_str(), include_prereleases == JNI_TRUE,
+                               static_cast<uint64_t>(generation));
+}
+extern "C" JNIEXPORT void JNICALL
+Java_com_fc_fcaevpn_ImGuiBridge_nativeUpdateFailed(JNIEnv* env, jclass, jstring message,
+                                                    jboolean http_error, jlong generation) {
+    const std::string text = native_string(env, message);
+    ui_update_android_failed(text.c_str(),
+                             http_error == JNI_TRUE ? FCAE_UPDATE_ERROR_HTTP
+                                                    : FCAE_UPDATE_ERROR_NETWORK,
+                             static_cast<uint64_t>(generation));
 }
 
 

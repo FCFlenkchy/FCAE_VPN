@@ -1363,7 +1363,7 @@ public:
                 ui_request_redraw();
             } else if (hit == retry_button) {
                 Hide();
-                fcae_check_update_async(FCAE_VERSION, g_app.check_prereleases);
+                ui_update_check_async(g_app.check_prereleases);
                 // Retry starts a new check. Available or another failure opens
                 // once; Latest is shown only on the pill.
                 Request();
@@ -2808,12 +2808,13 @@ private:
                 FcaeUpdateInfo info = {};
                 info.struct_size = sizeof(info);
                 info.abi_version = FCAE_ABI_VERSION;
-                const FcaeStatus status = fcae_poll_update(&info);
+                FcaeStatus status = FCAE_OK;
+                ui_poll_update(status, info);
                 const fcae_update::State state = fcae_update::classify(status, info);
                 if (fcae_update::dialog_for(state)) {
                     update_dialog.Show(state, info);
                 } else if (state != fcae_update::State::Busy) {
-                    fcae_check_update_async(FCAE_VERSION, g_app.check_prereleases);
+                    ui_update_check_async(g_app.check_prereleases);
                     update_dialog.Request();
                 }
                 ui_request_redraw();
@@ -3970,7 +3971,8 @@ void UpdateHeaderUpdate(Rml::ElementDocument* document, UpdateDialog& dialog) {
     // says only whether one has: fcae_rmlui_update::Apply() reads the state from
     // the fields. Reading it from the status is what made this pill say FAILED
     // on a fresh start, where no check had run, and never say CHECKING at all.
-    const FcaeStatus status = fcae_poll_update(&info);
+    FcaeStatus status = FCAE_OK;
+    ui_poll_update(status, info);
     const fcae_update::State state = fcae_update::classify(status, info);
     fcae_rmlui_update::Apply(label, pill, status, info);
 

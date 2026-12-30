@@ -131,7 +131,11 @@ ImTextureID sponsor_texture_update(const uint8_t* rgba,int width,int height,uint
 - (void)insertText:(NSString*)text {
 #if FCAE_RMLUI_COMPILED
     if (fcae_ui_layer::UsingRmlUi()) {
-        if ([text isEqualToString:@"\n"]) {fcae_rmlui::Context()->ProcessKeyDown(Rml::Input::KI_RETURN,0);fcae_rmlui::Context()->ProcessKeyUp(Rml::Input::KI_RETURN,0);}
+        if ([text isEqualToString:@"\n"] || [text isEqualToString:@"\r"]) {
+            fcae_rmlui::Context()->ProcessKeyDown(Rml::Input::KI_RETURN,0);
+            fcae_rmlui::Context()->ProcessTextInput("\n");
+            fcae_rmlui::Context()->ProcessKeyUp(Rml::Input::KI_RETURN,0);
+        }
         else fcae_rmlui::Context()->ProcessTextInput(text.UTF8String ?: "");
         [self inputChanged];return;
     }

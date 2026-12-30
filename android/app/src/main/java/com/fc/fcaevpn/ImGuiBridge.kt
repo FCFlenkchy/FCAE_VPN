@@ -5,7 +5,10 @@ import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import org.json.JSONObject
+import java.io.IOException
 import java.lang.ref.WeakReference
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -21,6 +24,70 @@ object ImGuiBridge {
     internal fun invalidateView() { ++viewGeneration }
     private var lastSession = ""
     private val framePosted = AtomicBoolean(false)
+    // Single-threaded so two fetches never race; a channel change that starts
+    // a new check while one is in flight queues behind it, and the generation
+    // makes the native side ignore the older answer.
+    private val updateWorker = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "FCAE-update").apply { isDaemon = true }
+    }
+    private const val UPDATE_MANIFEST_URL =
+        "https://raw.githubusercontent.com/FCFlenkchy/FCAE_VPN/main/version.json"
+
+    // Android fetches the update manifest on the JVM stack (native-thread DNS
+    // is unreliable) and hands the body to fcae_check_update_from_json().
+    // `payload` is "<includePrereleases>:<generation>" from ui_update_check_async.
+    fun requestUpdate(payload: String) {
+        val parts = payload.split(':', limit = 2)
+        val includePrereleases = parts.getOrNull(0) == "1"
+        val generation = parts.getOrNull(1)?.toLongOrNull() ?: 0L
+        updateWorker.execute {
+            var json: String? = null
+            var httpError = false
+            var failure = "Update check failed: network unreachable"
+            try {
+                val connection = (URL(UPDATE_MANIFEST_URL).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 8_000
+                    readTimeout = 15_000
+                    requestMethod = "GET"
+                    setRequestProperty("User-Agent", "FCAE-VPN/1.0")
+                    setRequestProperty("Accept", "application/json")
+                }
+                try {
+                    val code = connection.responseCode
+                    if (code in 200..299) {
+                        val text = StringBuilder()
+                        var total = 0
+                        connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                            val buffer = CharArray(8192)
+                            while (true) {
+                                val count = reader.read(buffer)
+                                if (count < 0) break
+                                total += count
+                                if (total > 256 * 1024) throw IOException("version.json exceeds 256 KiB")
+                                text.append(buffer, 0, count)
+                            }
+                        }
+                        json = text.toString()
+                    } else {
+                        httpError = true
+                        failure = "Update check failed: HTTP $code"
+                    }
+                } finally {
+                    connection.disconnect()
+                }
+            } catch (error: Exception) {
+                failure = "Update check failed: ${error.message ?: "network unreachable"}"
+            } finally {
+                try {
+                    val body = json
+                    if (body != null) ImGuiBridge.nativeUpdateManifest(body, includePrereleases, generation)
+                    else ImGuiBridge.nativeUpdateFailed(failure, httpError, generation)
+                } catch (_: Throwable) {
+                    // The library may be unloading with the process.
+                }
+            }
+        }
+    }
 
     @JvmStatic fun requestFrame() {
         if (framePosted.compareAndSet(false, true)) main.post {
@@ -98,6 +165,10 @@ object ImGuiBridge {
                     reportError("Cannot ${if (action == "connect") "connect" else "save session"}: ${error.message}")
                 }
             }
+        } else if (action == "updateCheck") {
+            // Owned by the bridge, not the activity: an update check is a host
+            // fact and must run even while no view is attached.
+            requestUpdate(payload)
         } else main.post { activity.get()?.platformCommand(action, payload) }
     }
 
@@ -142,4 +213,6 @@ object ImGuiBridge {
     @JvmStatic external fun nativeBack()
     @JvmStatic external fun nativeError(message: String)
     @JvmStatic external fun nativeBackgroundImage(path: String)
+    @JvmStatic external fun nativeUpdateManifest(json: String, includePrereleases: Boolean, generation: Long)
+    @JvmStatic external fun nativeUpdateFailed(message: String, httpError: Boolean, generation: Long)
 }

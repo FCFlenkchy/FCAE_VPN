@@ -100,7 +100,16 @@ static bool rml_event(NSEvent* event,MTKView* view) {
         case NSEventTypeKeyDown:case NSEventTypeKeyUp: {
             // Preserve system shortcuts, especially Cmd+Q and Cmd+H.
             if ((event.modifierFlags & NSEventModifierFlagCommand) && (event.keyCode==12 || event.keyCode==4)) return false;
-            auto key=rml_key(event);if(key!=Rml::Input::KI_UNKNOWN) { if(event.type==NSEventTypeKeyDown)c->ProcessKeyDown(key,mods);else c->ProcessKeyUp(key,mods); }
+            auto key=rml_key(event);if(key!=Rml::Input::KI_UNKNOWN) {
+                if(event.type==NSEventTypeKeyDown) {
+                    c->ProcessKeyDown(key,mods);
+                    // RmlUi's multiline widget treats Return as a no-op and
+                    // only inserts a line break through Textinput. AppKit
+                    // reports Return as the insertNewline: command, which the
+                    // empty doCommandBySelector: below ignores, so inject it.
+                    if(key==Rml::Input::KI_RETURN)c->ProcessTextInput("\n");
+                } else c->ProcessKeyUp(key,mods);
+            }
             // Deliver the event to AppKit's text input responder as well. Its
             // committed text is forwarded from ImGui's input queue each frame,
             // preserving keyboard layouts and composed text without doubling it.
@@ -505,7 +514,8 @@ static id g_eventMonitor = nil;
 #if FCAE_RMLUI_COMPILED
     if(fcae_ui_layer::UsingRmlUi()) {
         for (const ImGuiInputEvent& input : GImGui->InputEventsQueue)
-            if (input.Type==ImGuiInputEventType_Text && input.Text.Char>=32)
+            if (input.Type==ImGuiInputEventType_Text &&
+                (input.Text.Char>=32 || input.Text.Char=='\n' || input.Text.Char=='\r'))
                 fcae_rmlui::Context()->ProcessTextInput(static_cast<Rml::Character>(input.Text.Char));
         ImGui::GetIO().ClearEventsQueue();
         fcae_rmlui::Context()->SetDensityIndependentPixelRatio(rml_dp_ratio);

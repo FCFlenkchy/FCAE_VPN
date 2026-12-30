@@ -473,7 +473,11 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
         // swaps Shift+wheel to sideways by itself, and this does the same.
         if (msg == WM_MOUSEHWHEEL || (msg == WM_MOUSEWHEEL && (GetKeyState(VK_SHIFT) & 0x8000))) {
             const float delta = (float)(short)HIWORD(wParam) / (float)WHEEL_DELTA;
-            fcae_rmlui::Context()->ProcessMouseWheel(Rml::Vector2f(delta, 0.0f), RmlWin32::GetKeyModifierState());
+            // WM_MOUSEHWHEEL already uses the positive-right convention RmlUi
+            // wants. WM_MOUSEWHEEL is positive wheel-up, and Shift+wheel-up
+            // swaps to scrolling left, so it takes the opposite sign.
+            const float x = msg == WM_MOUSEHWHEEL ? delta : -delta;
+            fcae_rmlui::Context()->ProcessMouseWheel(Rml::Vector2f(x, 0.0f), RmlWin32::GetKeyModifierState());
             ui_request_redraw();
             return 0;
         }

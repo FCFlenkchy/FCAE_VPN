@@ -98,8 +98,11 @@ static void install_rml_input(GLFWwindow* window) {
             // Shift with the wheel is the sideways wheel, as it is on the Dear
             // ImGui page. The RmlUi helper forwards only the vertical one, and
             // a log line wider than its panel is reached sideways.
+            // RmlUi scrolls right for a positive x delta; Shift+wheel-up is
+            // positive y from GLFW and must scroll left, matching ImGui's
+            // axis swap, so negate it as the vertical helper does.
             if (mods & GLFW_MOD_SHIFT)
-                fcae_rmlui::Context()->ProcessMouseWheel(Rml::Vector2f((float)y, 0.0f), RmlGLFW::ConvertKeyModifiers(mods));
+                fcae_rmlui::Context()->ProcessMouseWheel(Rml::Vector2f(-(float)y, 0.0f), RmlGLFW::ConvertKeyModifiers(mods));
             else
                 RmlGLFW::ProcessScrollCallback(fcae_rmlui::Context(), y, mods);
             ui_request_redraw();

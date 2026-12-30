@@ -1168,6 +1168,19 @@ void ui_autosave_tick();
 // layer writes the same setting from its own page.
 void ui_save_config();
 void ui_update_channel_changed();
+/// Start an update check through the platform's best path: Android fetches
+/// version.json on its Java network stack, every other host uses the runtime.
+void ui_update_check_async(bool include_prereleases);
+/// Read the update state, including Android host-fetched results and a
+/// channel refresh waiting for an in-flight check. Both frontends use this
+/// instead of calling fcae_poll_update() directly.
+void ui_poll_update(FcaeStatus& status, FcaeUpdateInfo& info);
+#if defined(ANDROID)
+/// Report an Android host fetch to the shared update state. `generation`
+/// identifies the check that started the fetch; stale callbacks are ignored.
+void ui_update_android_manifest(const char* json, bool include_prereleases, uint64_t generation);
+void ui_update_android_failed(const char* message, uint32_t error_kind, uint64_t generation);
+#endif
 
 /// Open the release page of the update the last check found. Returns false when
 /// the last check did not find one, or its URL is not one of this app's

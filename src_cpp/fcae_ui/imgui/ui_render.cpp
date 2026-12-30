@@ -182,21 +182,168 @@ static bool s_update_check_requested = false;
 // while ordinary frames cannot reopen a dialog the user just dismissed.
 static std::string s_update_result_signature;
 
+// Set when the pre-release preference changes while a check is already in
+// flight. The worker cannot be replaced, so the current result must be ignored
+// and a fresh check started the moment it finishes.
+static bool s_update_channel_refresh_pending = false;
+
+#if defined(ANDROID)
+// Android does its update HTTP in Kotlin (native-thread DNS is unreliable), so
+// the UI reports that fetch as in flight here until the manifest, or a fetch
+// failure, comes back through JNI. `generation` rejects a late callback from a
+// check the user has already replaced.
+enum class HostUpdatePhase { None, Fetching, Failed };
+static std::mutex s_host_update_mu;
+static HostUpdatePhase s_host_update_phase = HostUpdatePhase::None;
+static uint32_t s_host_update_error_kind = FCAE_UPDATE_ERROR_NONE;
+static std::string s_host_update_error;
+static uint64_t s_host_update_generation = 0;
+#endif
+
+// Fill a poll result from the Android host fetch when it owns the current
+// state. Returns false to fall through to fcae_poll_update().
+static bool fill_host_update(FcaeStatus& status, FcaeUpdateInfo& info) {
+#if defined(ANDROID)
+    HostUpdatePhase phase;
+    uint32_t error_kind;
+    std::string error;
+    {
+        std::lock_guard<std::mutex> lock(s_host_update_mu);
+        phase = s_host_update_phase;
+        error_kind = s_host_update_error_kind;
+        error = s_host_update_error;
+    }
+    if (phase == HostUpdatePhase::Fetching) {
+        info.check_in_progress = true;
+        info.check_done = false;
+        std::snprintf(info.status_message, sizeof(info.status_message),
+                      "Checking for updates\xe2\x80\xa6");
+        status = FCAE_TIMEOUT;
+        return true;
+    }
+    if (phase == HostUpdatePhase::Failed) {
+        info.check_in_progress = false;
+        info.check_done = true;
+        info.error_kind = error_kind;
+        std::snprintf(info.status_message, sizeof(info.status_message), "%s",
+                      error.empty() ? "Update check failed" : error.c_str());
+        status = FCAE_OK;
+        return true;
+    }
+#else
+    (void)status;
+    (void)info;
+#endif
+    return false;
+}
+
+static void poll_update_state(FcaeStatus& status, FcaeUpdateInfo& info) {
+    info = {};
+    info.struct_size = sizeof(info);
+    info.abi_version = FCAE_ABI_VERSION;
+    if (fill_host_update(status, info)) return;
+    status = fcae_poll_update(&info);
+}
+
+void ui_update_check_async(bool include_prereleases) {
+#if defined(ANDROID)
+    uint64_t generation;
+    {
+        std::lock_guard<std::mutex> lock(s_host_update_mu);
+        generation = ++s_host_update_generation;
+        s_host_update_phase = HostUpdatePhase::Fetching;
+        s_host_update_error_kind = FCAE_UPDATE_ERROR_NONE;
+        s_host_update_error.clear();
+    }
+    // The payload carries both the requested channel and this check's
+    // generation, which the Kotlin worker returns with its result.
+    android_ui_command("updateCheck",
+        std::string(include_prereleases ? "1:" : "0:") + std::to_string(generation));
+#else
+    fcae_check_update_async(FCAE_VERSION, include_prereleases);
+#endif
+}
+
+#if defined(ANDROID)
+void ui_update_android_manifest(const char* json, bool include_prereleases, uint64_t generation) {
+    {
+        std::lock_guard<std::mutex> lock(s_host_update_mu);
+        if (generation != s_host_update_generation) return;
+    }
+    fcae_check_update_from_json(FCAE_VERSION, json ? json : "", include_prereleases);
+    {
+        std::lock_guard<std::mutex> lock(s_host_update_mu);
+        if (generation == s_host_update_generation) {
+            s_host_update_phase = HostUpdatePhase::None;
+            s_host_update_error_kind = FCAE_UPDATE_ERROR_NONE;
+            s_host_update_error.clear();
+        }
+    }
+    ui_request_redraw();
+}
+
+void ui_update_android_failed(const char* message, uint32_t error_kind, uint64_t generation) {
+    {
+        std::lock_guard<std::mutex> lock(s_host_update_mu);
+        if (generation != s_host_update_generation) return;
+        s_host_update_phase = HostUpdatePhase::Failed;
+        s_host_update_error_kind =
+            error_kind == FCAE_UPDATE_ERROR_HTTP ? FCAE_UPDATE_ERROR_HTTP
+                                                 : FCAE_UPDATE_ERROR_NETWORK;
+        s_host_update_error = message && message[0] ? message : "Update check failed";
+    }
+    ui_request_redraw();
+}
+#endif
+
 // Both frontends must discard the old channel result and trigger the same
 // refresh when the pre-release preference changes.
 void ui_update_channel_changed() {
     FcaeUpdateInfo info = {};
-    info.struct_size = sizeof(info);
-    info.abi_version = FCAE_ABI_VERSION;
-    // A timeout still means the worker is running; do not launch a competing
-    // channel change or clear the result observation while it is in flight.
-    if (info.check_in_progress) return;
-    fcae_check_update_async(FCAE_VERSION, g_app.check_prereleases);
+    FcaeStatus status = FCAE_OK;
+    poll_update_state(status, info);
+    (void)status;
+    // Do not launch a competing channel change or clear the result observation
+    // while a check is in flight; remember the toggle and let the poll helper
+    // below start the replacement once that check has answered.
+    if (info.check_in_progress) {
+        s_update_channel_refresh_pending = true;
+        return;
+    }
+    s_update_channel_refresh_pending = false;
+    ui_update_check_async(g_app.check_prereleases);
     s_update_checked = false;
     s_update_available = false;
     s_check_start_time = std::chrono::steady_clock::now();
     s_update_result_signature.clear();
     ui_request_redraw();
+}
+
+static bool update_poll_follow_up(FcaeStatus& status, FcaeUpdateInfo& info) {
+    if (!s_update_channel_refresh_pending || info.check_in_progress) return false;
+    s_update_channel_refresh_pending = false;
+    ui_update_check_async(g_app.check_prereleases);
+    s_update_checked = false;
+    s_update_available = false;
+    s_check_start_time = std::chrono::steady_clock::now();
+    s_update_result_signature.clear();
+    // The snapshot this frame polled still holds the previous channel's
+    // answer. Present the check that has just started instead, so that
+    // answer is neither painted nor opened as a dialog.
+    info = {};
+    info.struct_size = sizeof(info);
+    info.abi_version = FCAE_ABI_VERSION;
+    info.check_in_progress = true;
+    std::snprintf(info.status_message, sizeof(info.status_message), "Checking for updates\xe2\x80\xa6");
+    info.error_kind = FCAE_UPDATE_ERROR_NONE;
+    status = FCAE_TIMEOUT;
+    ui_request_redraw();
+    return true;
+}
+
+void ui_poll_update(FcaeStatus& status, FcaeUpdateInfo& info) {
+    poll_update_state(status, info);
+    update_poll_follow_up(status, info);
 }
 
 // Both ImGui update controls use this one observation point. A completed
@@ -361,8 +508,10 @@ static bool touch_slider_int(const char* label, int* v, int v_min, int v_max, co
 static void poll_sponsor() {
     const auto now = std::chrono::steady_clock::now();
     if (!s_sponsor_started) {
-        if (fcae_sponsor_set_cache_dir(join_path(data_dir(), "sponsors").c_str()) != FCAE_OK)
-            fcae_sponsor_load_cache();
+        // The FFI loads manifest.json and its persisted audio choice as part
+        // of a successful set_cache_dir; calling load_cache on the failure
+        // path would instead read whatever default directory was left behind.
+        fcae_sponsor_set_cache_dir(join_path(data_dir(), "sponsors").c_str());
         s_sponsor_started = true;
     }
     const int ui_active = s_ui_window_visible.load() ? 1 : 0;
@@ -2622,7 +2771,7 @@ void ui_init() {
 
         // Auto-trigger update check once on startup if enabled and the FFI is live.
         if (runtime_ok && g_app.auto_update_check) {
-            fcae_check_update_async(FCAE_VERSION, g_app.check_prereleases);
+            ui_update_check_async(g_app.check_prereleases);
         }
 #if defined(ANDROID)
         if (runtime_ok) android_ui_save_session(false);
@@ -3521,7 +3670,8 @@ bool ui_open_update_download() {
     FcaeUpdateInfo info = {};
     info.struct_size = sizeof(info);
     info.abi_version = FCAE_ABI_VERSION;
-    const FcaeStatus status = fcae_poll_update(&info);
+    FcaeStatus status = FCAE_OK;
+    ui_poll_update(status, info);
     // Only an answer the indicator is showing as "UPDATE!" is acted on.
     if (fcae_update::classify(status, info) != fcae_update::State::Available) return false;
     if (!update_download_url_is_safe(info.download_url)) {
@@ -4528,34 +4678,123 @@ static bool in_flight_has(int transport) {
 /// parsing the session config is refused while a session is live, so the batch
 /// carries the description and parses it on its own worker instead. That is what
 /// makes a Test press acceptable at any time, connected or not.
+// A self-owned copy of an FcaeConfig. to_config() points most of its string
+// fields into buffers AppState rebuilds in place on the next call (the core
+// library, routing envelope, Psiphon JSON, DNS join, chain hops), so any config
+// that outlives the press that made it -- a queued route test or a start
+// worker -- must copy every pointed-to string and re-point those fields at its
+// own storage. The strings live behind unique_ptr so moving this object never
+// invalidates a pointer already written into config.
+class FcaeConfigSnapshot {
+public:
+    FcaeConfig config{};
+    std::vector<std::unique_ptr<std::string>> strings;
+    std::vector<FcaeChainHop> hops;
+
+    FcaeConfigSnapshot() = default;
+    FcaeConfigSnapshot(const FcaeConfigSnapshot&) = delete;
+    FcaeConfigSnapshot& operator=(const FcaeConfigSnapshot&) = delete;
+    FcaeConfigSnapshot(FcaeConfigSnapshot&& other) noexcept
+        : config(other.config), strings(std::move(other.strings)), hops(std::move(other.hops)) {
+        config.chain.hops = hops.empty() ? nullptr : hops.data();
+        other.config.chain.hops = nullptr;
+    }
+    FcaeConfigSnapshot& operator=(FcaeConfigSnapshot&& other) noexcept {
+        if (this != &other) {
+            config = other.config;
+            strings = std::move(other.strings);
+            hops = std::move(other.hops);
+            config.chain.hops = hops.empty() ? nullptr : hops.data();
+            other.config.chain.hops = nullptr;
+        }
+        return *this;
+    }
+
+    void capture(const FcaeConfig& source) {
+        config = source;
+        strings.clear();
+        hops.clear();
+        config.chain.hops = nullptr;
+        auto keep = [this](const char*& field, const char* value) {
+            if (!value) {
+                field = nullptr;
+                return;
+            }
+            strings.push_back(std::make_unique<std::string>(value));
+            field = strings.back()->c_str();
+        };
+        keep(config.force_peer, source.force_peer);
+        keep(config.config_path, source.config_path);
+        keep(config.data_dir, source.data_dir);
+        keep(config.tun_name, source.tun_name);
+        keep(config.upstream_proxy, source.upstream_proxy);
+        keep(config.obfuscation.noize_profile, source.obfuscation.noize_profile);
+        keep(config.dns.server, source.dns.server);
+        keep(config.dns.doh_url, source.dns.doh_url);
+        keep(config.dns.tls_groups, source.dns.tls_groups);
+        keep(config.dns.sni, source.dns.sni);
+        keep(config.routing.rules_file, source.routing.rules_file);
+        keep(config.routing.rules_inline, source.routing.rules_inline);
+        keep(config.zero_trust.team_name, source.zero_trust.team_name);
+        keep(config.zero_trust.access_token, source.zero_trust.access_token);
+        keep(config.zero_trust.access_email, source.zero_trust.access_email);
+        keep(config.psiphon.config_json, source.psiphon.config_json);
+        keep(config.psiphon.embedded_server_list, source.psiphon.embedded_server_list);
+        keep(config.psiphon.egress_region, source.psiphon.egress_region);
+        keep(config.psiphon.data_root_dir, source.psiphon.data_root_dir);
+        keep(config.tor.bind, source.tor.bind);
+        keep(config.tor.state_dir, source.tor.state_dir);
+        keep(config.tor.bridge_lines, source.tor.bridge_lines);
+        keep(config.tor.pt_path, source.tor.pt_path);
+        keep(config.aether.ech_dns, source.aether.ech_dns);
+        keep(config.aether.ech_domain, source.aether.ech_domain);
+        keep(config.aether.gool_inner, source.aether.gool_inner);
+        keep(config.aether.tls_ciphers, source.aether.tls_ciphers);
+        keep(config.aether.api_address, source.aether.api_address);
+        keep(config.aether.api_host, source.aether.api_host);
+        keep(config.aether.api_sni, source.aether.api_sni);
+        keep(config.aether.exit_loc, source.aether.exit_loc);
+        keep(config.aether.tls13_ciphers, source.aether.tls13_ciphers);
+        keep(config.aether.tls_key_shares, source.aether.tls_key_shares);
+        keep(config.aether.tls_sigalgs, source.aether.tls_sigalgs);
+        keep(config.aether.tls_cert_compression, source.aether.tls_cert_compression);
+        keep(config.aether.tls_alps, source.aether.tls_alps);
+        keep(config.aether.tls_trust_anchors, source.aether.tls_trust_anchors);
+        keep(config.aether.tls_server_padding, source.aether.tls_server_padding);
+        keep(config.aether.handshake_via, source.aether.handshake_via);
+        keep(config.aether.nat64, source.aether.nat64);
+        keep(config.aether.config_dir, source.aether.config_dir);
+        keep(config.firefox.account_id, source.firefox.account_id);
+        keep(config.firefox.location, source.firefox.location);
+        keep(config.firefox.server, source.firefox.server);
+        keep(config.firefox.transport, source.firefox.transport);
+        keep(config.core.profile, source.core.profile);
+        keep(config.core.library, source.core.library);
+        keep(config.core.config_ref, source.core.config_ref);
+        if (source.chain.hops && source.chain.hop_count) {
+            hops.assign(source.chain.hops, source.chain.hops + source.chain.hop_count);
+            for (FcaeChainHop& hop : hops) {
+                const char* ref = hop.config_ref;
+                keep(hop.config_ref, ref);
+            }
+            config.chain.hops = hops.data();
+        }
+    }
+};
+
 struct RouteTestJob {
     int transport;          // row in the pages' list, for the answer
     int backend;            // the core's backend, for a saved share-link
     std::string text;       // the saved share-link, empty for a built-in route
-    FcaeConfig config;      // the press's own snapshot of the app state
-    // The config's four string pointers must not be set until the job has
-    // stopped moving: a short path lives inside the std::string object itself,
-    // so a pointer taken before a move can point at the moved-from object's
-    // buffer. point_config_at_strings() is therefore called where the job is
-    // used, not where it is built.
-    std::string config_path, data_root, psiphon_root, embedded_list;
+    FcaeConfigSnapshot snapshot; // the press's own copy of the app state
     uint32_t generation;
-    void point_config_at_strings() {
-        config.config_path = config_path.c_str();
-        config.data_dir = data_root.c_str();
-        config.psiphon.data_root_dir = psiphon_root.empty() ? nullptr : psiphon_root.c_str();
-        config.psiphon.embedded_server_list = embedded_list.empty() ? nullptr : embedded_list.c_str();
-    }
     RouteTestJob(int t, int b, std::string value, uint32_t gen)
-        : transport(t), backend(b), text(std::move(value)), config{}, generation(gen) {}
+        : transport(t), backend(b), text(std::move(value)), snapshot(), generation(gen) {}
     RouteTestJob(const RouteTestJob&) = delete;
     RouteTestJob& operator=(const RouteTestJob&) = delete;
     RouteTestJob(RouteTestJob&& other) noexcept
         : transport(other.transport), backend(other.backend), text(std::move(other.text)),
-          config(other.config),
-          config_path(std::move(other.config_path)), data_root(std::move(other.data_root)),
-          psiphon_root(std::move(other.psiphon_root)), embedded_list(std::move(other.embedded_list)),
-          generation(other.generation) {}
+          snapshot(std::move(other.snapshot)), generation(other.generation) {}
 };
 
 // State is owned by the UI thread except for the atomic completion/cancel flags.
@@ -4649,13 +4888,10 @@ static std::shared_ptr<ProtocolBatch> build_protocol_batch(const std::vector<int
                 const auto& entry = g_app.core_configs[(size_t)(transport - kCoreTransportBase)];
                 job.backend = AppState::core_backend_id(entry.backend); job.text = entry.text;
             }
-            // The strings the config's pointers refer to belong to the job, so
-            // they stay live until the batch has copied the config.
-            job.config_path = std::move(config_path);
-            job.data_root = std::move(root);
-            job.psiphon_root = std::move(psi_dir);
-            job.embedded_list = std::move(embedded);
-            job.config = cfg;
+            // Copy every pointer's string now, while the temporaries above and
+            // the app's own config buffers are live; the next route overwrites
+            // the shared build buffers this to_config() pointed into.
+            job.snapshot.capture(cfg);
             batch->jobs.push_back(std::move(job));
         }
     } catch (...) {
@@ -4713,8 +4949,7 @@ static bool launch_protocol_batch(const std::shared_ptr<ProtocolBatch>& batch) {
             std::vector<FcaeRouteJob> routes;
             routes.reserve(routes_batch->size());
             for (auto& job : *routes_batch) {
-                job.point_config_at_strings();
-                FcaeRouteJob route{job.config,
+                FcaeRouteJob route{job.snapshot.config,
                                    job.text.empty() || job.transport < kCoreTransportBase ? nullptr : job.text.c_str(),
                                    job.backend};
                 routes.push_back(route);
@@ -4744,9 +4979,8 @@ static bool launch_protocol_batch(const std::shared_ptr<ProtocolBatch>& batch) {
                 uint32_t ms = UINT32_MAX;
                 FcaeStatus status;
                 // Parsed here, not at the press: see RouteTestJob.
-                job.point_config_at_strings();
                 void* handle = nullptr;
-                if (fcae_test_route_prepare(&job.config, &handle) != FCAE_OK || !handle) {
+                if (fcae_test_route_prepare(&job.snapshot.config, &handle) != FCAE_OK || !handle) {
                     const char* message = fcae_last_error();
                     if (job.transport >= kCoreTransportBase)
                         fcae_core_test::put({job.backend, job.text}, {-1, message ? message : "Invalid route"});
@@ -8532,7 +8766,8 @@ static UpdatePillState poll_update_pill()
     FcaeUpdateInfo info = {};
     info.struct_size = sizeof(info);
     info.abi_version = FCAE_ABI_VERSION;
-    const FcaeStatus status = fcae_poll_update(&info);
+    FcaeStatus status = FCAE_OK;
+    ui_poll_update(status, info);
     pill.state = fcae_update::classify(status, info);
     const bool was_in_progress = s_update_in_progress;
     s_update_in_progress = (pill.state == fcae_update::State::Busy);
@@ -8672,7 +8907,7 @@ static void draw_update_pill(const UpdatePillState& pill)
             else s_update_error_popup_open = true;
             s_update_check_requested = false;
         } else if (pill.state != fcae_update::State::Busy) {
-            fcae_check_update_async(FCAE_VERSION, g_app.check_prereleases);
+            ui_update_check_async(g_app.check_prereleases);
             s_update_checked = false;
             s_update_available = false;
             s_check_start_time = std::chrono::steady_clock::now();
@@ -9062,6 +9297,7 @@ void ui_toggle_connection(double now)
                 std::string handshake_via, nat64, engine_config_dir;
                 std::string psi_json, psi_embedded, psi_dir, upstream;
                 std::string root, firefox_account, firefox_location, firefox_server;
+                std::string dns_server, tor_bridge_lines, psiphon_region;
                 // The saved-configs document and the chain hops that
                 // reference it are rebuilt on every to_config(), so the
                 // worker gets its own copy: the UI thread can open the
@@ -9121,6 +9357,12 @@ void ui_toggle_connection(double now)
             }
             o->c = g_app.to_config();
             o->routes_inline = o->c.routing.rules_inline ? o->c.routing.rules_inline : "";
+            // These three still point at g_app's own mutable buffers after
+            // to_config(); the settings page can rewrite them while the worker
+            // is starting, so the worker gets its own copies beside the rest.
+            o->dns_server = g_app.dns_server_built;
+            o->tor_bridge_lines = g_app.tor_bridge_lines;
+            o->psiphon_region = g_app.psiphon_region;
 #if !defined(FCAE_IOS)
             o->app_routing = PlatformAppRouting::connection_policy();
 #endif
@@ -9169,6 +9411,9 @@ void ui_toggle_connection(double now)
             o->c.zero_trust.access_token   = o->token.empty() ? nullptr : o->token.c_str();
             o->c.zero_trust.access_email   = o->email.empty() ? nullptr : o->email.c_str();
             o->c.routing.rules_inline      = o->routes_inline.empty() ? nullptr : o->routes_inline.c_str();
+            o->c.dns.server                = o->dns_server.empty() ? nullptr : o->dns_server.c_str();
+            o->c.tor.bridge_lines          = o->tor_bridge_lines.empty() ? nullptr : o->tor_bridge_lines.c_str();
+            o->c.psiphon.egress_region     = o->psiphon_region.empty() ? nullptr : o->psiphon_region.c_str();
             o->c.aether.ech_dns            = o->ech_dns.empty() ? nullptr : o->ech_dns.c_str();
             o->c.aether.ech_domain         = o->ech_domain.empty() ? nullptr : o->ech_domain.c_str();
             o->c.aether.gool_inner         = o->gool_inner.empty() ? nullptr : o->gool_inner.c_str();
@@ -9486,7 +9731,7 @@ void render_ui() {
                 ImGui::Spacing();
                 if (fcae::Button("Retry")) {
                     ImGui::CloseCurrentPopup();
-                    fcae_check_update_async(FCAE_VERSION, g_app.check_prereleases);
+                    ui_update_check_async(g_app.check_prereleases);
                     s_update_checked = false;
                     s_update_available = false;
                     s_check_start_time = std::chrono::steady_clock::now();
