@@ -1601,7 +1601,7 @@ select selectbox option:checked {
 	padding: 0 16dp;
 	margin-top: 8dp;
 	border-radius: 999dp;
-	background: rgba(8, 21, 39, 92%);
+	background: rgba(8, 21, 39, 72%);
 	border-width: 1dp;
 	border-color: rgba(251, 191, 36, 52%);
 	box-shadow: 0 0 18dp rgba(251, 191, 36, 22%), 0 8dp 18dp rgba(2, 8, 18, 55%);
@@ -7490,29 +7490,33 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 	#layout > #page-header #protocol-button .transport-label { display: inline; }
 }
 
-/* One glass field for the session's live facts. */
+/* --------------------------------------------------------------------------
+   Compact connection field: the exit flag and its two addresses sit on one
+   slim row, with the four live figures as compact glass tiles beneath. Every
+   tile keeps a real backdrop blur so it reads like the rest of the controls
+   instead of a flat translucent fill.
+   -------------------------------------------------------------------------- */
+
 #wedge.metrics-card {
 	position: relative;
-	display: flex; flex-direction: column; gap: 8dp;
+	display: flex; flex-direction: column; gap: 10dp;
 	flex: none; width: 100%; height: auto; min-height: 0;
-	padding: 12dp;
+	padding: 14dp;
 	border-radius: 24dp;
-	border-width: 1dp; border-color: rgba(255, 255, 255, 13%);
-	/* Inset edge-light only: the outer blurred shadow made the software
-	   preview offset the rounded fill from its own border box. */
-	box-shadow: inset 0 1dp 0 rgba(255, 255, 255, 10%);
+	border-width: 1dp; border-color: rgba(255, 255, 255, 14%);
+	box-shadow: inset 0 1dp 0 rgba(255, 255, 255, 11%);
 }
 #wedge .metrics-ip-row {
-	display: flex; flex-direction: row; align-items: center; gap: 8dp;
+	display: flex; flex-direction: row; align-items: center; gap: 10dp;
 	width: 100%; min-width: 0;
 }
 #wedge #exit-flag {
 	display: flex; align-items: center; justify-content: center;
-	width: 42dp; height: 42dp; border-radius: 14dp; flex: none;
+	width: 42dp; height: 42dp; border-radius: 13dp; flex: none;
 	background: #22d3ee;
 	decorator: horizontal-gradient( #22d3ee #3b82f6 );
 	border-width: 1dp; border-color: rgba(255, 255, 255, 30%);
-	box-shadow: 0 4dp 14dp rgba(34, 211, 238, 30%);
+	box-shadow: 0 4dp 14dp rgba(34, 211, 238, 28%);
 }
 #wedge #exit-flag-glyph { font-family: FCAE Emoji; font-size: 22dp; color: #041226; }
 #wedge #exit-flag.empty { opacity: 1; }
@@ -7521,136 +7525,156 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 }
 #wedge .ip-pill {
 	display: flex; flex-direction: row; align-items: center; gap: 6dp;
-	height: 21dp; padding: 0 9dp; min-width: 0;
-	border-radius: 11dp;
-	background: rgba(255, 255, 255, 4%);
-	border-width: 1dp; border-color: rgba(255, 255, 255, 8%);
+	height: 20dp; padding: 0 9dp; min-width: 0;
+	border-radius: 10dp;
+	background: rgba(255, 255, 255, 5%);
+	border-width: 1dp; border-color: rgba(255, 255, 255, 11%);
 }
 #wedge .ip-pill .ip-key {
 	flex: none; margin: 0;
 	font-family: FCAEText; font-size: 8.5dp; font-weight: 800;
-	letter-spacing: 0.7dp; line-height: 12dp;
-	text-transform: uppercase; color: #6b7e99;
+	letter-spacing: 0.7dp; line-height: 11dp;
+	text-transform: uppercase; color: #7f92ad;
 }
 #wedge .ip-pill .ip-address {
 	flex: 1 1 0%; min-width: 0;
-	font-family: FCAECode; font-size: 11.5dp; font-weight: 500; line-height: 15dp;
+	font-family: FCAECode; font-size: 11.5dp; font-weight: 500; line-height: 14dp;
 	color: #e6f0fc; white-space: nowrap; overflow: hidden; text-align: left;
 }
 #wedge .ip-pill.ip-line6 .ip-address { font-size: 10.5dp; color: #a8b8ce; }
 #wedge #exit-ip-refresh {
 	flex: none; width: 30dp; height: 30dp; margin: 0; padding: 6dp; border-radius: 15dp;
-	background: rgba(255, 255, 255, 6%);
-	border-width: 1dp; border-color: rgba(255, 255, 255, 12%);
+	background: rgba(255, 255, 255, 7%);
+	border-width: 1dp; border-color: rgba(255, 255, 255, 14%);
 }
 #wedge .stat-grid {
-	display: flex; flex-direction: column; gap: 8dp;
+	display: flex; flex-direction: row; flex-wrap: nowrap; gap: 8dp;
 	position: static; left: auto; right: auto; top: auto;
 	width: 100%; height: auto;
 }
-#wedge .stat-line { display: flex; flex-direction: row; gap: 8dp; width: 100%; }
 #wedge .stat-grid .stat-tile {
 	position: static; left: auto; top: auto;
-	display: flex; flex-direction: row; align-items: center; gap: 8dp;
+	display: flex; flex-direction: column; align-items: flex-start; justify-content: center;
 	flex: 1 1 0%; width: auto; min-width: 0;
-	height: 48dp; padding: 0 10dp; margin: 0;
-	border-radius: 16dp;
+	height: 58dp; padding: 7dp 9dp; margin: 0;
+	gap: 4dp;
+	border-radius: 15dp;
 	background: rgba(255, 255, 255, 5%);
-	border-width: 1dp; border-color: rgba(255, 255, 255, 9%);
+	border-width: 1dp; border-color: rgba(255, 255, 255, 11%);
 	border-bottom-width: 1dp;
-	box-shadow: inset 0 1dp 0 rgba(255, 255, 255, 5%);
+	box-shadow: inset 0 1dp 0 rgba(255, 255, 255, 6%);
 	text-align: left;
+}
+#wedge .stat-head {
+	display: flex; flex-direction: row; align-items: center; gap: 5dp;
+	width: 100%; min-width: 0;
 }
 #wedge .stat-ico {
 	display: flex; flex-direction: row; align-items: center; justify-content: center;
-	width: 26dp; height: 26dp; margin: 0; flex: none;
-	border-radius: 9dp; border-width: 1dp;
+	width: 20dp; height: 20dp; margin: 0; flex: none;
+	border-radius: 7dp; border-width: 1dp;
 }
-#wedge .stat-ico-glyph { display: block; width: 13dp; height: 13dp; }
+#wedge .stat-ico-glyph { display: block; width: 10dp; height: 10dp; }
 #wedge .stat-ico-glyph.icon-download { decorator: image( fcae://icon/download ); }
 #wedge .stat-ico-glyph.icon-upload { decorator: image( fcae://icon/upload ); }
 #wedge .stat-ico-glyph.icon-pulse { decorator: image( fcae://icon/pulse ); }
 #wedge .stat-ico-glyph.icon-clock { decorator: image( fcae://icon/clock ); }
-#wedge .row-download .stat-ico { background: rgba(34, 211, 238, 12%); border-color: rgba(34, 211, 238, 24%); }
-#wedge .row-upload .stat-ico { background: rgba(167, 139, 250, 14%); border-color: rgba(167, 139, 250, 26%); }
-#wedge .row-ping .stat-ico { background: rgba(52, 211, 153, 12%); border-color: rgba(52, 211, 153, 24%); }
-#wedge .row-uptime .stat-ico { background: rgba(148, 163, 184, 12%); border-color: rgba(148, 163, 184, 22%); }
-#wedge .stat-copy {
-	display: flex; flex-direction: column; flex: 1 1 0%; min-width: 0; gap: 1dp;
-}
+#wedge .row-download { border-color: rgba(34, 211, 238, 14%); }
+#wedge .row-upload { border-color: rgba(167, 139, 250, 16%); }
+#wedge .row-ping { border-color: rgba(52, 211, 153, 14%); }
+#wedge .row-uptime { border-color: rgba(148, 163, 184, 14%); }
+#wedge .row-download .stat-ico { background: rgba(34, 211, 238, 13%); border-color: rgba(34, 211, 238, 26%); }
+#wedge .row-upload .stat-ico { background: rgba(167, 139, 250, 15%); border-color: rgba(167, 139, 250, 28%); }
+#wedge .row-ping .stat-ico { background: rgba(52, 211, 153, 13%); border-color: rgba(52, 211, 153, 26%); }
+#wedge .row-uptime .stat-ico { background: rgba(148, 163, 184, 13%); border-color: rgba(148, 163, 184, 24%); }
 #wedge .stat-grid .stat-label {
-	flex: none; font-size: 8.5dp; font-weight: 800; letter-spacing: 0.9dp;
-	line-height: 11dp; text-transform: uppercase; color: #6b7e99; text-align: left;
+	flex: 1 1 auto; min-width: 0;
+	font-size: 8.5dp; font-weight: 800; letter-spacing: 0.8dp;
+	line-height: 11dp; text-transform: uppercase; color: #7f92ad; text-align: left;
+	white-space: nowrap;
 }
-#wedge .stat-value {
-	display: flex; flex-direction: row; align-items: baseline;
-}
+#wedge .stat-value { display: flex; flex-direction: row; align-items: baseline; min-width: 0; width: 100%; }
 #wedge .stat-grid .stat-value, #wedge #download-rate, #wedge #upload-rate, #wedge #rtt, #wedge #connection-uptime {
-	font-family: FCAEText; font-size: 14.5dp; font-weight: 750; line-height: 19dp;
-	letter-spacing: -0.2dp; color: #f4f8ff; text-align: left;
+	font-family: FCAEText; font-size: 17dp; font-weight: 750; line-height: 20dp;
+	letter-spacing: -0.3dp; color: #f4f8ff; text-align: left; white-space: nowrap;
 }
 #wedge #download-rate { color: #22d3ee; }
 #wedge #upload-rate { color: #c4b5fd; }
 #wedge #connection-uptime { color: #34d399; }
 #wedge .stat-value .u, #wedge .stat-value .unit {
-	font-size: 9dp; line-height: 12dp; font-weight: 600; color: #6b7e99; margin-left: 3dp;
+	font-size: 9dp; line-height: 11dp; font-weight: 600; color: #6b7e99; margin-left: 3dp;
 }
 
 @media (min-width: 720dp) and (max-width: 1099dp) {
-	#wedge.metrics-card { padding: 16dp; gap: 10dp; border-radius: 24dp; }
+	#wedge.metrics-card { padding: 16dp; gap: 10dp; }
 	#wedge #exit-flag { width: 44dp; height: 44dp; border-radius: 14dp; }
 	#wedge #exit-flag-glyph { font-size: 23dp; }
-	#wedge .ip-pill { height: 22dp; }
-	#wedge .ip-pill .ip-address { font-size: 12dp; }
-	#wedge .ip-pill.ip-line6 .ip-address { font-size: 11dp; }
-	#wedge .stat-grid .stat-tile { height: 62dp; padding: 0 12dp; border-radius: 18dp; gap: 9dp; }
-	#wedge .stat-ico { width: 30dp; height: 30dp; border-radius: 10dp; }
-	#wedge .stat-ico-glyph { width: 14dp; height: 14dp; }
-	#wedge .stat-grid .stat-label { font-size: 9dp; line-height: 12dp; }
-	#wedge .stat-grid .stat-value, #wedge #download-rate, #wedge #upload-rate, #wedge #rtt, #wedge #connection-uptime { font-size: 16dp; line-height: 21dp; }
-	#wedge .stat-value .u, #wedge .stat-value .unit { font-size: 9.5dp; }
+	#wedge .ip-pill { height: 21dp; }
+	#wedge .stat-grid { gap: 10dp; }
+	#wedge .stat-grid .stat-tile { height: 64dp; padding: 8dp 12dp; border-radius: 16dp; gap: 5dp; }
+	#wedge .stat-ico { width: 22dp; height: 22dp; border-radius: 8dp; }
+	#wedge .stat-ico-glyph { width: 11dp; height: 11dp; }
+	#wedge .stat-grid .stat-label { font-size: 9dp; line-height: 12dp; letter-spacing: 0.9dp; }
+	#wedge .stat-grid .stat-value, #wedge #download-rate, #wedge #upload-rate, #wedge #rtt, #wedge #connection-uptime { font-size: 18dp; line-height: 22dp; }
+	#wedge .stat-value .u, #wedge .stat-value .unit { font-size: 9.5dp; line-height: 12dp; }
 }
 
 @media (min-width: 1100dp) {
-	/* The side column holds the glass field and the sponsor; the hero shrinks
-	   from the three-card 528dp to the height the portal and stop pill need. */
-	.col.side-col, .side-col { justify-content: flex-start; }
+	.col.side-col, .side-col { justify-content: space-between; }
 	#control, .hero-panel { height: auto; min-height: 430dp; }
-	#wedge.metrics-card { padding: 20dp 24dp; gap: 12dp; border-radius: 28dp; }
-	#wedge .metrics-ip-row { gap: 12dp; }
-	#wedge #exit-flag { width: 50dp; height: 50dp; border-radius: 16dp; }
-	#wedge #exit-flag-glyph { font-size: 26dp; }
-	#wedge .ip-pill { height: 24dp; padding: 0 10dp; border-radius: 12dp; }
-	#wedge .ip-pill .ip-key { font-size: 9.5dp; }
-	#wedge .ip-pill .ip-address { font-size: 12.5dp; line-height: 16dp; }
-	#wedge .ip-pill.ip-line6 .ip-address { font-size: 11.5dp; }
-	#wedge #exit-ip-refresh { width: 34dp; height: 34dp; padding: 7dp; border-radius: 17dp; }
-	#wedge .stat-grid { gap: 10dp; }
-	#wedge .stat-line { gap: 10dp; }
-	#wedge .stat-grid .stat-tile { height: 88dp; padding: 0 16dp; border-radius: 22dp; gap: 12dp; }
-	#wedge .stat-ico { width: 38dp; height: 38dp; border-radius: 13dp; }
-	#wedge .stat-ico-glyph { width: 17dp; height: 17dp; }
-	#wedge .stat-copy { gap: 2dp; }
-	#wedge .stat-grid .stat-label { font-size: 10dp; line-height: 14dp; letter-spacing: 1.1dp; }
+	#wedge.metrics-card { padding: 16dp 18dp; gap: 11dp; border-radius: 24dp; }
+	#wedge .metrics-ip-row { gap: 11dp; }
+	#wedge #exit-flag { width: 44dp; height: 44dp; border-radius: 14dp; }
+	#wedge #exit-flag-glyph { font-size: 23dp; }
+	#wedge .ip-pill { height: 21dp; padding: 0 9dp; border-radius: 11dp; }
+	#wedge .stat-grid { gap: 9dp; }
+	#wedge .stat-grid .stat-tile { height: 62dp; padding: 8dp 12dp; border-radius: 16dp; gap: 5dp; }
+	#wedge .stat-ico { width: 22dp; height: 22dp; border-radius: 8dp; }
+	#wedge .stat-ico-glyph { width: 11dp; height: 11dp; }
+	#wedge .stat-grid .stat-label { font-size: 9dp; line-height: 12dp; letter-spacing: 0.9dp; }
 	#wedge .stat-grid .stat-value, #wedge #download-rate, #wedge #upload-rate, #wedge #rtt, #wedge #connection-uptime {
-		font-size: 20dp; line-height: 26dp;
+		font-size: 18dp; line-height: 22dp;
 	}
-	#wedge .stat-value .u, #wedge .stat-value .unit { font-size: 11dp; line-height: 14dp; margin-left: 4dp; }
+	#wedge .stat-value .u, #wedge .stat-value .unit { font-size: 9.5dp; line-height: 12dp; }
 }
 @media (min-width: 1100dp) and (max-height: 800dp) {
 	#control, .hero-panel { height: auto; min-height: 430dp; }
-	#wedge.metrics-card { padding: 14dp 20dp; gap: 10dp; border-radius: 24dp; }
-	#wedge #exit-flag { width: 44dp; height: 44dp; border-radius: 14dp; }
-	#wedge #exit-flag-glyph { font-size: 23dp; }
+	#wedge.metrics-card { padding: 14dp 16dp; gap: 10dp; }
 	#wedge .stat-grid { gap: 8dp; }
-	#wedge .stat-line { gap: 8dp; }
-	#wedge .stat-grid .stat-tile { height: 60dp; padding: 0 14dp; border-radius: 18dp; gap: 10dp; }
-	#wedge .stat-ico { width: 30dp; height: 30dp; border-radius: 10dp; }
-	#wedge .stat-ico-glyph { width: 14dp; height: 14dp; }
-	#wedge .stat-grid .stat-label { font-size: 9dp; line-height: 12dp; }
+	#wedge .stat-grid .stat-tile { height: 58dp; padding: 7dp 10dp; }
+	#wedge .stat-grid .stat-value, #wedge #download-rate, #wedge #upload-rate, #wedge #rtt, #wedge #connection-uptime { font-size: 17dp; line-height: 20dp; }
+}
+
+@media (max-width: 719dp) {
+	#wedge.metrics-card { padding: 10dp 11dp; gap: 8dp; border-radius: 22dp; }
+	#wedge .metrics-ip-row { gap: 8dp; }
+	#wedge #exit-flag { width: 38dp; height: 38dp; border-radius: 12dp; }
+	#wedge #exit-flag-glyph { font-size: 20dp; }
+	#wedge .ip-lines { gap: 3dp; }
+	#wedge .ip-pill { height: 19dp; padding: 0 8dp; border-radius: 10dp; }
+	#wedge .ip-pill .ip-key { font-size: 8dp; letter-spacing: 0.6dp; }
+	#wedge .ip-pill .ip-address { font-size: 11dp; }
+	#wedge .ip-pill.ip-line6 .ip-address { font-size: 10dp; }
+	#wedge #exit-ip-refresh { width: 28dp; height: 28dp; padding: 6dp; border-radius: 14dp; }
+	#wedge .stat-grid { gap: 5dp; }
+	#wedge .stat-grid .stat-tile { height: 60dp; padding: 7dp 6dp; border-radius: 14dp; gap: 3dp; }
+	#wedge .stat-head { gap: 3dp; }
+	#wedge .stat-ico { width: 16dp; height: 16dp; border-radius: 6dp; }
+	#wedge .stat-ico-glyph { width: 9dp; height: 9dp; }
+	#wedge .stat-grid .stat-label { font-size: 7dp; letter-spacing: 0.35dp; line-height: 10dp; }
+	#wedge .stat-value { flex-direction: column; align-items: flex-start; gap: 0; }
 	#wedge .stat-grid .stat-value, #wedge #download-rate, #wedge #upload-rate, #wedge #rtt, #wedge #connection-uptime {
-		font-size: 16.5dp; line-height: 21dp;
+		font-size: 13.5dp; line-height: 18dp; letter-spacing: -0.2dp;
 	}
+	#wedge .stat-value .u, #wedge .stat-value .unit { font-size: 8.5dp; line-height: 10dp; margin-left: 0; }
+}
+@media (max-width: 359dp) {
+	#wedge .stat-grid { flex-wrap: wrap; gap: 6dp; }
+	#wedge .stat-grid .stat-tile { flex: 1 1 44%; height: 52dp; padding: 6dp 9dp; border-radius: 14dp; }
+	#wedge .stat-grid .stat-label { font-size: 8.5dp; letter-spacing: 0.7dp; line-height: 11dp; }
+	#wedge .stat-grid .stat-value, #wedge #download-rate, #wedge #upload-rate, #wedge #rtt, #wedge #connection-uptime { font-size: 15dp; line-height: 19dp; }
+	#wedge .stat-value { flex-direction: row; align-items: baseline; gap: 0; }
+	#wedge .stat-value .u, #wedge .stat-value .unit { font-size: 9dp; line-height: 11dp; margin-left: 3dp; }
 }
 
 
@@ -7668,6 +7692,19 @@ button:focus, .btn:focus, .tool-button:focus, .icon-button:focus, .nav-button:fo
 #protocol-button, #connection-info, #mode-combo,
 #title-bar .pill, #title-bar .icon-button {
 	backdrop-filter: blur(14dp);
+}
+/* Button-like surfaces get the same frost as the header pills, so buttons,
+   chips, selects, tabs and the live metric tiles read as glass instead of
+   flat translucent rectangles. */
+button, .btn, .button-ghost, .tool-button, .frame-button,
+.icon-button, .chip, .lchip, .achip, .seg-item, .segment,
+select, select.text-field,
+#tun-stop, .tun-stop-pill,
+.nav-button:hover {
+	backdrop-filter: blur(14dp);
+}
+#wedge .stat-tile, #wedge .ip-pill, #wedge #exit-ip-refresh {
+	backdrop-filter: blur(12dp);
 }
 .overlay, .account-overlay { backdrop-filter: blur(10dp); }
 /* Surfaces already sitting on a blurred backdrop or parent: skip the nested

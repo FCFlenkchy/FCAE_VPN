@@ -215,12 +215,39 @@ inline void FlipComboArrow(const ComboArrow& arrow) {
     draw->PopClipRect();
 }
 
+// A combo box is a button-shaped field. When the host installed a backdrop
+// painter (a wallpaper is behind the page and this is not a popup), paint the
+// blurred slice behind the frame and thin the frame fill so the glass reads
+// through. The frame's own rounded outline comes from the stock widget.
+struct FrostedComboFill {
+    bool active = false;
+    FrostedComboFill(const ImRect& frame, float rounding) {
+        if (!fcae_paint::FrostedButtons()) return;
+        fcae_paint::BackdropBlurFn fn = fcae_paint::BackdropBlur();
+        if (!fn || frame.GetWidth() <= 0.0f || frame.GetHeight() <= 0.0f) return;
+        ImGuiWindow* window = ImGui::GetCurrentWindow();
+        if (!window || !window->DrawList) return;
+        if (!fn(window->DrawList, fcae_paint::Rect(frame.Min, frame.Max), rounding, 0)) return;
+        active = true;
+        const ImVec4 bg = ImGui::GetStyleColorVec4(ImGuiCol_FrameBg);
+        const ImVec4 hv = ImGui::GetStyleColorVec4(ImGuiCol_FrameBgHovered);
+        const ImVec4 ac = ImGui::GetStyleColorVec4(ImGuiCol_FrameBgActive);
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(bg.x, bg.y, bg.z, 0.78f));
+        ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(hv.x, hv.y, hv.z, 0.86f));
+        ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(ac.x, ac.y, ac.z, 0.92f));
+    }
+    ~FrostedComboFill() { if (active) ImGui::PopStyleColor(3); }
+    FrostedComboFill(const FrostedComboFill&) = delete;
+    FrostedComboFill& operator=(const FrostedComboFill&) = delete;
+};
+
 } // namespace detail
 
 inline bool Combo(const char* label, int* current_item, const char* const items[], int items_count,
                   int popup_max_height_in_items = -1) {
     const UiText::FieldStyle field;
     const detail::ComboArrow arrow = detail::CaptureComboArrow(label, nullptr, ImGuiComboFlags_None);
+    const detail::FrostedComboFill frost(arrow.frame, arrow.rounding);
     const bool changed = ImGui::Combo(label, current_item, items, items_count, popup_max_height_in_items);
     detail::FlipComboArrow(arrow);
     return changed;
@@ -228,6 +255,7 @@ inline bool Combo(const char* label, int* current_item, const char* const items[
 inline bool BeginCombo(const char* label, const char* preview_value, ImGuiComboFlags flags = 0) {
     const UiText::FieldStyle field;
     const detail::ComboArrow arrow = detail::CaptureComboArrow(label, preview_value, flags);
+    const detail::FrostedComboFill frost(arrow.frame, arrow.rounding);
     const bool open = ImGui::BeginCombo(label, preview_value, flags);
     detail::FlipComboArrow(arrow);
     return open;

@@ -299,37 +299,33 @@
 							<div class="icon-button icon-refresh" id="exit-ip-refresh" title="Refresh the shared exit-IP lookup" tab-index="auto"></div>
 						</div>
 						<div class="stat-grid">
-							<div class="stat-line">
-								<div class="stat-tile row-download">
+							<div class="stat-tile row-download">
+								<div class="stat-head">
 									<span class="stat-ico"><span class="stat-ico-glyph icon-download"></span></span>
-									<span class="stat-copy">
-										<span class="stat-label">DOWNLOAD</span>
-										<span class="stat-value v-accent"><span class="v value" id="download-rate">-</span><span class="u unit" id="download-unit"></span></span>
-									</span>
+									<span class="stat-label">DOWNLOAD</span>
 								</div>
-								<div class="stat-tile row-upload">
-									<span class="stat-ico"><span class="stat-ico-glyph icon-upload"></span></span>
-									<span class="stat-copy">
-										<span class="stat-label">UPLOAD</span>
-										<span class="stat-value v-violet"><span class="v value" id="upload-rate">-</span><span class="u unit" id="upload-unit"></span></span>
-									</span>
-								</div>
+								<span class="stat-value v-accent"><span class="v value" id="download-rate">-</span><span class="u unit" id="download-unit"></span></span>
 							</div>
-							<div class="stat-line">
-								<div class="stat-tile row-ping">
+							<div class="stat-tile row-upload">
+								<div class="stat-head">
+									<span class="stat-ico"><span class="stat-ico-glyph icon-upload"></span></span>
+									<span class="stat-label">UPLOAD</span>
+								</div>
+								<span class="stat-value v-violet"><span class="v value" id="upload-rate">-</span><span class="u unit" id="upload-unit"></span></span>
+							</div>
+							<div class="stat-tile row-ping">
+								<div class="stat-head">
 									<span class="stat-ico"><span class="stat-ico-glyph icon-pulse"></span></span>
-									<span class="stat-copy">
-										<span class="stat-label">PING</span>
-										<span class="stat-value"><span class="value" id="rtt">-</span><span class="u unit" id="rtt-unit"></span></span>
-									</span>
+									<span class="stat-label">PING</span>
 								</div>
-								<div class="stat-tile row-uptime">
+								<span class="stat-value"><span class="value" id="rtt">-</span><span class="u unit" id="rtt-unit"></span></span>
+							</div>
+							<div class="stat-tile row-uptime">
+								<div class="stat-head">
 									<span class="stat-ico"><span class="stat-ico-glyph icon-clock"></span></span>
-									<span class="stat-copy">
-										<span class="stat-label">UPTIME</span>
-										<span class="stat-value"><span id="connection-uptime">-</span></span>
-									</span>
+									<span class="stat-label">UPTIME</span>
 								</div>
+								<span class="stat-value"><span id="connection-uptime">-</span></span>
 							</div>
 						</div>
 					</div>

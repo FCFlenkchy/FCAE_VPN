@@ -106,6 +106,17 @@ namespace fcae_paint
     inline void SetSurfaceOpacity(int opacity) { SurfaceOpacity() = opacity < 0 ? 0 : (opacity > 100 ? 100 : opacity); }
     inline ImU32 BlackSurface() { return Cv(0, 0, 0, (SurfaceOpacity() * 255 + 50) / 100); }
 
+    // Optional frosted backdrop for buttons drawn over the wallpaper. The
+    // application installs the painter (it owns the blurred thumbnail); the
+    // default no-op keeps this header self-contained for other users. The
+    // painter returns false when it cannot paint (no wallpaper, or a popup
+    // whose own opaque surface would be covered), and the button then keeps
+    // its opaque body. `surface_tint` is the tint of the glass card the button
+    // sits on, or 0 when it sits straight on the blurred picture.
+    using BackdropBlurFn = bool (*)(ImDrawList*, const Rect&, float, ImU32);
+    inline BackdropBlurFn& BackdropBlur() { static BackdropBlurFn fn = nullptr; return fn; }
+    inline bool& FrostedButtons() { static bool enabled = false; return enabled; }
+
     // ---------------------------------------------------------------------
     // Small helpers
     // ---------------------------------------------------------------------
@@ -303,6 +314,15 @@ namespace fcae_paint
             // Controls are opaque, legible surfaces independent of wallpaper
             // opacity. Distinct hover/pressed fills make interaction visible.
             fill = s.held ? Cv(34, 61, 86) : (s.hovered ? Cv(52, 74, 99) : Cv(38, 54, 76));
+            if (!tint.present && FrostedButtons()) {
+                if (BackdropBlurFn fn = BackdropBlur(); fn && fn(dl, r, round, 0)) {
+                    // Real frosted glass: the host painted the blurred
+                    // backdrop, so the body itself can be translucent instead
+                    // of opaque and let the wallpaper read through.
+                    fill = s.held ? Cv(34, 61, 86, 210)
+                                  : (s.hovered ? Cv(52, 74, 99, 225) : Cv(38, 54, 76, 185));
+                }
+            }
             if (tint.present)
             {
                 // Keep the FCAE surface and bevel, take the meaning from the tint.
