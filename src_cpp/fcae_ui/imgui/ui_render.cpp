@@ -8174,7 +8174,7 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
     const float pill_h = compact ? 19.0f * u : 21.0f * u;
     const float pill_gap = compact ? 3.0f * u : 4.0f * u;
     const float ip_row_h = std::max(flag_size, pill_h * 2.0f + pill_gap);
-    const float refresh_size = compact ? 28.0f * u : 30.0f * u;
+    const float refresh_size = compact ? 20.0f * u : 22.0f * u;
     const float tile_gap = compact ? 5.0f * u : 9.0f * u;
     // One extra small line holds the cumulative total under each rate.
     const float tile_h = compact ? 72.0f * u : (single_row ? 74.0f * u : 76.0f * u);
@@ -8284,7 +8284,36 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
             IM_COL32(127, 146, 173, 255), key);
         ImGui::PopFont();
         const float addr_x = pmin.x + 9.0f * u + key_w + 6.0f * u;
-        const float avail_w = std::max(1.0f, pmax.x - 9.0f * u - addr_x);
+        // Country code badge, right-aligned inside the IPv4 pill: the country
+        // belongs to the whole row, and the IPv4 address is short enough to
+        // leave room for it without stealing space from the long IPv6 line.
+        const bool show_cc = row == 0 && country_code;
+        float cc_w = 0.0f;
+        if (show_cc) {
+            ImGui::PushFont(nullptr, 7.5f * u);
+            cc_w = ImGui::CalcTextSize(cc_text).x + 10.0f * u;
+            ImGui::PopFont();
+        }
+        const float chip_right = pmax.x - 6.0f * u;
+        const float chip_left = chip_right - cc_w;
+        if (show_cc) {
+            const float chip_h = std::max(12.0f * u, pill_h - 7.0f * u);
+            const float chip_y = pmin.y + (pill_h - chip_h) * 0.5f;
+            const ImVec2 cmin(chip_left, chip_y);
+            const ImVec2 cmax(chip_right, chip_y + chip_h);
+            const float cr = std::min(6.0f * u, chip_h * 0.5f);
+            draw->AddRectFilled(cmin, cmax, IM_COL32(34, 190, 214, 58), cr);
+            draw->AddRectFilled(cmin, cmax, IM_COL32(255, 255, 255, 18), cr);
+            draw->AddRect(cmin, cmax, IM_COL32(255, 255, 255, 64), cr, 0, 1.0f);
+            ImGui::PushFont(nullptr, 7.5f * u);
+            const ImVec2 cs = ImGui::CalcTextSize(cc_text);
+            draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
+                ImVec2((cmin.x + cmax.x - cs.x) * 0.5f, (cmin.y + cmax.y - cs.y) * 0.5f),
+                IM_COL32(240, 249, 255, 255), cc_text);
+            ImGui::PopFont();
+        }
+        const float avail_w = std::max(1.0f,
+            (show_cc ? chip_left - 5.0f * u : pmax.x - 9.0f * u) - addr_x);
         ImFont* const code_font = UiText::code_font();
         auto measure = [&](const std::string& text, float size) {
             return code_font->CalcTextSizeA(size, FLT_MAX, 0.0f, text.c_str()).x;
