@@ -8005,10 +8005,18 @@ bool ui_tray_action_pending() {
 /// 30% see-through. With "Background: None" it is that background.
 static void home_panel_background(const ImVec2& min, const ImVec2& max, float rounding = 10.0f,
                                   bool key_card = false) {
-    // The frosted slice goes down first, then the translucent glass fill over
-    // it (home_panel_fill owns the opacity recipe and the 65 % key-card floor).
-    home_glass_backdrop(ImGui::GetWindowDrawList(), min, max, rounding);
-    ImGui::GetWindowDrawList()->AddRectFilled(min, max, home_panel_fill(key_card), rounding);
+    // Frosted slice, translucent glass fill, white veil, hairline and a
+    // specular top edge (home_panel_fill owns the opacity recipe).
+    ImDrawList* const draw = ImGui::GetWindowDrawList();
+    home_glass_backdrop(draw, min, max, rounding);
+    draw->AddRectFilled(min, max, home_panel_fill(key_card), rounding);
+    draw->AddRectFilled(min, max, IM_COL32(255, 255, 255, 7), rounding);
+    draw->AddRect(min, max, IM_COL32(255, 255, 255, 30), rounding, 0, 1.0f);
+    if (rounding > 0.0f) {
+        draw->AddLine(ImVec2(min.x + rounding, min.y + 1.5f),
+                      ImVec2(max.x - rounding, min.y + 1.5f),
+                      IM_COL32(255, 255, 255, 24), 1.0f);
+    }
 }
 /// The room a Home panel leaves around what it holds.
 static float home_panel_padding() {
@@ -8168,7 +8176,8 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
     const float ip_row_h = std::max(flag_size, pill_h * 2.0f + pill_gap);
     const float refresh_size = compact ? 28.0f * u : 30.0f * u;
     const float tile_gap = compact ? 5.0f * u : 9.0f * u;
-    const float tile_h = compact ? 60.0f * u : 62.0f * u;
+    // One extra small line holds the cumulative total under each rate.
+    const float tile_h = compact ? 72.0f * u : (single_row ? 74.0f * u : 76.0f * u);
     const float inner_w = std::max(1.0f, width - pad_x * 2.0f);
     const float grid_gap = 18.0f * u;
     const int tile_cols = two_col ? 2 : 4;
@@ -8198,42 +8207,52 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
     const float card_radius = compact ? 22.0f * u : 24.0f * u;
     const ImVec2 card_max(card_min.x + width, card_min.y + card_h);
 
-    // Flat glass body: the blurred wallpaper slice (when enabled), one
-    // translucent navy fill and a single hairline. The 65 % key-card floor
-    // keeps the live readings legible on bright sky without a glow.
+    // Frosted glass body: blurred wallpaper, translucent navy tint, a soft
+    // white veil, hairline rim and a specular top edge -- the iPhone-style
+    // glass family. The 65 % key-card floor keeps live readings legible.
     const ImU32 card_fill = home_panel_fill(true);
     home_glass_backdrop(draw, card_min, card_max, card_radius);
     draw->AddRectFilled(card_min, card_max, card_fill, card_radius);
-    draw->AddRect(card_min, card_max, IM_COL32(255, 255, 255, 30), card_radius, 0, 1.0f);
+    draw->AddRectFilled(card_min, card_max, IM_COL32(255, 255, 255, 8), card_radius);
+    draw->AddRect(card_min, card_max, IM_COL32(255, 255, 255, 40), card_radius, 0, 1.0f);
+    draw->AddLine(ImVec2(card_min.x + card_radius, card_min.y + 1.5f),
+                  ImVec2(card_max.x - card_radius, card_min.y + 1.5f),
+                  IM_COL32(255, 255, 255, 34), 1.0f);
 
     // --- exit flag + IPv4 / IPv6 pills + refresh -------------------------
     const ImVec2 ip_origin(card_min.x + pad_x,
         card_min.y + pad_y + (single_row ? (content_h - ip_row_h) * 0.5f : 0.0f));
     const ImVec2 flag_min = ip_origin;
     const ImVec2 flag_max(flag_min.x + flag_size, flag_min.y + flag_size);
-    // One flat accent tile for the exit flag, no halo or gradient wash.
-    draw->AddRectFilled(flag_min, flag_max, IM_COL32(34, 190, 214, 255), flag_radius);
-    draw->AddRect(flag_min, flag_max, IM_COL32(255, 255, 255, 46), flag_radius, 0, 1.0f);
+    // Glass flag tile: the blurred picture, a cool cyan-tinted translucent
+    // fill, white veil, hairline rim and top specular line -- no solid slab.
+    home_glass_backdrop(draw, flag_min, flag_max, flag_radius);
+    draw->AddRectFilled(flag_min, flag_max, IM_COL32(34, 190, 214, 84), flag_radius);
+    draw->AddRectFilled(flag_min, flag_max, IM_COL32(255, 255, 255, 22), flag_radius);
+    draw->AddRect(flag_min, flag_max, IM_COL32(255, 255, 255, 88), flag_radius, 0, 1.0f);
+    draw->AddLine(ImVec2(flag_min.x + flag_radius, flag_min.y + 1.5f),
+                  ImVec2(flag_max.x - flag_radius, flag_min.y + 1.5f),
+                  IM_COL32(255, 255, 255, 70), 1.0f);
     ImFontBaked* const baked_font = ImGui::GetFontBaked();
     const bool flag_supported = !flag.empty() && (flag_code
         ? baked_font->FindGlyphNoFallback((ImWchar)flag_code)
         : baked_font->FindGlyphNoFallback((ImWchar)0x2754));
     if (flag_supported) {
-        ImGui::PushFont(nullptr, flag_size * 0.42f);
+        ImGui::PushFont(nullptr, flag_size * 0.56f);
         const ImVec2 fs = ImGui::CalcTextSize(flag.c_str());
         draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
             ImVec2(flag_min.x + (flag_size - fs.x) * 0.5f,
                    flag_min.y + (flag_size - fs.y) * 0.5f),
-            IM_COL32(4, 18, 38, 255), flag.c_str());
+            IM_COL32(246, 251, 255, 255), flag.c_str());
         ImGui::PopFont();
     } else {
         const char* fallback = country_code ? cc_text : "-";
-        ImGui::PushFont(nullptr, flag_size * 0.34f);
+        ImGui::PushFont(nullptr, flag_size * 0.36f);
         const ImVec2 fs = ImGui::CalcTextSize(fallback);
         draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
             ImVec2(flag_min.x + (flag_size - fs.x) * 0.5f,
                    flag_min.y + (flag_size - fs.y) * 0.5f),
-            IM_COL32(4, 18, 38, 255), fallback);
+            IM_COL32(246, 251, 255, 255), fallback);
         ImGui::PopFont();
     }
 
@@ -8248,10 +8267,15 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
         const ImVec2 pmin(lines_x, y);
         const ImVec2 pmax(lines_x + lines_w, y + pill_h);
         const float radius = pill_h * 0.5f;
-        // Flat pills inside the card: a quiet translucent fill and hairline,
-        // no second blur layer under them.
-        draw->AddRectFilled(pmin, pmax, IM_COL32(255, 255, 255, 7), radius);
-        draw->AddRect(pmin, pmax, IM_COL32(255, 255, 255, 22), radius, 0, 1.0f);
+        // Frosted address pills: the same deeper glass layer as the tiles,
+        // so the IPs read as floating capsules over the card.
+        home_glass_backdrop(draw, pmin, pmax, radius);
+        draw->AddRectFilled(pmin, pmax, card_fill, radius);
+        draw->AddRectFilled(pmin, pmax, IM_COL32(255, 255, 255, 16), radius);
+        draw->AddRect(pmin, pmax, IM_COL32(255, 255, 255, 36), radius, 0, 1.0f);
+        draw->AddLine(ImVec2(pmin.x + radius, pmin.y + 1.2f),
+                      ImVec2(pmax.x - radius, pmin.y + 1.2f),
+                      IM_COL32(255, 255, 255, 28), 1.0f);
         draw->PushClipRect(pmin, pmax, true);
         ImGui::PushFont(nullptr, key_size);
         const float key_w = ImGui::CalcTextSize(key).x;
@@ -8322,6 +8346,11 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
     char dl_fmt[32], ul_fmt[32];
     fmt_rate(dl_fmt, sizeof(dl_fmt), (uint64_t)std::llround(anim_rx));
     fmt_rate(ul_fmt, sizeof(ul_fmt), (uint64_t)std::llround(anim_tx));
+    char dl_total_qty[32], ul_total_qty[32], dl_total[48], ul_total[48];
+    fmt_bytes(dl_total_qty, sizeof(dl_total_qty), telem.total_rx);
+    fmt_bytes(ul_total_qty, sizeof(ul_total_qty), telem.total_tx);
+    snprintf(dl_total, sizeof(dl_total), "Total %s", dl_total_qty);
+    snprintf(ul_total, sizeof(ul_total), "Total %s", ul_total_qty);
     auto split_quantity = [](char* text, char* value, size_t value_len,
                              char* unit, size_t unit_len) {
         char* space = std::strchr(text, ' ');
@@ -8405,8 +8434,8 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
     };
 
     auto draw_tile = [&](int index, const char* label, const char* value,
-                         const char* unit, ImU32 accent, ImU32 value_col,
-                         MetricGlyph glyph) {
+                         const char* unit, const char* total, ImU32 accent,
+                         ImU32 value_col, MetricGlyph glyph) {
         const int col = index % tile_cols;
         const int row = index / tile_cols;
         const ImVec2 tmin(grid_x + (float)col * (tile_w + tile_gap),
@@ -8419,13 +8448,21 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
         const float hover_target = hovered ? 1.0f : 0.0f;
         hover += (hover_target - hover) * (1.0f - std::exp(-dt * 15.0f));
         if (std::fabs(hover) < 0.002f) hover = 0.0f;
-        // Flat tile: one quiet translucent fill and one hairline. The accent
-        // stays on the glyph, so the row reads calmly instead of as four
-        // glowing boxes.
+        // Frosted tile: the blurred wallpaper, the card's navy tint, a soft
+        // white veil, hairline rim and specular top edge -- the same glass
+        // recipe as the card, one layer deeper. Hover brightens the veil and
+        // rim a little instead of moving the tile.
+        home_glass_backdrop(draw, tmin, tmax, radius);
+        draw->AddRectFilled(tmin, tmax, card_fill, radius);
         draw->AddRectFilled(tmin, tmax,
-            IM_COL32(255, 255, 255, 8 + (int)std::lround(5.0f * hover)), radius);
+            IM_COL32(255, 255, 255, 11 + (int)std::lround(6.0f * hover)), radius);
+        if (hover > 0.01f)
+            draw->AddRectFilled(tmin, tmax, with_alpha(accent, (int)std::lround(14.0f * hover)), radius);
         draw->AddRect(tmin, tmax,
-            IM_COL32(255, 255, 255, 20 + (int)std::lround(16.0f * hover)), radius, 0, 1.0f);
+            IM_COL32(255, 255, 255, 30 + (int)std::lround(22.0f * hover)), radius, 0, 1.0f);
+        draw->AddLine(ImVec2(tmin.x + radius, tmin.y + 1.2f),
+                      ImVec2(tmax.x - radius, tmin.y + 1.2f),
+                      IM_COL32(255, 255, 255, 24), 1.0f);
         draw->PushClipRect(tmin, tmax, true);
         const ImU32 glyph_col = accent;
         const ImU32 label_col = IM_COL32(128, 144, 168, 255);
@@ -8449,11 +8486,19 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
             draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
                 ImVec2(tmin.x + 6.0f * u, value_y), value_col, value);
             ImGui::PopFont();
+            float line_y = value_y + value_h + 1.0f * u;
             if (unit && unit[0]) {
                 ImGui::PushFont(nullptr, 8.5f * u);
+                const float uh = ImGui::GetFontSize();
                 draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
-                    ImVec2(tmin.x + 6.0f * u, value_y + value_h + 1.0f * u),
-                    unit_col, unit);
+                    ImVec2(tmin.x + 6.0f * u, line_y), unit_col, unit);
+                ImGui::PopFont();
+                line_y += uh + 0.5f * u;
+            }
+            if (total && total[0]) {
+                ImGui::PushFont(nullptr, 7.5f * u);
+                draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
+                    ImVec2(tmin.x + 6.0f * u, line_y), unit_col, total);
                 ImGui::PopFont();
             }
         } else if (single_row) {
@@ -8472,7 +8517,11 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
             ImGui::PushFont(nullptr, 17.0f * u);
             const float value_h = ImGui::GetFontSize();
             ImGui::PopFont();
-            const float block_h = label_h + 3.0f * u + value_h;
+            ImGui::PushFont(nullptr, 8.5f * u);
+            const float total_h = (total && total[0]) ? ImGui::GetFontSize() : 0.0f;
+            ImGui::PopFont();
+            const float block_h = label_h + 3.0f * u + value_h
+                + ((total && total[0]) ? 1.0f * u + total_h : 0.0f);
             const float top = tmin.y + (tile_h - block_h) * 0.5f;
             ImGui::PushFont(nullptr, 9.0f * u);
             draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(copy_x, top),
@@ -8490,6 +8539,12 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
                 draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
                     ImVec2(copy_x + value_w + 4.0f * u, value_y + 17.0f * u - us),
                     unit_col, unit);
+                ImGui::PopFont();
+            }
+            if (total && total[0]) {
+                ImGui::PushFont(nullptr, 8.5f * u);
+                draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
+                    ImVec2(copy_x, value_y + value_h + 1.0f * u), unit_col, total);
                 ImGui::PopFont();
             }
         } else {
@@ -8510,6 +8565,7 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
             const float value_y = iy + ico_size + 5.0f * u;
             ImGui::PushFont(nullptr, 18.0f * u);
             const float value_w = ImGui::CalcTextSize(value).x;
+            const float value_h = ImGui::GetFontSize();
             draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(ix, value_y),
                           value_col, value);
             ImGui::PopFont();
@@ -8519,6 +8575,12 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
                 draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
                     ImVec2(ix + value_w + 4.0f * u, value_y + 18.0f * u - us),
                     unit_col, unit);
+                ImGui::PopFont();
+            }
+            if (total && total[0]) {
+                ImGui::PushFont(nullptr, 8.5f * u);
+                draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
+                    ImVec2(ix, value_y + value_h + 1.0f * u), unit_col, total);
                 ImGui::PopFont();
             }
         }
@@ -8531,13 +8593,13 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
                                       : (rtt_live ? value_live : dim);
     const ImU32 uptime_col = telem.state == FCAE_STATE_CONNECTED ? value_live : dim;
     const ImU32 rate_col = telem.state == FCAE_STATE_CONNECTED ? value_live : dim;
-    draw_tile(0, "DOWNLOAD", dl_value, dl_unit,
+    draw_tile(0, "DOWNLOAD", dl_value, dl_unit, dl_total,
               IM_COL32(56, 189, 248, 255), rate_col, MetricGlyph::Download);
-    draw_tile(1, "UPLOAD", ul_value, ul_unit,
+    draw_tile(1, "UPLOAD", ul_value, ul_unit, ul_total,
               IM_COL32(167, 139, 250, 255), rate_col, MetricGlyph::Upload);
-    draw_tile(2, "PING", ping_value, ping_unit,
+    draw_tile(2, "PING", ping_value, ping_unit, nullptr,
               IM_COL32(52, 211, 153, 255), ping_col, MetricGlyph::Ping);
-    draw_tile(3, "UPTIME", uptime_value, "",
+    draw_tile(3, "UPTIME", uptime_value, "", nullptr,
               IM_COL32(148, 163, 184, 255), uptime_col, MetricGlyph::Uptime);
 
     // The refresh control is a real ImGui button at the right edge of the
