@@ -232,7 +232,9 @@ where
             // Everything answered: an answer with neither family is a failure
             // the retry backoff should see, not a successful empty card.
             if info.ip4.is_empty() && info.ip6.is_empty() {
-                return Err(ExitIpError::Request);
+                return Err(ExitIpError::Request(
+                    "no address family returned an answer".to_string(),
+                ));
             }
             return Ok(info);
         }
