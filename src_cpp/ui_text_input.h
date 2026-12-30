@@ -275,10 +275,9 @@ inline ImVec2 CornerMarkPos(const ImVec2& bounds_min, const ImVec2& bounds_max, 
     return ImVec2(std::max(bounds_min.x, bounds_max.x - inset - size),
                   bounds_min.y + std::max(0.0f, ((bounds_max.y - bounds_min.y) - size) * 0.5f));
 }
-/// Two sheets of paper, one behind the other: the copy mark, drawn the way the
-/// RmlUi page's `.log-copy-mark` is drawn (two rounded outlines, no glyph), so
-/// the same affordance looks the same on both layers. Hairlines, not a filled
-/// shape: it sits inside text, and a solid mark there reads as a character.
+/// Two sheets of paper, one behind the other: the copy mark, drawn as two
+/// rounded outlines with no glyph. Hairlines, not a filled shape: it sits
+/// inside text, and a solid mark there reads as a character.
 inline void DrawCopyMark(ImDrawList* draw, const ImVec2& pos, float size, ImU32 colour) {
     if (!draw || size <= 2.0f) return;
     const float sheet = size * 0.72f, offset = size * 0.22f;
@@ -299,10 +298,9 @@ inline void DrawCopyTick(ImDrawList* draw, const ImVec2& pos, float size, ImU32 
 
 /// Whether the pointer is a finger rather than a mouse on this frame.
 ///
-/// RmlUi does not tell its elements that a press came from a touch at all (it
-/// converts one to a left mouse press), and Dear ImGui says so only on the
-/// frame of the press. Both of the marks below therefore ask this, which also
-/// treats the platforms whose only pointer is a finger as one.
+/// Dear ImGui says a press came from a touch only on the frame of the press.
+/// Both of the marks below therefore ask this, which also treats the platforms
+/// whose only pointer is a finger as one.
 inline bool PointerIsTouch() {
     const ImGuiIO& io = ImGui::GetIO();
 #if defined(ANDROID) || defined(FCAE_IOS)

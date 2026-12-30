@@ -1,8 +1,8 @@
 #pragma once
 // The fonts of the UI.
 //
-// The text is set in Roboto Medium. Dear ImGui's own font, which a frontend
-// gets when it adds none, is a programmer's monospace with the characters of
+// The text is set in Roboto Medium. Dear ImGui's own font, which it uses when
+// no font is added, is a programmer's monospace with the characters of
 // Western European languages only: it draws "…", "—" and every Cyrillic or
 // Greek letter as "?".
 //
@@ -11,8 +11,8 @@
 // letters as code points of their own, which is what ui_bidi.h joins the
 // letters with.
 //
-// The build embeds all three, so both layers draw from the same font files and no font
-// file is looked for at run time: Roboto from the Dear ImGui sources this
+// The build embeds all three, so no font file is looked for at run time:
+// Roboto from the Dear ImGui sources this
 // project already compiles (misc/fonts), Vazirmatn from
 // src_cpp/fonts/vazirmatn.
 //
@@ -80,7 +80,7 @@ inline void ui_add_fonts(const ImFontConfig& sized) {
     add(korean_data.data(), (unsigned int)korean_data.size(), cjk);
     add(hebrew_data.data(), (unsigned int)hebrew_data.size(), cjk);
     add(scripts_data.data(), (unsigned int)scripts_data.size(), cjk);
-    // The same embedded code font used by RmlUi's code and log views.
+    // The embedded code font used by code and log views.
     ImFontConfig code = sized;
     code.FontDataOwnedByAtlas = false;
     add(kUiCodeFontTtf, kUiCodeFontTtfSize, code);

@@ -48,76 +48,6 @@
 #include "ui_render.h"
 #include "fcae_logo.h"
 #include "ui_font.h"
-#include "fcae_ui_layer.h"
-#if FCAE_RMLUI_COMPILED
-#include <RmlUi/Core.h>
-#endif
-
-#if FCAE_RMLUI_COMPILED
-static std::string rml_clipboard;
-static void rml_copy(const char* text) { NSPasteboard* p=[NSPasteboard generalPasteboard];[p clearContents];[p setString:[NSString stringWithUTF8String:text?text:""] forType:NSPasteboardTypeString]; }
-static const char* rml_paste() { NSString* value=[[NSPasteboard generalPasteboard] stringForType:NSPasteboardTypeString];rml_clipboard=value ? value.UTF8String : "";return rml_clipboard.c_str(); }
-static Rml::Input::KeyIdentifier rml_key(NSEvent* event) {
-    using namespace Rml::Input;
-    switch(event.keyCode) {
-        case 51:return KI_BACK;case 48:return KI_TAB;case 36:case 76:return KI_RETURN;case 53:return KI_ESCAPE;
-        case 117:return KI_DELETE;case 123:return KI_LEFT;case 124:return KI_RIGHT;case 125:return KI_DOWN;case 126:return KI_UP;
-        case 115:return KI_HOME;case 119:return KI_END;case 116:return KI_PRIOR;case 121:return KI_NEXT;case 49:return KI_SPACE;
-    }
-    NSString* chars=event.charactersIgnoringModifiers;
-    if(chars.length) { unichar ch=[chars characterAtIndex:0];if(ch>='a'&&ch<='z')return static_cast<KeyIdentifier>(KI_A+ch-'a');
-        if(ch>='A'&&ch<='Z')return static_cast<KeyIdentifier>(KI_A+ch-'A');
-        if(ch>='0'&&ch<='9')return static_cast<KeyIdentifier>(KI_0+ch-'0'); }
-    return KI_UNKNOWN;
-}
-static int rml_modifiers(NSEventModifierFlags f) {
-    return ((f & NSEventModifierFlagShift)?Rml::Input::KM_SHIFT:0) |
-        ((f & (NSEventModifierFlagControl|NSEventModifierFlagCommand))?Rml::Input::KM_CTRL:0) |
-        ((f & NSEventModifierFlagOption)?Rml::Input::KM_ALT:0);
-}
-// AppKit events arrive in view points. RmlUi's context and input use the
-// drawable's physical pixels; convert once, including the flipped y axis.
-static Rml::Vector2f rml_mouse_position(NSEvent* event, MTKView* view) {
-    NSPoint point = [view convertPoint:event.locationInWindow fromView:nil];
-    point = [view convertPointToBacking:point];
-    return Rml::Vector2f(float(point.x), float(view.drawableSize.height - point.y));
-}
-
-static bool rml_event(NSEvent* event,MTKView* view) {
-    auto* c=fcae_rmlui::Context(); if(!c || event.window!=view.window)return false;
-    const int mods=rml_modifiers(event.modifierFlags);
-    switch(event.type) {
-        case NSEventTypeMouseMoved:case NSEventTypeLeftMouseDragged:case NSEventTypeRightMouseDragged:case NSEventTypeOtherMouseDragged: {
-            const Rml::Vector2f p=rml_mouse_position(event,view);
-            c->ProcessMouseMove(int(p.x),int(p.y),mods);return true; }
-        case NSEventTypeLeftMouseDown:case NSEventTypeLeftMouseUp:case NSEventTypeRightMouseDown:case NSEventTypeRightMouseUp:
-        case NSEventTypeOtherMouseDown:case NSEventTypeOtherMouseUp: {
-            const Rml::Vector2f p=rml_mouse_position(event,view);c->ProcessMouseMove(int(p.x),int(p.y),mods);
-            int button=(event.type==NSEventTypeRightMouseDown||event.type==NSEventTypeRightMouseUp)?1:(event.buttonNumber==2?2:0);
-            if(event.type==NSEventTypeLeftMouseDown||event.type==NSEventTypeRightMouseDown||event.type==NSEventTypeOtherMouseDown)c->ProcessMouseButtonDown(button,mods);
-            else c->ProcessMouseButtonUp(button,mods);return true; }
-        case NSEventTypeScrollWheel:c->ProcessMouseWheel(Rml::Vector2f(-event.scrollingDeltaX/10.f,-event.scrollingDeltaY/10.f),mods);return true;
-        case NSEventTypeKeyDown:case NSEventTypeKeyUp: {
-            // Preserve system shortcuts, especially Cmd+Q and Cmd+H.
-            if ((event.modifierFlags & NSEventModifierFlagCommand) && (event.keyCode==12 || event.keyCode==4)) return false;
-            auto key=rml_key(event);if(key!=Rml::Input::KI_UNKNOWN) {
-                if(event.type==NSEventTypeKeyDown) {
-                    c->ProcessKeyDown(key,mods);
-                    // RmlUi's multiline widget treats Return as a no-op and
-                    // only inserts a line break through Textinput. AppKit
-                    // reports Return as the insertNewline: command, which the
-                    // empty doCommandBySelector: below ignores, so inject it.
-                    if(key==Rml::Input::KI_RETURN)c->ProcessTextInput("\n");
-                } else c->ProcessKeyUp(key,mods);
-            }
-            // Deliver the event to AppKit's text input responder as well. Its
-            // committed text is forwarded from ImGui's input queue each frame,
-            // preserving keyboard layouts and composed text without doubling it.
-            return false; }
-        default:return false;
-    }
-}
-#endif
 
 // The designed window size, in AppKit points: larger than the original
 // 1024x700, which was cramped once the settings pages and the log tail were both
@@ -344,9 +274,6 @@ static id g_eventMonitor = nil;
     g_eventMonitor = [[NSEvent addLocalMonitorForEventsMatchingMask:mask
                                                            handler:^NSEvent*(NSEvent* event) {
         delegate.lastEventTime = [delegate now];
-#if FCAE_RMLUI_COMPILED
-        if (fcae_ui_layer::UsingRmlUi() && rml_event(event,delegate.view)) { ui_request_redraw(); return nil; }
-#endif
         return event;
     }] retain];
 }
@@ -491,42 +418,8 @@ static id g_eventMonitor = nil;
     id<MTLCommandBuffer> commandBuffer = [self.commandQueue commandBuffer];
     if (drawable == nil || pass == nil || commandBuffer == nil) return NO;
 
-#if FCAE_RMLUI_COMPILED
-    const int rml_physical_w=std::max(1,(int)self.view.drawableSize.width);
-    const int rml_physical_h=std::max(1,(int)self.view.drawableSize.height);
-    const float rml_dp_ratio=(float)(self.view.drawableSize.width/std::max(1.0, self.view.bounds.size.width));
-    if(ui_runtime_ready()) {
-        const bool want=fcae_ui_layer::FromSettings()==fcae_ui_layer::kRmlUi;
-        if(want!=fcae_ui_layer::UsingRmlUi()) {
-            if(want) {
-                fcae_rmlui::RendererSetMetalDevice((__bridge void*)self.device);
-                fcae_rmlui::SetClipboardWriter(rml_copy);fcae_rmlui::SetClipboardReader(rml_paste);
-                NSString* directory=[[[NSBundle mainBundle] executablePath].stringByDeletingLastPathComponent stringByAppendingPathComponent:@"fcae_ui"];
-                if(!fcae_ui_layer::InitialiseRmlUi(directory.UTF8String,rml_physical_w,rml_physical_h)) {
-                    g_app.add_log(FCAE_LOG_ERROR,fcae_ui_layer::LastError());g_app.ui_layer=0;ui_save_config();
-                }
-            } else fcae_ui_layer::ShutdownRmlUi();
-        }
-    }
-#endif
     pass.colorAttachments[0].clearColor = MTLClearColorMake(0.05, 0.05, 0.08, 1.0);
     id<MTLRenderCommandEncoder> encoder = [commandBuffer renderCommandEncoderWithDescriptor:pass];
-#if FCAE_RMLUI_COMPILED
-    if(fcae_ui_layer::UsingRmlUi()) {
-        for (const ImGuiInputEvent& input : GImGui->InputEventsQueue)
-            if (input.Type==ImGuiInputEventType_Text &&
-                (input.Text.Char>=32 || input.Text.Char=='\n' || input.Text.Char=='\r'))
-                fcae_rmlui::Context()->ProcessTextInput(static_cast<Rml::Character>(input.Text.Char));
-        ImGui::GetIO().ClearEventsQueue();
-        fcae_rmlui::Context()->SetDensityIndependentPixelRatio(rml_dp_ratio);
-        fcae_rmlui::Context()->SetDimensions({rml_physical_w,rml_physical_h});
-        // Geometry is already in drawable pixels; do not multiply it by the
-        // display scale a second time in the Metal renderer.
-        fcae_rmlui::RendererSetPixelScale(1.0f);
-        fcae_rmlui::RendererSetMetalEncoder((__bridge void*)encoder,rml_physical_w,rml_physical_h);
-        fcae_ui_layer::RenderRmlUiFrame(1.0/60.0,rml_physical_w,rml_physical_h);
-    } else
-#endif
     {
         ImGui_ImplMetal_NewFrame(pass);ImGui_ImplOSX_NewFrame(self.view);ImGui::NewFrame();ui_frame();ImGui::Render();
         ImGui_ImplMetal_RenderDrawData(ImGui::GetDrawData(), commandBuffer, encoder);
@@ -593,9 +486,6 @@ static id g_eventMonitor = nil;
         }
     }
 
-#if FCAE_RMLUI_COMPILED
-    fcae_ui_layer::ShutdownRmlUi();
-#endif
     ui_shutdown();
     ImGui_ImplOSX_Shutdown();
     ImGui_ImplMetal_Shutdown();

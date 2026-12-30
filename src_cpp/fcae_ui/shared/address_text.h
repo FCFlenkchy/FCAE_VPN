@@ -7,7 +7,7 @@ namespace AddressText {
 /// beside the flag and refresh control on a phone card. Abbreviate it the way
 /// the design does ("2a02:6b8:…:9f21"): first two groups, an ellipsis, last
 /// group. Short addresses and anything that is not colon-separated are kept
-/// whole. Shared by both UI layers so the two show the same address.
+/// whole.
 inline std::string shorten_ipv6(const std::string& address) {
     if (address.size() <= 24) return address;
     const std::size_t first = address.find(':');

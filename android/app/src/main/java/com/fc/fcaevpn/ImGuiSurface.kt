@@ -123,8 +123,8 @@ class ImGuiSurface(context: Context) : GLSurfaceView(context), GLSurfaceView.Ren
             ImGuiBridge.nativeRelease()
             freshUiSession = false
         }
-        // The RmlUi pages and theme are compiled into the native library, so
-        // there is nothing to stage from APK assets before initialisation.
+        // The UI assets are compiled into the native library, so there is
+        // nothing to stage from APK assets before initialisation.
         ImGuiBridge.nativeSurface(context.filesDir.absolutePath, resources.displayMetrics.density,
             ViewConfiguration.get(context).scaledTouchSlop.toFloat())
         ImGuiBridge.nativeResize(width.coerceAtLeast(1), height.coerceAtLeast(1))

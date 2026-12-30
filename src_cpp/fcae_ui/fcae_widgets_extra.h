@@ -686,7 +686,7 @@ enum class DialHit { None, Top, Bottom };
 /// tunnel (start / stop), and a hairline across the middle says so. It used to
 /// be a disc with a button under it, which made the tunnel look like a footnote
 /// to the connect decision -- two rectangles for what the page draws as one
-/// control in RmlUi. Here the circle *is* the control: one shape, one accent,
+/// control. Here the circle *is* the control: one shape, one accent,
 /// two halves that answer the two halves of the same question.
 struct DialStyle
 {

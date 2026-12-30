@@ -105,8 +105,8 @@ inline void ui_apply_style(float base_font_size) {
     // transparent whenever the background picture is on, so an opaque track
     // was the only thing that showed -- a dark strip with square corners down
     // the side of the page, with the rounded grab inside it, which read as a
-    // scrollbar that was not rounded. The RmlUi theme leaves the track
-    // transparent for the same reason.
+    // scrollbar that was not rounded. The theme leaves the track transparent
+    // for the same reason.
     colors[ImGuiCol_ScrollbarBg]          = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
     colors[ImGuiCol_ScrollbarGrab]        = c(fcae_paint::Cv(255, 255, 255, 72));
     colors[ImGuiCol_ScrollbarGrabHovered] = c(fcae_paint::Cv(255, 255, 255, 120));

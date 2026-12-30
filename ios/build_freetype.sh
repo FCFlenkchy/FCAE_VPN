@@ -1,11 +1,12 @@
 #!/bin/sh
 # Build the same pinned FreeType release used by the CMake frontend for the
-# iOS application. This runs before Xcode compiles RmlUi, in DerivedData only.
+# iOS application (imgui_freetype.cpp). Runs before Xcode compiles the app, in
+# DerivedData only.
 set -eu
 version=2.13.3
 sha=0550350666d427c74daeb85d5ac7bb353acba5f76956395995311a9c6f063289
-base=${FCAE_RML_FREETYPE_DIR:-}
-if [ -z "$base" ]; then base="${DERIVED_FILE_DIR:?}/rml-freetype"; fi
+base=${FCAE_FREETYPE_DIR:-}
+if [ -z "$base" ]; then base="${DERIVED_FILE_DIR:?}/freetype"; fi
 archive="$base/freetype.tar.xz"
 source="$base/freetype-$version"
 mkdir -p "$base"

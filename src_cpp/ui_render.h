@@ -67,9 +67,7 @@ inline bool start(const std::vector<Config>& jobs, uint32_t workers) {
 }
 } // namespace fcae_core_test
 
-// The protocol list Home shows, and the choice behind it. Declared here -- and
-// defined in ui_render.cpp -- because the RmlUi page draws the same list: the
-// two layers must name a session the same way, so they read one list, not two.
+// The protocol list Home shows, and the choice behind it.
 /// One entry in the log ring: the level the producer asked for, the text
 /// exactly as pushed (prefixes and all), and the wall-clock time it arrived.
 /// Producers supply neither a timestamp nor a source, so both are derived
@@ -87,10 +85,6 @@ struct TransportLabels
     std::vector<const char*> pointers;
 };
 void transport_labels(TransportLabels& labels, bool visual_order = true);
-/// The same list, memoised until a saved config changes. Read-only callers
-/// (the RmlUi page) should use this: building the list costs allocations and
-/// RTL shaping, and the page asks for it several times a frame.
-const TransportLabels& transport_labels_cached(bool visual_order = true);
 bool transport_is_core(int transport);
 int current_transport();
 void apply_transport(int transport);
@@ -151,9 +145,7 @@ struct AppState {
     std::vector<std::string> background_images;
     std::string background_image;
     // How far the artwork is pushed down towards the interface's own black, 0
-    // (as drawn) to 100 (almost black). One number, read by both render layers:
-    // the Dear ImGui layer tints the picture, the RmlUi layer sizes the scrim
-    // over it, so the two interfaces darken by the same amount.
+    // (as drawn) to 100 (almost black).
     int background_dim = 62;
     // Opacity of black UI surfaces, independent of the wallpaper dimmer.
     int ui_background_opacity = 72;
@@ -251,10 +243,6 @@ struct AppState {
     int ios_app_draft_mode = 0;
     std::vector<std::string> ios_app_draft_ids;
     bool lan_sharing     = false;
-    // Which rendering layer draws the interface: 0 = the Dear ImGui pages in
-    // this file, 1 = the RmlUi documents in fcae_ui/rml. Read once at startup
-    // (the host picks its loop from it) and changed from either interface.
-    int  ui_layer        = 0;
     int  scan_mode       = 0;
     int  ip_version      = 4;
     bool quick_reconnect = false;
@@ -483,9 +471,6 @@ struct AppState {
     std::deque<LogLine> logs;
     int  max_logs    = 200;
     bool auto_scroll = true;
-    bool purple_wash = true; // the violet aurora wash along the page edges
-    bool portal_bloom = true; // the radial bloom around the connect portal (design: portal-glow)
-    bool high_contrast = false; // stronger hairlines and dimmed text (design: high-contrast outlines)
     uint64_t logs_revision = 0; // guarded by logs_mutex, including ring eviction
     size_t logs_bytes = 0;
     std::atomic<bool> logging_enabled{true};
@@ -507,8 +492,7 @@ struct AppState {
     char save_status[128] = {};
     /// What the Logs page last copied. It is said once and then fades, so a
     /// copy leaves a word in the toolbar for as long as it takes to read it
-    /// and no longer; `copy_status_at` is when it was written, which is what
-    /// both frontends measure that fade from.
+    /// and no longer; `copy_status_at` is when it was written.
     char copy_status[64] = {};
     std::chrono::steady_clock::time_point copy_status_at{};
 
@@ -521,8 +505,7 @@ struct AppState {
         copy_status_at = std::chrono::steady_clock::now();
     }
     /// How visible the status is this frame: full while it is read, then a
-    /// short fade, at the end of which the text itself is dropped. Both
-    /// frontends ask once a frame, so the two pages fade identically.
+    /// short fade, at the end of which the text itself is dropped.
     float copy_status_alpha() {
         if (!copy_status[0])
             return 0.0f;
@@ -584,14 +567,6 @@ struct AppState {
         out.reserve(logs.size());
         for (const auto& e : logs)
             out.emplace_back(e.level, e.text);
-    }
-
-    /// The same snapshot with the arrival time kept, for the RmlUi log page.
-    void sync_log_lines(uint64_t& revision, std::vector<LogLine>& out) const {
-        std::lock_guard<std::mutex> lock(logs_mutex);
-        if (revision == logs_revision) return;
-        revision = logs_revision;
-        out.assign(logs.begin(), logs.end());
     }
 
     /// Build a session config.
@@ -1163,17 +1138,12 @@ void ui_dismiss_connection_error();
 bool ui_should_render(bool interacting);
 void ui_autosave_tick();
 
-// Stores the interface layer choice now. The value itself lives in g_app.ui_layer;
-// this exists because save_config() is private to ui_render.cpp but the RmlUi
-// layer writes the same setting from its own page.
-void ui_save_config();
 void ui_update_channel_changed();
 /// Start an update check through the platform's best path: Android fetches
 /// version.json on its Java network stack, every other host uses the runtime.
 void ui_update_check_async(bool include_prereleases);
 /// Read the update state, including Android host-fetched results and a
-/// channel refresh waiting for an in-flight check. Both frontends use this
-/// instead of calling fcae_poll_update() directly.
+/// channel refresh waiting for an in-flight check.
 void ui_poll_update(FcaeStatus& status, FcaeUpdateInfo& info);
 #if defined(ANDROID)
 /// Report an Android host fetch to the shared update state. `generation`
@@ -1182,25 +1152,9 @@ void ui_update_android_manifest(const char* json, bool include_prereleases, uint
 void ui_update_android_failed(const char* message, uint32_t error_kind, uint64_t generation);
 #endif
 
-/// Open the release page of the update the last check found. Returns false when
-/// the last check did not find one, or its URL is not one of this app's
-/// releases, in which case the caller should start a check instead. The RmlUi
-/// layer has no update dialog, so its header pill is the whole control: a press
-/// on "UPDATE!" has to lead to the build the pill is announcing.
-bool ui_open_update_download();
-// Shared saved-config operations for non-ImGui frontends; UI thread only.
-bool ui_core_save(int row, const std::string& name, int backend, const std::string& text, std::string& error);
-bool ui_core_remove(int row);
-void ui_core_import_text(const char* text);
 void ui_core_import_tick();
-std::string ui_core_import_status();
-void ui_apply_backend_log_level(int backend, int level);
 // Snapshot and test exactly the configs belonging to one subscription group.
 bool ui_core_test_group(int group);
-bool ui_core_group_busy();
-bool ui_core_group_fetch(int group, const std::string& url, const std::string& name, std::string& error);
-bool ui_core_group_save(int group, const std::string& url, const std::string& name, std::string& error);
-bool ui_core_group_remove(int group, std::string& error);
 
 
 // Implemented by each desktop renderer (OpenGL or DX11).
@@ -1215,10 +1169,8 @@ constexpr int kUiAboutIconSlot = 4;
 constexpr int kUiRefreshIconSlot = 5;
 ImTextureID sponsor_texture_update(const uint8_t* rgba, int width, int height, uint64_t generation, int slot);
 
-/// The app's own mark, uploaded once and drawn in the header beside the name,
-/// in both render layers, from the same bytes -- so the two headers cannot
-/// disagree about what the logo looks like. Returns a null texture if the
-/// backend has not created its device yet.
+/// The app's own mark, uploaded once and drawn in the header beside the name.
+/// Returns a null texture if the backend has not created its device yet.
 ImTextureID ui_logo_texture();
 
 /// Drop the mark's texture. A host must call this wherever it drops the other
@@ -1246,12 +1198,10 @@ unsigned ui_sleep_ms();
 /// Request one extra repaint (call from window event handlers).
 void ui_request_redraw();
 
-/// Connect or disconnect, whichever the current state calls for. Both render
-/// layers call this, so the two interfaces perform the same action.
+/// Connect or disconnect, whichever the current state calls for.
 void ui_toggle_connection(double now);
 
-/// The tunnel half of the session control, as one state source for both render
-/// layers.
+/// The tunnel half of the session control.
 ///
 /// `ui_tun_paused()` is what the control shows: what the engine reports, or --
 /// while a pause/resume this UI asked for has not been answered yet -- what was
@@ -1260,8 +1210,7 @@ void ui_toggle_connection(double now);
 /// the old word for that moment.
 ///
 /// `ui_tun_set_paused(true)` stops the tunnel of the running session and
-/// `false` starts it again; both layers call this one function, so the two
-/// interfaces cannot perform different actions for the same press.
+/// `false` starts it again.
 ///
 /// `ui_tun_control_visible()` is whether the control belongs on screen at all:
 /// a TUN session that is up or coming up, or one whose tunnel is paused and
@@ -1271,21 +1220,12 @@ bool ui_tun_paused();
 void ui_tun_set_paused(bool paused);
 bool ui_tun_control_visible();
 
-/// Refresh the shared telemetry snapshot now (same throttle as
-/// ui_should_render()). The RmlUi host calls this once per frame so the
-/// shared predicates it asks -- ui_tun_control_visible(), session live/mode --
-/// read the same fresh snapshot the ImGui frame reads. Call only after runtime
-/// init has published Ready (the RmlUi host gates it on ui_runtime_ready()).
-void ui_poll_telemetry_now();
-
 /// The age of the current session in seconds: the engine's own count when it
 /// reports one, otherwise how long this process has been showing the session.
-/// Both render layers format from this, so their counters cannot disagree.
 unsigned long long telemetry_uptime_seconds(unsigned long long reported);
 
 /// A session's age, formatted for display: "42s", "30m 47s", "1h 04m",
-/// "3d 06h", "1y 005d" (365-day years). One formatter for both widget layers, so the two pages cannot
-/// print a different string for the same second.
+/// "3d 06h", "1y 005d" (365-day years).
 // Shared IEC-scaled display for transfer totals and rates (up to EB).
 void telemetry_format_quantity(char* buf, size_t len, uint64_t value, bool rate);
 void telemetry_format_duration(unsigned long long seconds, char* out, size_t cap);
@@ -1294,8 +1234,6 @@ void ui_set_window_handle(void* window);
 /// Act on a pending elevation hand-off; called by the frame loop.
 void ui_handoff_tick();
 bool ui_runtime_ready();
-bool ui_runtime_finished();
-void ui_show_settings();
 
 /// Bookkeeping after a frame was actually painted. Called by ui_frame().
 void ui_note_frame_drawn();
@@ -1310,50 +1248,17 @@ void ui_set_window_focused(bool focused);
 /// Monotonic clock in seconds, shared by the telemetry poll and the render gate.
 double ui_now_seconds();
 
-// ---- The background picker, for both widget layers ------------------------
-//
-// Round B asked for the same background control on both layers, and it is the
-// same setting: two drawings of one list. These calls are the whole contract --
-// the Dear ImGui page uses them for nothing (it draws the list itself), and the
-// RmlUi page uses them to build its markup. Nothing here touches the window.
-
-/// 0 = the built-in picture, 1 = none, 2 = one the user added.
-// Decoded custom artwork shared by both renderers. The pointer is borrowed
-// until the next background selection; generation changes on each new image.
-bool ui_background_custom_pixels(const uint8_t*& rgba, int& width, int& height, uint64_t& generation);
-int ui_background_mode();
-/// How many pictures the user has added.
-int ui_background_image_count();
-/// The file name of the picture at `index`, or "" when there is none.
-const char* ui_background_image_name(int index);
-/// Whether `index` is the picture being drawn.
-bool ui_background_image_active(int index);
-/// Choose the built-in picture (0) or none (1).
-void ui_background_choose_preset(int preset);
-/// Draw the added picture at `index`.
-void ui_background_choose_image(int index);
-/// Forget the added picture at `index`, deleting its file.
-void ui_background_remove_image(int index);
-/// Open the system's file picker; the answer arrives through
-/// ui_background_image_picked(), exactly as it does for the Dear ImGui page.
-void ui_background_add_image();
-/// The one line the picker has to say (a failure, usually), or "".
-const char* ui_background_note();
+// ---- The background picker -------------------------------------------------
 
 /// What the system's file picker answered to "+ Add image...": the UTF-8 path
 /// of the file the user chose. Safe to call from any thread. An empty path says
 /// that no picker could be opened; a cancelled one answers nothing.
 void ui_background_image_picked(const char* path);
-// Drain asynchronous picker results on the active UI's main thread.
-void ui_process_background_selection();
 #if defined(__APPLE__) && !defined(FCAE_IOS)
 /// Implemented by the macOS host: opens the system's open panel for one image
 /// and answers through ui_background_image_picked().
 void mac_pick_background_image();
 #endif
-
-// Live listener records for UI layers.
-uint32_t fcae_ui_live_listeners(char* out, uint32_t capacity);
 
 // Borrowed on the UI thread; frame pointers remain valid until the next poll.
 struct UiSponsorSnapshot {
@@ -1369,7 +1274,7 @@ UiSponsorSnapshot ui_sponsor_snapshot();
 float ui_sponsor_card_height(unsigned message_scale);
 void ui_open_sponsor_link(bool policy);
 
-// Build identity shared by both interface layers.
+// Build identity.
 const char* fcae_display_version();
 bool build_is_prerelease();
 

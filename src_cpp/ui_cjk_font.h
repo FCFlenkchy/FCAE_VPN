@@ -12,7 +12,7 @@ inline std::vector<unsigned char> ui_decode_font(const char* const* chunks) {
     }
     return data;
 }
-// Both renderers borrow these decoded buffers for their process-long lifetime.
+// These decoded buffers live for the process lifetime.
 inline const std::vector<unsigned char>& ui_cjk_font() { static const auto data=ui_decode_font(fcae_cjk_hex()); return data; }
 inline const std::vector<unsigned char>& ui_korean_font() { static const auto data=ui_decode_font(fcae_korean_hex()); return data; }
 inline const std::vector<unsigned char>& ui_hebrew_font() { static const auto data=ui_decode_font(fcae_hebrew_hex()); return data; }

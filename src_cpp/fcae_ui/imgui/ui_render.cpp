@@ -3,9 +3,8 @@
 #include "ui_media_fit.h"
 #include "ui_render.h"
 #include "fcae_ui/shared/update_status.h"
-#include "fcae_ui/rml/fcae_icons.h"
+#include "fcae_ui/shared/fcae_icons.h"
 #include "fcae_ui/fcae_widgets_extra.h" // fcae::Switch: a switch, on any widget layer
-#include "fcae_ui/fcae_ui_layer.h"       // whether this build can also draw the RmlUi layer
 #include "fcae_ui/fcae_paint.h"          // the theme's colours, for the child scrollbars
 #include "account_request_status.h"
 #if !defined(ANDROID)
@@ -89,7 +88,6 @@ extern "C" void fcae_backend_set_log_level(uint32_t backend, uint32_t level);
 // cores are listening on, as `core|position|name|protocol|port|scope` records.
 extern "C" uint32_t fcae_live_listeners(char* out, uint32_t capacity);
 
-uint32_t fcae_ui_live_listeners(char* out, uint32_t capacity) { return fcae_live_listeners(out, capacity); }
 
 
 static std::string join_chain_transports(const std::vector<int>& transports) {
@@ -921,7 +919,6 @@ static uint64_t config_signature(bool include_tests = true) {
     h = fnv_cstr(h, g_app.tun_dns6);
     h = fnv_value(h, g_app.logging_enabled.load());
     h = fnv_value(h, g_app.auto_scroll);
-    h = fnv_value(h, g_app.purple_wash);
     h = fnv_value(h, g_app.auto_update_check);
     h = fnv_value(h, g_app.show_disconnected_real_ip);
     h = fnv_value(h, g_app.check_prereleases);
@@ -1048,10 +1045,6 @@ static void ui_poll_telemetry(double now) {
     g_app.last_telem_t = now;
 }
 
-void ui_poll_telemetry_now() {
-    ui_poll_telemetry(ui_now_seconds());
-}
-
 /// Wake the window thread so it paints the state a caller just published.
 ///
 /// Engine log lines, status notices and state changes all arrive on worker
@@ -1087,8 +1080,6 @@ void ui_request_redraw() {
 bool ui_runtime_ready() {
     return s_runtime_init.load(std::memory_order_acquire) == RuntimeInitState::Ready;
 }
-bool ui_runtime_finished() { return s_runtime_init.load(std::memory_order_acquire) != RuntimeInitState::Starting; }
-void ui_show_settings() { s_main_page = 0; ui_request_redraw(); }
 
 /// Finish an elevation hand-off from the window thread.
 ///
@@ -1699,7 +1690,6 @@ static void apply_config_kv(const std::string& key, const std::string& val) {
     else if (key == "background_image") g_app.background_image = background_file_name(val);
     else if (key == "background_dim") g_app.background_dim = std::clamp(atoi(val.c_str()), 0, 100);
     else if (key == "ui_background_opacity") g_app.ui_background_opacity = std::clamp(atoi(val.c_str()), 0, 100);
-    else if (key == "purple_wash") g_app.purple_wash = atoi(val.c_str()) != 0;
     else if (key == "test_workers") g_app.test_workers = std::clamp(atoi(val.c_str()), 0, 32);
     else if (key == "background_saved") {
         // One line per picture the user added.
@@ -1746,7 +1736,6 @@ static void apply_config_kv(const std::string& key, const std::string& val) {
     }
     else if (key == "tun_engine") { int e = atoi(val.c_str()); g_app.tun_engine = (e > 0 && e < (int)fcae_tun_engine_count()) ? e : 0; }
     else if (key == "lan_sharing") g_app.lan_sharing = atoi(val.c_str()) != 0;
-    else if (key == "ui_layer") { int l = atoi(val.c_str()); g_app.ui_layer = (l == 1) ? 1 : 0; }
     else if (key == "scan_mode") g_app.scan_mode = atoi(val.c_str());
     else if (key == "ip_version") g_app.ip_version = atoi(val.c_str());
     else if (key == "quick_reconnect") g_app.quick_reconnect = atoi(val.c_str()) != 0;
@@ -1944,7 +1933,6 @@ static bool save_config(bool quiet = false) {
     fprintf(f, "background_image=%s\n", g_app.background_image.c_str());
     fprintf(f, "background_dim=%d\n", g_app.background_dim);
     fprintf(f, "ui_background_opacity=%d\n", g_app.ui_background_opacity);
-    fprintf(f, "purple_wash=%d\n", g_app.purple_wash ? 1 : 0);
     fprintf(f, "test_workers=%d\n", std::clamp(g_app.test_workers, 0, 32));
     for (const std::string& name : g_app.background_images) fprintf(f, "background_saved=%s\n", name.c_str());
     fprintf(f, "dns_firewall=%d\n", g_app.dns_firewall ? 1 : 0);
@@ -1992,7 +1980,6 @@ static bool save_config(bool quiet = false) {
     fprintf(f, "desktop_app_provider=%s\n", g_app.desktop_app_provider.c_str());
     for (const auto& path : g_app.desktop_app_paths) fprintf(f, "desktop_app_path=%s\n", core_text_encode(path).c_str());
     fprintf(f, "lan_sharing=%d\n", g_app.lan_sharing ? 1 : 0);
-    fprintf(f, "ui_layer=%d\n", g_app.ui_layer);
     fprintf(f, "scan_mode=%d\n", g_app.scan_mode);
     fprintf(f, "ip_version=%d\n", g_app.ip_version);
     fprintf(f, "quick_reconnect=%d\n", g_app.quick_reconnect ? 1 : 0);
@@ -2362,9 +2349,9 @@ static float icon_button_size() {
 }
 
 // Shared by the About and sponsor buttons so they match Android's round icon
-// buttons. About, refresh and audio use the same antialiased artwork as RmlUi;
-// other glyphs use vector paths. Keep the hit target independent from the
-// inset glyph, including on high-DPI displays.
+// buttons. About, refresh and audio use the antialiased artwork from the shared
+// icon sheet; other glyphs use vector paths. Keep the hit target independent
+// from the inset glyph, including on high-DPI displays.
 static bool round_icon_button(const char* id, UiIcon icon, bool toggled, const char* tooltip,
                               float size = 0.0f, ImU32 frosted_surface = 0) {
     const float kIconButtonSize = size > 0.0f ? size
@@ -2434,7 +2421,7 @@ static bool round_icon_button(const char* id, UiIcon icon, bool toggled, const c
         break;
     }
     case UiIcon::Info: {
-        // The same antialiased bitmap that RmlUi's help decorator uses.
+        // The antialiased help bitmap from the shared icon sheet.
         // Slot 4 is independent of sponsor media, backdrop and CAPTCHA.
         const ImTextureID help = sponsor_texture_update(fcae_icons::kHelp,
             fcae_icons::kSize, fcae_icons::kSize, 1, kUiAboutIconSlot);
@@ -3044,67 +3031,6 @@ static std::atomic<bool> s_background_picking{false};
 
 static void background_pick_request(bool from_files = false);
 
-// ---- The same list, for the RmlUi page --------------------------------------
-//
-// The Dear ImGui page draws the picker inline; the RmlUi page builds markup from
-// these. Neither owns the setting: it is `background_mode` / `background_image`
-// in the config, and both pages read and write the same two keys through the
-// same helpers above.
-
-bool ui_background_custom_pixels(const uint8_t*& rgba, int& width, int& height, uint64_t& generation) {
-    rgba = nullptr; width = height = 0; generation = 0;
-    if (!background_custom_active() || !background_load_pixels()) return false;
-    rgba = s_custom_background.rgba.data();
-    width = s_custom_background.w; height = s_custom_background.h;
-    generation = s_custom_background.generation;
-    return true;
-}
-
-int ui_background_mode() {
-    if (strcmp(g_app.background_mode, "none") == 0) return 1;
-    if (strcmp(g_app.background_mode, "image") == 0) return 2;
-    return 0;
-}
-
-int ui_background_image_count() { return (int)g_app.background_images.size(); }
-
-const char* ui_background_image_name(int index) {
-    if (index < 0 || index >= (int)g_app.background_images.size()) return "";
-    return g_app.background_images[(size_t)index].c_str();
-}
-
-bool ui_background_image_active(int index) {
-    return index >= 0 && index < (int)g_app.background_images.size()
-        && strcmp(g_app.background_mode, "image") == 0
-        && g_app.background_images[(size_t)index] == g_app.background_image;
-}
-
-void ui_background_choose_preset(int preset) {
-    snprintf(g_app.background_mode, sizeof(g_app.background_mode), "%s",
-             preset == 1 ? "none" : "mountain");
-    if (preset != 1) g_app.background_image.clear();
-    background_forget_pixels();
-    s_background_note.clear();
-    save_config();
-    ui_request_redraw();
-}
-
-void ui_background_choose_image(int index) {
-    if (index < 0 || index >= (int)g_app.background_images.size()) return;
-    g_app.background_image = g_app.background_images[(size_t)index];
-    snprintf(g_app.background_mode, sizeof(g_app.background_mode), "image");
-    background_forget_pixels();
-    s_background_note.clear();
-    save_config();
-    ui_request_redraw();
-}
-
-void ui_background_remove_image(int index) { background_remove_image((size_t)index); }
-
-void ui_background_add_image() { background_pick_request(); }
-
-const char* ui_background_note() { return s_background_note.c_str(); }
-
 void ui_background_image_picked(const char* path) {
     {
         std::lock_guard<std::mutex> lock(s_background_pick_mutex);
@@ -3134,7 +3060,6 @@ static void background_pick_poll() {
     background_add_image(path);
 }
 
-void ui_process_background_selection() { background_pick_poll(); }
 
 #if !defined(_WIN32) && !defined(__APPLE__) && !defined(ANDROID)
 /// Run a desktop's own file dialog and read the path it prints. Returns its
@@ -3393,9 +3318,9 @@ static bool home_glass_backdrop(ImDrawList* draw, const ImVec2& min, const ImVec
     return true;
 }
 
-/// The navy glass tint every Home panel and control shares. The same recipe
-/// as UpdateScrim() in the RmlUi host: UI surface opacity scaled by 0.92,
-/// floored at 24 %, and at 65 % for the cards that hold live readings.
+/// The navy glass tint every Home panel and control shares: UI surface
+/// opacity scaled by 0.92, floored at 24 %, and at 65 % for the cards that
+/// hold live readings.
 static ImU32 home_panel_fill(bool key_card) {
     const int surface_alpha = std::max(24,
         (std::clamp(g_app.ui_background_opacity, 0, 100) * 92 + 50) / 100);
@@ -3406,7 +3331,7 @@ static ImU32 home_panel_fill(bool key_card) {
 /// Backdrop painter installed for fcae_paint buttons: the blurred wallpaper
 /// slice, plus the tint of the glass card the button sits on when one is
 /// given. A button straight on the wallpaper keeps just the blur and lays its
-/// own translucent body over it (the RmlUi pill/button recipe); a button on a
+/// own translucent body over it; a button on a
 /// card restores the card's tint first so the area is not a brighter patch of
 /// sky. Popups and modal dialogs have their own opaque surfaces, so buttons
 /// there keep their solid bodies: painting the wallpaper over a dialog would
@@ -3733,23 +3658,6 @@ static bool update_download_url_is_safe(const char* url) {
     for (const char* c = url; *c; ++c) {
         if (*c == '\'' || *c == '"' || *c == '`' || *c == '\\' || *c == '\n' || *c == '\r') return false;
     }
-    return true;
-}
-
-bool ui_open_update_download() {
-    FcaeUpdateInfo info = {};
-    info.struct_size = sizeof(info);
-    info.abi_version = FCAE_ABI_VERSION;
-    FcaeStatus status = FCAE_OK;
-    ui_poll_update(status, info);
-    // Only an answer the indicator is showing as "UPDATE!" is acted on.
-    if (fcae_update::classify(status, info) != fcae_update::State::Available) return false;
-    if (!update_download_url_is_safe(info.download_url)) {
-        g_app.add_log(FCAE_LOG_WARN,
-            "[ui] refusing to open an update URL that is not one of this app's releases");
-        return false;
-    }
-    open_link(info.download_url);
     return true;
 }
 
@@ -4586,9 +4494,7 @@ static const ImVec4 kCoreTagColor(0.55f, 0.72f, 0.98f, 1.0f);
 /// Space between a saved config's name and its tag.
 static constexpr float kCoreTagGap = 8.0f;
 /// A test result beside the name it was measured for: green when the route
-/// answered, red when it did not. The same two colours the RmlUi layer uses
-/// (#35d07f and #f2564b), so the two lists cannot disagree about what a result
-/// looks like.
+/// answered, red when it did not (#35d07f and #f2564b).
 static const ImVec4 kPingOkColor(0.208f, 0.816f, 0.498f, 1.0f);
 static const ImVec4 kPingFailedColor(0.949f, 0.337f, 0.294f, 1.0f);
 /// The result text itself: "400ms" when the route answered, and nothing at all
@@ -4628,30 +4534,6 @@ void transport_labels(TransportLabels& labels, bool visual_order) {
     labels.pointers.clear();
     labels.pointers.reserve(labels.names.size());
     for (const std::string& name : labels.names) labels.pointers.push_back(name.c_str());
-}
-
-// The same list, built once and reused until a saved config is renamed, added
-// or removed. The RmlUi page asks for it several times a frame (the route
-// label, the transport line, the info dialog), and building it means two heap
-// allocations, a dozen string copies and, for the visual order, one RTL
-// shaping pass per saved config -- per ask. Callers that only read must not
-// keep the reference across a frame in which configs can change.
-const TransportLabels& transport_labels_cached(bool visual_order) {
-    static TransportLabels cache[2];
-    static std::string signature[2];
-    const int slot = visual_order ? 1 : 0;
-    std::string next;
-    next.reserve(16 + g_app.core_configs.size() * 24);
-    next += std::to_string(g_app.core_configs.size());
-    for (const auto& config : g_app.core_configs) {
-        next += '\x1f';
-        next += config.name;
-    }
-    if (next != signature[slot]) {
-        signature[slot] = std::move(next);
-        transport_labels(cache[slot], visual_order);
-    }
-    return cache[slot];
 }
 
 bool transport_is_core(int transport) {
@@ -5814,40 +5696,6 @@ static bool validate_subscription_profile(const std::string& text, int backend,
     return true;
 }
 
-bool ui_core_save(int row, const std::string& raw_name, int backend, const std::string& text, std::string& error) {
-    if (row < -1 || row >= (int)g_app.core_configs.size() || backend < 0 || backend > 2) {
-        error = "The config changed. Reopen the editor."; return false;
-    }
-    if (row == -1 && g_app.core_configs.size() >= (size_t)kMaxCoreConfigs) {
-        error = "The saved config limit has been reached."; return false;
-    }
-    std::string name = trim_subscription_text(raw_name);
-    if (name.size() > kMaxCoreConfigName || std::any_of(name.begin(), name.end(), [](unsigned char c){ return std::iscntrl(c); })) {
-        error = "Name must be at most 48 bytes and contain no control characters."; return false;
-    }
-    if (!name.empty() && !core_config_name_free(name.c_str(), row)) {
-        error = "Another config already uses that name."; return false;
-    }
-    if (!validate_subscription_profile(text, backend, error)) return false;
-    if (name.empty()) name = core_auto_name(text, backend, [&](const std::string& candidate) { return !core_config_name_free(candidate.c_str(), row); });
-    AppState::CoreConfigEntry entry;
-    entry.name = std::move(name); entry.backend = backend; entry.text = text;
-    if (row >= 0) {
-        const auto& previous = g_app.core_configs[(size_t)row];
-        entry.group = previous.group;
-        if (previous.backend == backend && previous.text == text) entry.last_test_ms = previous.last_test_ms;
-        g_app.core_configs[(size_t)row] = std::move(entry);
-    }
-    else g_app.core_configs.push_back(std::move(entry));
-    g_app.refresh_core_listeners(); ui_save_config(); error.clear(); return true;
-}
-
-bool ui_core_remove(int row) {
-    if (row < 0 || row >= (int)g_app.core_configs.size()) return false;
-    g_app.core_configs.erase(g_app.core_configs.begin() + row);
-    core_configs_forget(row); g_app.refresh_core_listeners(); ui_save_config(); return true;
-}
-
 /// Why configs past the end of the list were left out.
 static std::string core_list_limit_text() {
     return "the saved-config list holds at most " + std::to_string(kMaxCoreConfigs) + " configs";
@@ -6558,20 +6406,10 @@ static void paste_core_configs(const char* clipboard) {
     set_core_import_status(false, added == 0 || parsed.skipped > 0, "%s", message.c_str());
 }
 
-void ui_core_import_text(const char* text) {
-    if (s_core_import_in_progress) return;
-    paste_core_configs(text);
-    ui_save_config();
-}
 void ui_core_import_tick() {
     const bool was_busy = s_core_import_in_progress;
     poll_core_subscription_fetch();
     if (was_busy && !s_core_import_in_progress) ui_save_config();
-}
-std::string ui_core_import_status() { return s_core_import_status; }
-void ui_apply_backend_log_level(int backend, int level) {
-    if ((backend==2 || backend==6) && level>=0 && level<=4)
-        fcae_backend_set_log_level((uint32_t)backend,(uint32_t)level);
 }
 /// Every config in the library, as one batch -- what Test All asks for.
 static std::vector<fcae_core_test::Config> core_test_batch() {
@@ -6656,38 +6494,6 @@ bool ui_core_test_group(int group) {
         if (g_app.core_configs[i].group == group) rows.push_back((int64_t)i);
     return start_core_batch(core_group_test_batch(group), rows);
 }
-bool ui_core_group_busy() { return s_core_import_in_progress; }
-bool ui_core_group_fetch(int group, const std::string& raw_url, const std::string& name, std::string& error) {
-    if (s_core_import_in_progress) { error="A subscription download is already in progress."; return false; }
-    if (group < -1 || group >= (int)g_app.core_groups.size()) { error="The group changed. Reopen it."; return false; }
-    const std::string url=trim_subscription_text(raw_url);
-    if (url.empty()) { error="Enter the subscription URL."; return false; }
-    if (url.size() > 4096 || name.size() > kMaxCoreConfigName) { error="The URL or group name is too long."; return false; }
-    const bool importing=(group == -1);
-    if (importing) {
-        for (size_t i=0; i<g_app.core_groups.size(); ++i)
-            if (g_app.core_groups[i].url==url) { group=(int)i; break; }
-    }
-    begin_core_subscription_fetch(group,url,name,importing ? kCoreFetchImport : kCoreFetchManage);
-    error.clear(); return true;
-}
-bool ui_core_group_save(int group, const std::string& raw_url, const std::string& name, std::string& error) {
-    if (s_core_import_in_progress) { error="Wait for the subscription download to finish."; return false; }
-    if (group<0 || group >= (int)g_app.core_groups.size()) { error="The group changed. Reopen it."; return false; }
-    const std::string url=trim_subscription_text(raw_url);
-    if (url.empty() || url.size()>4096 || name.size()>kMaxCoreConfigName) { error="Enter a valid URL and a group name of at most 48 bytes."; return false; }
-    auto& entry=g_app.core_groups[(size_t)group];
-    const std::string old_key = core_group_state_key(entry);
-    entry.name=core_group_auto_name(name,{},url,group); entry.url=url;
-    transfer_core_group_state(old_key, core_group_state_key(entry));
-    ui_save_config(); error.clear(); return true;
-}
-bool ui_core_group_remove(int group, std::string& error) {
-    if (s_core_import_in_progress) { error="Wait for the subscription download to finish."; return false; }
-    if (group<0 || group >= (int)g_app.core_groups.size()) { error="The group changed. Reopen it."; return false; }
-    core_group_remove(group); g_app.refresh_core_listeners(); ui_save_config(); error.clear(); return true;
-}
-
 /// "+ Paste" was pressed.
 static void request_core_paste() {
     if (!UiText::refresh_clipboard) {
@@ -7565,8 +7371,8 @@ static void render_protocol_editor() {
     bool s_route_card_pressed_excluded = false;
     // The card is the choice, not just the line of type on it: the row is as
     // wide as the dialog and most of it is empty, and a press on that emptiness
-    // used to do nothing at all. This is the RmlUi page's rule too -- there, the
-    // whole config card carries the route. It is submitted after the card's own
+    // used to do nothing at all. The whole config card carries the route. It is
+    // submitted after the card's own
     // contents (so the radio button and the Test button take their own presses
     // first), and it covers the card's rectangle, so it only ever sees the parts
     // nothing else claimed. The press that changes the draft and the press that
@@ -8274,10 +8080,10 @@ float ui_sponsor_card_height(unsigned message_scale) {
     return std::max(62.0f, (line + spacing) * 2.0f * scale + 28.0f);
 }
 
-// The connection glass field on the Dear ImGui page: the exit flag and its
-// two addresses, then the round trip, the two rates and the age in a 2x2 grid
-// of rounded tiles -- the same seven facts as the RmlUi field and nothing
-// else. The Rust core owns the lookups (fcae_fetch_exit_ip runs the HTTPS
+// The connection glass field: the exit flag and its two addresses, then the
+// round trip, the two rates and the age in a 2x2 grid of rounded tiles -- those
+// seven facts and nothing else. The Rust core owns the lookups
+// (fcae_fetch_exit_ip runs the HTTPS
 // requests on a worker thread); this side paints the shared cache and asks
 // for a refresh when the round button is pressed.
 static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected) {
@@ -8298,8 +8104,8 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
     const bool has_cached = exit_ip_status == FCAE_OK && !hidden_disconnected
         && (exit_ip4[0] || exit_ip6[0] || exit_country[0]);
     const std::string ip4_text = has_cached && exit_ip4[0] ? std::string(exit_ip4) : std::string("-");
-    // Abbreviated the same way the RmlUi field does (shared/address_text.h)
-    // so a full 39-character IPv6 address fits its pill on a phone.
+    // Abbreviated (shared/address_text.h) so a full 39-character IPv6 address
+    // fits its pill on a phone.
     const std::string ip6_text = has_cached && exit_ip6[0]
         ? AddressText::shorten_ipv6(exit_ip6) : std::string("-");
     const std::string country = has_cached ? RegionUi::upper(exit_country) : std::string();
@@ -8360,9 +8166,9 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
     const float card_radius = compact ? 22.0f * u : 24.0f * u;
     const ImVec2 card_max(card_min.x + width, card_min.y + card_h);
 
-    // Glass body, hairline border and a soft top highlight, matching the
-    // RmlUi field's translucent fill over the background art. The 65 %
-    // key-card floor keeps the live readings legible on bright sky.
+    // Glass body, hairline border and a soft top highlight: a translucent fill
+    // over the background art. The 65 % key-card floor keeps the live readings
+    // legible on bright sky.
     const ImU32 card_fill = home_panel_fill(true);
     home_glass_backdrop(draw, card_min, card_max, card_radius);
     draw->AddRectFilled(card_min, card_max, card_fill, card_radius);
@@ -8378,8 +8184,8 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
     const ImVec2 flag_max(flag_min.x + flag_size, flag_min.y + flag_size);
     const ImU32 cyan = IM_COL32(34, 211, 238, 255);
     const ImU32 blue = IM_COL32(59, 130, 246, 255);
-    // Soft halo, then the rounded cyan tile with a blue inner wash: a
-    // rounded approximation of the RmlUi cyan-to-blue gradient.
+    // Soft halo, then the rounded cyan tile with a blue inner wash: a rounded
+    // approximation of a cyan-to-blue gradient.
     draw->AddRectFilled(ImVec2(flag_min.x - 5.0f * u, flag_min.y - 5.0f * u),
                         ImVec2(flag_max.x + 5.0f * u, flag_max.y + 5.0f * u),
                         IM_COL32(34, 211, 238, 26), flag_radius + 5.0f * u);
@@ -8529,8 +8335,7 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
         const ImVec2 tmax(tmin.x + tile_w, tmin.y + tile_h);
         const float radius = compact ? 14.0f * u : 16.0f * u;
         // Glass tile over the glass field: blur the picture behind it, put the
-        // field's own tint back, then the tile's translucent fill. This is the
-        // ImGui counterpart of the nested backdrop-filter on the RmlUi tiles.
+        // field's own tint back, then the tile's translucent fill.
         home_glass_backdrop(draw, tmin, tmax, radius);
         draw->AddRectFilled(tmin, tmax, card_fill, radius);
         draw->AddRectFilled(tmin, tmax, IM_COL32(255, 255, 255, 13), radius);
@@ -8663,9 +8468,8 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
               IM_COL32(148, 163, 184, 61), IM_COL32(148, 163, 184, 255),
               uptime_col, MetricGlyph::Uptime);
 
-    // The refresh control is a real ImGui button, positioned where the RmlUi
-    // field puts it (right edge of the address row), and frosted like the
-    // other button-shaped glass on this page.
+    // The refresh control is a real ImGui button at the right edge of the
+    // address row, frosted like the other button-shaped glass on this page.
     const float refresh_x = ip_origin.x + ip_block_w - refresh_size;
     const float refresh_y = ip_origin.y + (ip_row_h - refresh_size) * 0.5f;
     ImGui::SetCursorScreenPos(ImVec2(refresh_x, refresh_y));
@@ -8707,7 +8511,7 @@ static void render_home_summary() {
         // Content height, with no floor beyond what two lines need: the card had
         // an 80 px minimum, so the built-in "become a sponsor" state -- which is
         // two lines and no picture -- sat in a box with a band of empty colour
-        // under it. The RmlUi slot is the same shape and the same height.
+        // under it.
         const float sponsor_card_height = ui_sponsor_card_height(s_sponsor.message_scale);
 
         const float sponsor_total_h = kHeaderHeight + 8.0f + sponsor_card_height;
@@ -8785,7 +8589,7 @@ static void render_home_summary() {
                     s_sponsor_loaded_background_generation & ~kSponsorForegroundFrameMask, 1);
             }
             // No campaign means metadata is zero-initialised, not a request
-            // for a transparent card. Match RmlUi's opaque empty-state surface.
+            // for a transparent card; use the opaque empty-state surface.
             const ImVec4 card_color = sponsor_has_content
                 ? sponsor_color(s_sponsor.card_color, ImVec4(0.08f, 0.13f, 0.22f, 1.0f), s_sponsor.background_color_opacity)
                 : ImVec4(20.0f/255.0f, 33.0f/255.0f, 56.0f/255.0f, 1.0f);
@@ -8901,10 +8705,10 @@ static void render_home_summary() {
 
 // The protocol and mode card on Home.
 //
-// Both rows are the same control the RmlUi page draws: a caption, and a button
-// that opens a list. The list is the app's own -- `transport_labels()` for the
-// route, the two FcaeMode values for the tunnel -- so what Home calls a session
-// is what Settings and the engine call it.
+// Both rows are the same control: a caption, and a button that opens a list.
+// The list is the app's own -- `transport_labels()` for the route, the two
+// FcaeMode values for the tunnel -- so what Home calls a session is what
+// Settings and the engine call it.
 /// What the update pill is saying. Polled once per frame by the caller, so that
 /// the header can measure the pill before it places it next to the About button.
 /// The state is the one both frontends classify (fcae_update), so the two
@@ -8981,10 +8785,9 @@ static UpdatePillState poll_update_pill()
         pill.edge = ImVec4(0.89f, 0.29f, 0.29f, 0.55f);
         break;
     case fcae_update::State::Latest:
-        // The same green the RmlUi pill fills with, so the two corners are the
-        // same corner: one tone for up to date, one amber for a new build, one
-        // red for a failed check, one grey for a check in flight, and the
-        // neutral fill for no check yet.
+        // One green for up to date, one amber for a new build, one red for a
+        // failed check, one grey for a check in flight, and the neutral fill
+        // for no check yet.
         pill.ink = ImVec4(0.42f, 0.85f, 0.60f, 1.0f);
         pill.fill = ImVec4(0.055f, 0.36f, 0.22f, 1.0f);
         pill.edge = ImVec4(0.24f, 0.78f, 0.45f, 0.55f);
@@ -9165,8 +8968,7 @@ static void render_home_transport_card()
 
 // A session's age in the largest two units that mean anything: "42s",
 // "30m 47s", "1h 04m", "3d 06h". A tunnel is left up for days, so a counter
-// that stops at minutes turns into arithmetic. Shared with the RmlUi page, so
-// both layers print the same string for the same second.
+// that stops at minutes turns into arithmetic.
 void telemetry_format_duration(unsigned long long seconds, char* out, size_t cap)
 {
     if (!out || cap == 0)
@@ -9201,10 +9003,9 @@ unsigned long long telemetry_uptime_seconds(unsigned long long reported)
     return held > 0.0 ? (unsigned long long)held : 0ull;
 }
 
-// The Dear ImGui page and the RmlUi page are two drawings of the same
-// application, so what Connect means -- and the whole teardown and bring-up
-// behind it -- is decided here, once. `now` is the frame clock for the window
-// during which telemetry is polled quickly.
+// What Connect means -- and the whole teardown and bring-up behind it -- is
+// decided here, once. `now` is the frame clock for the window during which
+// telemetry is polled quickly.
 void ui_toggle_connection(double now)
 {
     auto& automatic = auto_route_state();
@@ -9972,7 +9773,8 @@ void render_ui() {
 #if defined(FCAE_IOS)
         const bool show_tun_control = false;
 #else
-        // The same rule the RmlUi page asks ui_tun_control_visible() for.
+        // The tunnel control shows only when a session has a tunnel to stop or
+        // start.
         const bool show_tun_control = ui_tun_control_visible();
 #endif
         bool show_disconnect = connected || busy || tun_paused;
@@ -9985,8 +9787,7 @@ void render_ui() {
         // they are in. Both layers draw the same three things in the same order.
         {
             // The lower half says what the tunnel is doing right now -- the
-            // transport, the peer and the session age -- because that is the
-            // line the RmlUi disc carries under its own lower verb.
+            // transport, the peer and the session age.
             // The Android widget: one wide primary action and a narrower one
             // beside it, both flat filled rounded rectangles, and the state
             // written underneath them. It replaced a disc cut in half, which put
@@ -10006,7 +9807,7 @@ void render_ui() {
             // "Coming up" is carried by the ring and the word inside the
             // button now, at the size the button already has.
             //
-            // Match RmlUi's 62px action controls; grow for larger text.
+            // 62px action controls, growing for larger text.
             const float widget_h = std::floor(std::max(62.0f, ImGui::GetFrameHeight() + 16.0f));
             const float label_scale = 1.02f;
             // No tunnel to stop or start, no tunnel button: the connect button
@@ -10117,8 +9918,8 @@ void render_ui() {
 #endif
             // The tunnel half of the disc, and the tray's tunnel entries: one
             // action, one place, whether it came from a press or from the menu.
-            // ui_tun_set_paused() is the same call the RmlUi page makes, and it
-            // owns the state the control is drawn from until the engine answers.
+            // ui_tun_set_paused() owns the state the control is drawn from
+            // until the engine answers.
             if (show_tun_control && !tun_paused
                 && (clicked_tunnel || (tray_tun_allowed && tray_tun_request == 1)))
                 ui_tun_set_paused(true);
@@ -10604,31 +10405,6 @@ void render_ui() {
                 if (touch_slider_int(compact_app_settings ? "##UI background opacity" : "UI background opacity", &g_app.ui_background_opacity, 0, 100, "%d%%"))
                     save_config();
                 ImGui::Spacing();
-                // The host applies the selected layer at a frame boundary.
-                ImGui::TextUnformatted("Interface");
-                if (!compact_app_settings) ImGui::SameLine(0, 12);
-                {
-                    const char* layers[2] = { fcae_ui_layer::kImGuiLabel, fcae_ui_layer::kRmlUiLabel };
-                    int layer = g_app.ui_layer == 1 ? 1 : 0;
-                    // Never disabled: RmlUi is compiled into every platform build
-                    // and is listed with its (WIP) tag, so the choice is offered
-                    // as a choice. In a -DFCAE_RMLUI=OFF build the setting is
-                    // still accepted and Dear ImGui keeps drawing, which the
-                    // hint says; greying the row out read as "forbidden".
-                    ImGui::SetNextItemWidth(compact_app_settings ? ImGui::GetContentRegionAvail().x : ImGui::CalcTextSize(fcae_ui_layer::kImGuiLabel).x + 56.0f);
-                    const bool changed = fcae::Combo("##ui_layer", &layer, layers, 2);
-                    // No note on hover: the entry already says "RmlUi (WIP)", and
-                    // a paragraph explaining that it is a second interface was
-                    // read once and in the way ever after.
-                    if (changed) {
-                        g_app.ui_layer = layer;
-                        save_config();
-                        // The switch is read by the frame loop, not here, but a
-                        // redraw request is what makes it happen without waiting
-                        // for the next unrelated input event.
-                        ui_request_redraw();
-                    }
-                }
                 // The app's own Test buttons: how many of their jobs run at
                 // once. 0 lets a whole batch run side by side, up to 32.
                 if (compact_app_settings) ImGui::TextUnformatted("Test workers");
@@ -11081,9 +10857,8 @@ void render_ui() {
             static uint64_t rendered_revision = 0;
             // The page has one toolbar row above the lines: the follow switch
             // and what it copied. Clear and Copy all are in the footer with the
-            // jump, the way the RmlUi footer has them -- they act on the buffer
-            // that footer describes, and a command beside the thing it acts on
-            // beats one two hundred pixels away from it.
+            // jump -- they act on the buffer that footer describes, and a
+            // command beside the thing it acts on beats one far away from it.
             if (fcae::Switch("Auto scroll", &g_app.auto_scroll))
                 follow_tail = g_app.auto_scroll;
             // What was just copied is said once, then fades: held long enough
@@ -11407,9 +11182,9 @@ void render_ui() {
             // Fixed footer, below and outside the scrolled/clipped log rows.
             // It used to hold one unlabelled button called "Latest", which said
             // nothing about what the panel was showing and looked like a page
-            // tab that had lost its siblings. This is the RmlUi footer's
-            // arrangement: the count on the left, what the panel is following,
-            // and the jump back to the tail on the right -- a real action, so it
+            // tab that had lost its siblings. The footer places the count on
+            // the left, what the panel is following beside it, and the jump
+            // back to the tail on the right -- a real action, so it
             // is only a target when the view has actually been scrolled away.
             ImGui::BeginChild("##log_footer", ImVec2(0, log_footer_h), ImGuiChildFlags_None);
             {
@@ -11469,8 +11244,8 @@ void render_ui() {
     ImDrawList* nav_draw = ImGui::GetWindowDrawList();
     const float nav_gap = 4.0f;
     const float nav_width = std::max(1.0f, (nav_width_all - nav_gap * 4.0f) / 3.0f);
-    // The dock is the same glass capsule as RmlUi's #nav: blurred wallpaper
-    // under an 85 % navy fill, hairline rim, then the buttons on top.
+    // The dock is a glass capsule: blurred wallpaper under an 85 % navy fill,
+    // hairline rim, then the buttons on top.
     const ImVec2 nav_end(nav_origin.x + nav_width_all, nav_origin.y + nav_height);
     const float nav_radius = nav_height * 0.5f;
     home_glass_backdrop(nav_draw, nav_origin, nav_end, nav_radius);

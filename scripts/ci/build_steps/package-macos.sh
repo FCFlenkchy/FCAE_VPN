@@ -9,8 +9,8 @@ mkdir -p "$APP/Contents/Resources"
 
 cp build/fcaevpn "$APP/Contents/MacOS/fcaevpn"
 chmod +x "$APP/Contents/MacOS/fcaevpn"
-# The RmlUi documents and theme are compiled into the executable; the bundle
-# carries no fcae_ui folder.
+# The UI assets are compiled into the executable, so the bundle carries no
+# separate UI asset folder.
 # Desktop Psiphon shares the statically linked Go archive with tun2socks.
 
 # cronet, the Chromium network stack behind sing-box's naive outbound, is a

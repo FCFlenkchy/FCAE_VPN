@@ -10,8 +10,8 @@ case "${FCAE_MATRIX_NAME}" in
     cp build/fcaevpn.exe "package/$ARTIFACT.exe" ;;
   *)           cp build/fcaevpn     "package/$ARTIFACT" ;;
 esac
-# The RmlUi documents and theme are compiled into the executable, so the
-# package is the single binary and carries no fcae_ui folder.
+# The UI assets are compiled into the executable, so the package is the
+# single binary and carries no separate UI asset folder.
 chmod +x package/* 2>/dev/null || true
 
 if [ "${FCAE_MATRIX_NAME}" = "windows-x64" ]; then

@@ -1,15 +1,14 @@
 #pragma once
-// One rule for what the update indicator says, shared by the Dear ImGui and the
-// RmlUi frontends so the two headers cannot disagree about whether a check has
-// run.
+// One rule for what the update indicator says, so every place that reads the
+// update state agrees about whether a check has run.
 //
 // fcae_poll_update() fills its struct whether or not a check has finished, and
 // answers FCAE_TIMEOUT both while a check is in flight and before the first one
 // has ever been started; FCAE_OK means a check completed. The state therefore
 // comes from the fields, never from the status. Reading the status as "did the
-// check succeed" is what made the RmlUi pill say FAILED on a fresh start, where
-// no check had run, and never say CHECKING at all; the ImGui pill had the
-// opposite fault and called a fresh start up to date.
+// check succeed" is what made the pill say FAILED on a fresh start, where no
+// check had run, and never say CHECKING at all; the other fault called a fresh
+// start up to date.
 #include "fcae.h"
 #include <string>
 
@@ -72,7 +71,7 @@ inline std::string result_signature(State state, const FcaeUpdateInfo& info)
 }
 
 /// The header pill's word for a state. Short, because the pill is a fact and the
-/// dialogs carry the sentence; the same five words in both frontends.
+/// dialogs carry the sentence.
 inline const char* pill_label(State state)
 {
     switch (state) {

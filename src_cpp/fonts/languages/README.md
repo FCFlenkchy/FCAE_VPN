@@ -27,7 +27,6 @@ Malayalam, Sinhala, Thai, Lao, Khmer and Myanmar. Their OpenType layout tables
 are retained and their glyphs additionally mapped to private-use codepoints for
 display. Original source font licenses are under scripts-licenses/.
 HarfBuzz shapes these runs before display and the stored text remains logical.
-RmlUi applies HarfBuzz advances and offsets when drawing these shaped runs.
 ImGui applies them in single-line editors, UiText::TextUnformatted (including
 wrapped text), and FCAE-painted stock buttons. Other stock-widget labels and
 multiline editors do not yet apply all positioning. Other scripts may use older

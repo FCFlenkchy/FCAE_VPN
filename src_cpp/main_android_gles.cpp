@@ -5,10 +5,6 @@
 #include "imgui_impl_opengl3.h"
 #include "android_imgui_input.h"
 #include "android_settings_ui.h"
-#include "fcae_ui_layer.h"
-#if FCAE_RMLUI_COMPILED
-#include <RmlUi/Core.h>
-#endif
 #include <unordered_map>
 #include "ui_style.h"
 #include "ui_font.h"
@@ -17,7 +13,6 @@
 #endif
 #include <GLES3/gl3.h>
 #include <jni.h>
-#include <android/log.h>
 #include <memory>
 #include <stdexcept>
 
@@ -40,37 +35,6 @@ bool initialized = false;
 bool runtime_started = false;
 bool renderer_initialized = false;
 bool paused = false;
-#if FCAE_RMLUI_COMPILED
-bool rml_touch_active = false;
-bool rml_editor_tapped = false;
-Rml::Vector2f rml_touch_position;
-Rml::Vector2f rml_touch_start;
-bool rml_touch_moved = false;
-int rml_modifiers(int modifiers) {
-    return ((modifiers & 0x1000) ? Rml::Input::KM_CTRL : 0)
-        | ((modifiers & 1) ? Rml::Input::KM_SHIFT : 0)
-        | ((modifiers & 2) ? Rml::Input::KM_ALT : 0)
-        | ((modifiers & 0x10000) ? Rml::Input::KM_META : 0);
-}
-Rml::Input::KeyIdentifier rml_key(int code) {
-    using namespace Rml::Input;
-    if (code >= 29 && code <= 54) return static_cast<KeyIdentifier>(KI_A + code - 29);
-    if (code >= 7 && code <= 16) return static_cast<KeyIdentifier>(KI_0 + code - 7);
-    switch (code) {
-        case 19: return KI_UP; case 20: return KI_DOWN; case 21: return KI_LEFT; case 22: return KI_RIGHT;
-        case 61: return KI_TAB; case 62: return KI_SPACE; case 66: return KI_RETURN; case 67: return KI_BACK;
-        case 92: return KI_PRIOR; case 93: return KI_NEXT; case 111: return KI_ESCAPE; case 112: return KI_DELETE;
-        case 122: return KI_HOME; case 123: return KI_END; default: return KI_UNKNOWN;
-    }
-}
-void rml_cancel_touch() {
-    if (rml_touch_active && fcae_rmlui::Context()) {
-        Rml::TouchList touches{{0, rml_touch_position}};
-        fcae_rmlui::Context()->ProcessTouchCancel(touches);
-    }
-    rml_touch_active = false;
-}
-#endif
 float density = 1.0f;
 int surface_width = 1;
 int surface_height = 1;
@@ -553,15 +517,6 @@ Java_com_fc_fcaevpn_ImGuiBridge_nativeSurface(JNIEnv* env, jclass type, jstring 
     density = std::max(0.5f, scale);
     input->reset();
     input->set_touch_slop(touch_slop / density);
-#if FCAE_RMLUI_COMPILED
-    // A recreated surface means a recreated EGL context: programs, VAOs and
-    // textures the RmlUi layer made in the old one are meaningless here, so
-    // the layer restarts and rebuilds them instead of drawing stale handles.
-    if (fcae_ui_layer::UsingRmlUi()) {
-        rml_cancel_touch();
-        fcae_ui_layer::ShutdownRmlUi();
-    }
-#endif
     if (renderer_initialized) ImGui_ImplOpenGL3_Shutdown();
     for (Texture& texture : textures) texture = {};
     // Every texture this view owns is dropped here, the mark with them: the
@@ -578,26 +533,7 @@ Java_com_fc_fcaevpn_ImGuiBridge_nativeSurface(JNIEnv* env, jclass type, jstring 
     ui_set_window_visible(true);
     ui_set_window_focused(true);
 }
-// What the current switch attempt reported, so it is logged once rather than
-// once per frame. An empty string means "nothing attempted since the last frame
-// that drew".
-static std::string rml_switch_note;
-
-// A line on logcat, for the failures the app's own log page cannot report.
-//
-// The RmlUi switch happens on the GL thread, before anything guarantees that the
-// UI can be drawn at all; if the second layer is what is broken, the log page
-// that would have explained it is behind the same switch. So these two also go
-// to logcat, where `adb logcat -s FCAE` shows them whatever the UI is doing.
-static void android_log_line(const std::string& line) {
-    __android_log_print(ANDROID_LOG_INFO, "FCAE", "%s", line.c_str());
-}
-
 static void release_view_gpu() {
-#if FCAE_RMLUI_COMPILED
-    rml_cancel_touch();
-    fcae_ui_layer::ShutdownRmlUi();
-#endif
     for (auto& entry : app_icons) {
         if (entry.second.texture) glDeleteTextures(1, &entry.second.texture);
         entry.second.texture = 0;
@@ -662,11 +598,8 @@ bool android_ui_is_scrolling() { return input && input->scrolling_window(ImGui::
 extern "C" JNIEXPORT jint JNICALL
 Java_com_fc_fcaevpn_ImGuiBridge_nativeFrame(JNIEnv*, jclass) {
     // 250 ms, not "give up": the Java side calls this again, and the request is
-    // the same one it would have made at 60 fps. Returning here is correct while
-    // the surface is still being created -- but it used to be the one place where
-    // the layer switch was decided, so a frame skipped for this reason also
-    // skipped the switch. The switch no longer lives behind a gate here, so this
-    // only waits for a GL context, which is what it says.
+    // the same one it would have made at 60 fps. This only waits for a GL
+    // context, which is what the surface still being created means.
     if (!initialized || !renderer_initialized) return 250;
     ImGuiIO& io = ImGui::GetIO();
     const double now = ui_now_seconds();
@@ -682,95 +615,6 @@ Java_com_fc_fcaevpn_ImGuiBridge_nativeFrame(JNIEnv*, jclass) {
     // using it as a second gate can replay stale draw data after an input/wake.
     // Keep its asynchronous polling, but always process an offered ImGui frame.
     ui_should_render(interacting);
-#if FCAE_RMLUI_COMPILED
-    // The layer switch is read here, every frame, so it happens on the GL thread
-    // with a current context. A failed attempt used to revert the setting and log
-    // once; it is now retried while the setting still asks for RmlUi and the
-    // window has a real size, because the first frames after a resume can come
-    // with a 0x0 viewport and that is not a reason to give up for the session.
-    // No gate but the setting itself.
-    //
-    // This used to require ui_runtime_ready() and a surface with a real size.
-    // The runtime gate is wrong: the RmlUi layer needs a GL context and the
-    // documents, not the engine, and it is perfectly able to draw the splash
-    // while fcae_init() is still running. The size gate was worse -- a zero-sized
-    // surface would make the attempt never happen, silently, and choosing RmlUi
-    // then looked like a switch that did nothing at all. Each frame resizes the
-    // context below anyway, so an attempt made early is corrected by the next
-    // frame rather than being refused for the rest of the session.
-    {
-        const bool want_rml = fcae_ui_layer::FromSettings() == fcae_ui_layer::kRmlUi;
-        if (want_rml != fcae_ui_layer::UsingRmlUi()) {
-            if (want_rml) {
-                fcae_rmlui::SetClipboardWriter([](const char* text) {
-                    clipboard = text ? text : ""; android_ui_command("clipboard", clipboard);
-                });
-                fcae_rmlui::SetClipboardReader([]() -> const char* { return clipboard.c_str(); });
-                input->reset();
-                io.ClearEventsQueue();
-                // The pages and theme are compiled into the executable; the
-                // directory is only the fallback for files outside that table.
-                const std::string documents = files_dir + "/fcae_ui";
-                char attempt[512];
-                snprintf(attempt, sizeof(attempt),
-                         "RmlUi: switching to the second layer (%dx%d)",
-                         (int)io.DisplaySize.x, (int)io.DisplaySize.y);
-                if (rml_switch_note != attempt) {
-                    rml_switch_note = attempt;
-                    g_app.add_log(FCAE_LOG_INFO, attempt);
-                    android_log_line(attempt);
-                }
-                if (!fcae_ui_layer::InitialiseRmlUi(documents.c_str(), surface_width, surface_height)) {
-                    // Logged with the reason, every attempt: this is the one line
-                    // that explains why the picker appears to do nothing. It goes
-                    // to logcat as well as the app's own log, so it survives the
-                    // case where the log page is what the user cannot reach.
-                    const std::string why = std::string("RmlUi failed to start: ") + fcae_ui_layer::LastError();
-                    if (rml_switch_note != why) {
-                        rml_switch_note = why;
-                        g_app.add_log(FCAE_LOG_ERROR, why.c_str());
-                        android_log_line(why);
-                    }
-                    // The setting is left alone, so the next frame tries again.
-                    // Reverting it to Dear ImGui here is what made choosing RmlUi
-                    // look like a no-op: the picker snapped back and nothing said
-                    // why.
-                } else {
-                    const std::string ok = "RmlUi: the second layer is drawing";
-                    if (rml_switch_note != ok) {
-                        rml_switch_note = ok;
-                        g_app.add_log(FCAE_LOG_INFO, ok.c_str());
-                        android_log_line(ok);
-                    }
-                }
-            } else {
-                rml_cancel_touch();
-                fcae_ui_layer::ShutdownRmlUi();
-            }
-        }
-    }
-    if (fcae_ui_layer::UsingRmlUi()) {
-        io.ClearEventsQueue();
-        auto* context = fcae_rmlui::Context();
-        // RmlUi lays out in physical pixels. `dp` is resolved with the display
-        // density here, so the renderer must not apply that density a second
-        // time to its projection and scissor rectangles.
-        context->SetDensityIndependentPixelRatio(density);
-        context->SetDimensions({surface_width, surface_height});
-        fcae_rmlui::RendererSetPixelScale(1.0f);
-        glViewport(0, 0, surface_width, surface_height);
-        glClearColor(0.05f, 0.05f, 0.08f, 1.0f);
-        glClear(GL_COLOR_BUFFER_BIT);
-        fcae_ui_layer::RenderRmlUiFrame(io.DeltaTime, surface_width, surface_height);
-        const bool keyboard = fcae_rmlui::WantsTextInput();
-        const bool tapped = rml_editor_tapped && keyboard;
-        rml_editor_tapped = false;
-        // 0x20000 tells the activity that Android's Back belongs to an open
-        // dialog/sheet here, the way it already does for an ImGui popup.
-        const bool overlay = fcae_rmlui::HasOpenOverlay();
-        return (keyboard ? 0x10000 : 0) | (overlay ? 0x20000 : 0) | (tapped ? 0x40000 : 0);
-    }
-#endif
     ImGui_ImplOpenGL3_NewFrame();
     ImGui::NewFrame();
     ui_frame();
@@ -790,63 +634,12 @@ Java_com_fc_fcaevpn_ImGuiBridge_nativeFrame(JNIEnv*, jclass) {
 extern "C" JNIEXPORT void JNICALL
 Java_com_fc_fcaevpn_ImGuiBridge_nativePointer(JNIEnv*, jclass, jfloat x, jfloat y, jint action, jlong time_ms, jboolean touch) {
     if (!initialized) return;
-#if FCAE_RMLUI_COMPILED
-    if (fcae_ui_layer::UsingRmlUi()) {
-        auto* context = fcae_rmlui::Context();
-        // MotionEvent and the GLSurfaceView size are both physical pixels.
-        // Keep that space for RmlUi; only the ImGui path below converts to
-        // ImGui's logical DisplaySize coordinates.
-        const Rml::Vector2f position(x, y);
-        if (touch) {
-            Rml::TouchList points{{0, action == 3 ? rml_touch_position : position}};
-            if (action == 0) {
-                rml_cancel_touch(); rml_touch_active = true; rml_touch_position = rml_touch_start = position;
-                rml_touch_moved = false;
-                context->ProcessTouchStart(points, 0);
-            }
-            else if (action == 2 && rml_touch_active) {
-                rml_touch_position = position;
-                const auto delta = position - rml_touch_start;
-                const float slop = 8.0f * density;
-                rml_touch_moved |= delta.SquaredMagnitude() >= slop * slop;
-                context->ProcessTouchMove(points, 0);
-            }
-            else if (action == 1 && rml_touch_active) {
-                context->ProcessTouchEnd(points, 0);
-                rml_touch_active = false;
-                rml_editor_tapped = !rml_touch_moved && fcae_rmlui::WantsTextInput();
-                if (rml_editor_tapped) android_ui_command("clipboardRead");
-            }
-            else if (action == 3) rml_cancel_touch();
-        } else {
-            context->ProcessMouseMove((int)position.x, (int)position.y, 0);
-            if (action == 0) context->ProcessMouseButtonDown(0, 0);
-            else if (action == 1 || action == 3) {
-                context->ProcessMouseButtonUp(0, 0);
-                rml_editor_tapped = action == 1 && fcae_rmlui::WantsTextInput();
-                if (rml_editor_tapped) android_ui_command("clipboardRead");
-            }
-        }
-        interaction_until = ui_now_seconds() + 0.25;
-        return;
-    }
-#endif
     input->pointer(x / density, y / density, action, time_ms / 1000.0, touch);
     interaction_until = ui_now_seconds() + 0.25;
 }
 extern "C" JNIEXPORT void JNICALL
 Java_com_fc_fcaevpn_ImGuiBridge_nativeWheel(JNIEnv*, jclass, jfloat x, jfloat y) {
     if (!initialized) return;
-#if FCAE_RMLUI_COMPILED
-    if (fcae_ui_layer::UsingRmlUi()) {
-        // AXIS_HSCROLL is positive to the right, the same direction RmlUi's
-        // positive wheel_delta_x scrolls; AXIS_VSCROLL is positive up, so it
-        // keeps the vertical negation.
-        fcae_rmlui::Context()->ProcessMouseWheel(Rml::Vector2f(x, -y), 0);
-        interaction_until = ui_now_seconds() + 0.25;
-        return;
-    }
-#endif
     // ImGui's positive MouseWheelH scrolls left, so the Android horizontal
     // axis takes the opposite sign; its vertical axis already matches.
     ImGui::GetIO().AddMouseWheelEvent(-x, y);
@@ -855,24 +648,6 @@ Java_com_fc_fcaevpn_ImGuiBridge_nativeWheel(JNIEnv*, jclass, jfloat x, jfloat y)
 extern "C" JNIEXPORT void JNICALL
 Java_com_fc_fcaevpn_ImGuiBridge_nativeKey(JNIEnv*, jclass, jint code, jboolean down, jint modifiers) {
     if (!initialized) return;
-#if FCAE_RMLUI_COMPILED
-    if (fcae_ui_layer::UsingRmlUi()) {
-        const auto key = rml_key(code);
-        if (key != Rml::Input::KI_UNKNOWN) {
-            if (down) {
-                fcae_rmlui::Context()->ProcessKeyDown(key, rml_modifiers(modifiers));
-                // Multiline widgets insert a line break only through
-                // Textinput; the hardware/IME Enter arrives as a key event.
-                if (key == Rml::Input::KI_RETURN)
-                    fcae_rmlui::Context()->ProcessTextInput("\n");
-            } else {
-                fcae_rmlui::Context()->ProcessKeyUp(key, rml_modifiers(modifiers));
-            }
-        }
-        interaction_until = ui_now_seconds() + 0.25;
-        return;
-    }
-#endif
     ImGuiIO& io = ImGui::GetIO();
     io.AddKeyEvent(ImGuiMod_Ctrl, (modifiers & 0x1000) != 0);
     io.AddKeyEvent(ImGuiMod_Shift, (modifiers & 1) != 0);
@@ -886,13 +661,6 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_fc_fcaevpn_ImGuiBridge_nativeText(JNIEnv* env, jclass, jstring value) {
     if (!initialized) return;
     const std::string text = native_string(env, value);
-#if FCAE_RMLUI_COMPILED
-    if (fcae_ui_layer::UsingRmlUi()) {
-        fcae_rmlui::Context()->ProcessTextInput(text);
-        interaction_until = ui_now_seconds() + 0.25;
-        return;
-    }
-#endif
     ImGui::GetIO().AddInputCharactersUTF8(text.c_str());
     interaction_until = ui_now_seconds() + 0.25;
 }
@@ -912,12 +680,6 @@ Java_com_fc_fcaevpn_ImGuiBridge_nativeVisibility(JNIEnv*, jclass, jboolean visib
     settle_frames = visible ? 2 : 0;
     if (!visible) {
         input->reset();
-#if FCAE_RMLUI_COMPILED
-        // A pause can arrive between ACTION_DOWN and ACTION_UP. Do not leave
-        // RmlUi with a pressed control or an active scroll when we resume.
-        rml_cancel_touch();
-        rml_editor_tapped = false;
-#endif
         interaction_until = 0.0;
         android_ui_flush_settings();
     }
@@ -1009,16 +771,6 @@ Java_com_fc_fcaevpn_ImGuiBridge_nativeAppIcon(JNIEnv* env, jclass, jstring name,
 extern "C" JNIEXPORT void JNICALL
 Java_com_fc_fcaevpn_ImGuiBridge_nativeBack(JNIEnv*, jclass) {
     if (!initialized) return;
-#if FCAE_RMLUI_COMPILED
-    if (fcae_ui_layer::UsingRmlUi()) {
-        // Close the topmost dialog/sheet through its own close path. The
-        // activity only routes Back here while HasOpenOverlay() is true.
-        fcae_rmlui::Back();
-        interaction_until = ui_now_seconds() + 0.25;
-        ui_request_redraw();
-        return;
-    }
-#endif
     input->reset();
     if (GImGui->OpenPopupStack.Size)
         ImGui::ClosePopupToLevel(GImGui->OpenPopupStack.Size - 1, true);

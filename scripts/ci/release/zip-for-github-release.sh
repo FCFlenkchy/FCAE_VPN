@@ -28,8 +28,8 @@ for dir in artifacts/*/; do
       # upload/download-artifact do not preserve Unix modes; the
       # unzipped binary must run without a chmod detour.
       find . -maxdepth 1 -type f -name 'FCAE_VPN-*' ! -name '*.asc' ! -name '*.exe' -exec chmod +x {} +
-      # The RmlUi documents are compiled into the executable, so every package
-      # is flat: the zip is the binary and nothing else.
+      # The UI assets are compiled into the executable, so every package is
+      # flat: the zip is the binary and nothing else.
       zip -9 -j "../../release-zips/${zip_name}" ./*
     )
     echo "Created release-zips/${zip_name}"

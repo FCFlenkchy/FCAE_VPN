@@ -10,19 +10,6 @@
 #include "ui_text_input.h"
 #include "android_imgui_input.h"
 #include "imgui_impl_metal.h"
-#include "fcae_ui_layer.h"
-#if FCAE_RMLUI_COMPILED
-#include <RmlUi/Core.h>
-
-// UITouch points are in view points; RmlUi uses drawable pixels on both the
-// input and layout sides of the context.
-static Rml::Vector2f ios_rml_position(MTKView* view, UITouch* touch) {
-    const CGPoint point=[touch locationInView:view];
-    const CGFloat sx=view.bounds.size.width>0 ? view.drawableSize.width/view.bounds.size.width : 1;
-    const CGFloat sy=view.bounds.size.height>0 ? view.drawableSize.height/view.bounds.size.height : 1;
-    return Rml::Vector2f(float(point.x*sx),float(point.y*sy));
-}
-#endif
 
 void ios_vpn_poll();
 static id<MTLDevice> metal;
@@ -76,10 +63,6 @@ ImTextureID sponsor_texture_update(const uint8_t* rgba,int width,int height,uint
     CFTimeInterval _lastFrame;
     CFTimeInterval _lastTick;
     int _settleFrames;
-#if FCAE_RMLUI_COMPILED
-    bool _rmlTouch;
-    Rml::Vector2f _rmlPosition;
-#endif
 }
 - (instancetype)initWithFrame:(CGRect)frame device:(id<MTLDevice>)device {
     if ((self=[super initWithFrame:frame device:device])) {
@@ -110,9 +93,6 @@ ImTextureID sponsor_texture_update(const uint8_t* rgba,int width,int height,uint
     return self;
 }
 - (void)dealloc {
-#if FCAE_RMLUI_COMPILED
-    fcae_ui_layer::ShutdownRmlUi();
-#endif
     if (text_input == &_input) {
         text_input = nullptr;
         UiText::reset();
@@ -129,71 +109,29 @@ ImTextureID sponsor_texture_update(const uint8_t* rgba,int width,int height,uint
     ui_request_redraw();
 }
 - (void)insertText:(NSString*)text {
-#if FCAE_RMLUI_COMPILED
-    if (fcae_ui_layer::UsingRmlUi()) {
-        if ([text isEqualToString:@"\n"] || [text isEqualToString:@"\r"]) {
-            fcae_rmlui::Context()->ProcessKeyDown(Rml::Input::KI_RETURN,0);
-            fcae_rmlui::Context()->ProcessTextInput("\n");
-            fcae_rmlui::Context()->ProcessKeyUp(Rml::Input::KI_RETURN,0);
-        }
-        else fcae_rmlui::Context()->ProcessTextInput(text.UTF8String ?: "");
-        [self inputChanged];return;
-    }
-#endif
     auto& io=ImGui::GetIO();
     if ([text isEqualToString:@"\n"]) {io.AddKeyEvent(ImGuiKey_Enter,true);io.AddKeyEvent(ImGuiKey_Enter,false);}
     else io.AddInputCharactersUTF8(text.UTF8String);
     [self inputChanged];
 }
 - (void)deleteBackward {
-#if FCAE_RMLUI_COMPILED
-    if (fcae_ui_layer::UsingRmlUi()) {fcae_rmlui::Context()->ProcessKeyDown(Rml::Input::KI_BACK,0);fcae_rmlui::Context()->ProcessKeyUp(Rml::Input::KI_BACK,0);[self inputChanged];return;}
-#endif
     auto& io=ImGui::GetIO();io.AddKeyEvent(ImGuiKey_Backspace,true);io.AddKeyEvent(ImGuiKey_Backspace,false);[self inputChanged];
 }
 - (void)touchesBegan:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
-#if FCAE_RMLUI_COMPILED
-    if(fcae_ui_layer::UsingRmlUi()) {
-        if(_rmlTouch || event.allTouches.count!=1) {if(_rmlTouch)fcae_rmlui::Context()->ProcessTouchCancel(Rml::TouchList{{0,_rmlPosition}});_rmlTouch=false;_pointer=nil;[self inputChanged];return;}
-        _pointer=touches.anyObject;_rmlPosition=ios_rml_position(self,_pointer);_rmlTouch=true;
-        fcae_rmlui::Context()->ProcessTouchStart(Rml::TouchList{{0,_rmlPosition}},0);[self inputChanged];return;
-    }
-#endif
     if (_pointer || event.allTouches.count!=1) {_input.reset();_pointer=nil;return;}
     _pointer=touches.anyObject;CGPoint p=[_pointer locationInView:self];
     _input.pointer(p.x,p.y,AndroidImGuiInput::Down,_pointer.timestamp,true);[self inputChanged];
 }
 - (void)touchesMoved:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
-#if FCAE_RMLUI_COMPILED
-    if(fcae_ui_layer::UsingRmlUi()) {if(_rmlTouch && _pointer && [touches containsObject:_pointer]) {_rmlPosition=ios_rml_position(self,_pointer);fcae_rmlui::Context()->ProcessTouchMove(Rml::TouchList{{0,_rmlPosition}},0);[self inputChanged];}return;}
-#endif
     if (!_pointer || ![touches containsObject:_pointer]) return;
     CGPoint p=[_pointer locationInView:self];_input.pointer(p.x,p.y,AndroidImGuiInput::Move,_pointer.timestamp,true);[self inputChanged];
 }
 - (void)touchesEnded:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
-#if FCAE_RMLUI_COMPILED
-    if(fcae_ui_layer::UsingRmlUi()) {if(_rmlTouch && _pointer && [touches containsObject:_pointer]) {_rmlPosition=ios_rml_position(self,_pointer);fcae_rmlui::Context()->ProcessTouchEnd(Rml::TouchList{{0,_rmlPosition}},0);_rmlTouch=false;_pointer=nil;[self inputChanged];}return;}
-#endif
     if (!_pointer || ![touches containsObject:_pointer]) return;
     CGPoint p=[_pointer locationInView:self];_input.pointer(p.x,p.y,AndroidImGuiInput::Up,_pointer.timestamp,true);_pointer=nil;[self inputChanged];
 }
 - (void)touchesCancelled:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
-#if FCAE_RMLUI_COMPILED
-    if(fcae_ui_layer::UsingRmlUi()) {if(_rmlTouch)fcae_rmlui::Context()->ProcessTouchCancel(Rml::TouchList{{0,_rmlPosition}});_rmlTouch=false;_pointer=nil;[self inputChanged];return;}
-#endif
     _input.reset();_pointer=nil;[self inputChanged];}
-// The system (or the user's Hide Keyboard key on a tablet) took the keyboard
-// away while an RmlUi field was still focused. Let the field go too: otherwise
-// the next frame sees WantsTextInput() and immediately becomes first responder
-// again, so the keyboard would never stay hidden.
-- (void)keyboardWillHide {
-#if FCAE_RMLUI_COMPILED
-    if (self.paused || !fcae_ui_layer::UsingRmlUi() || !fcae_rmlui::WantsTextInput()) return;
-    if (auto* context = fcae_rmlui::Context())
-        if (auto* focus = context->GetFocusElement()) focus->Blur();
-    [self inputChanged];
-#endif
-}
 - (void)mtkView:(MTKView*)view drawableSizeWillChange:(CGSize)size {[self inputChanged];}
 - (void)drawInMTKView:(MTKView*)view {
     auto& io=ImGui::GetIO();
@@ -207,49 +145,18 @@ ImTextureID sponsor_texture_update(const uint8_t* rgba,int width,int height,uint
     io.DisplayFramebufferScale={(float)(view.drawableSize.width/std::max(1.f,io.DisplaySize.x)),(float)(view.drawableSize.height/std::max(1.f,io.DisplaySize.y))};
     _input.new_frame(tick);
     const bool interacting=_input.active() || io.MouseDown[0] || GImGui->InputEventsQueue.Size;
-    const bool keyboard=
-#if FCAE_RMLUI_COMPILED
-        fcae_ui_layer::UsingRmlUi() ? fcae_rmlui::WantsTextInput() :
-#endif
-        (io.WantTextInput || UiText::wants_keyboard());
+    const bool keyboard=(io.WantTextInput || UiText::wants_keyboard());
     const bool redraw=ui_should_render(interacting || keyboard);
     if (!redraw && _settleFrames==0) return;
     MTLRenderPassDescriptor* pass=view.currentRenderPassDescriptor;
     id<CAMetalDrawable> drawable=view.currentDrawable;if (!pass || !drawable) return;
     _lastFrame=now;
     if (redraw) _settleFrames=2; else --_settleFrames;
-#if FCAE_RMLUI_COMPILED
-    if(ui_runtime_ready()) {
-        const bool want=fcae_ui_layer::FromSettings()==fcae_ui_layer::kRmlUi;
-        if(want!=fcae_ui_layer::UsingRmlUi()) {
-            if(want) {
-                _input.reset();io.ClearEventsQueue();fcae_rmlui::RendererSetMetalDevice((__bridge void*)metal);
-                fcae_rmlui::SetClipboardWriter([](const char* text){UIPasteboard.generalPasteboard.string=[NSString stringWithUTF8String:text?text:""];});
-                fcae_rmlui::SetClipboardReader([]()->const char* {static std::string value;value=UIPasteboard.generalPasteboard.string.UTF8String ?: "";return value.c_str();});
-                NSString* folder=[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"fcae_ui"];
-                if(!fcae_ui_layer::InitialiseRmlUi(folder.UTF8String,(int)view.drawableSize.width,(int)view.drawableSize.height)) {g_app.add_log(FCAE_LOG_ERROR,fcae_ui_layer::LastError());g_app.ui_layer=0;ui_save_config();}
-            } else {if(_rmlTouch)fcae_rmlui::Context()->ProcessTouchCancel(Rml::TouchList{{0,_rmlPosition}});_rmlTouch=false;_pointer=nil;fcae_ui_layer::ShutdownRmlUi();}
-        }
-    }
-#endif
     id<MTLCommandBuffer> command=[_commands commandBuffer];
     id<MTLRenderCommandEncoder> encoder=[command renderCommandEncoderWithDescriptor:pass];
-#if FCAE_RMLUI_COMPILED
-    if(fcae_ui_layer::UsingRmlUi()) {
-        io.ClearEventsQueue();const int w=std::max(1,(int)view.drawableSize.width),h=std::max(1,(int)view.drawableSize.height);
-        fcae_rmlui::Context()->SetDensityIndependentPixelRatio(io.DisplayFramebufferScale.x);
-        fcae_rmlui::Context()->SetDimensions({w,h});fcae_rmlui::RendererSetPixelScale(1.0f);
-        fcae_rmlui::RendererSetMetalEncoder((__bridge void*)encoder,w,h);
-        fcae_ui_layer::RenderRmlUiFrame(io.DeltaTime,w,h);
-    } else
-#endif
     { ImGui_ImplMetal_NewFrame(pass);ImGui::NewFrame();ui_frame();ImGui::Render();ImGui_ImplMetal_RenderDrawData(ImGui::GetDrawData(),command,encoder); }
     [encoder endEncoding];[command presentDrawable:drawable];[command commit];
-    const bool keepKeyboard =
-#if FCAE_RMLUI_COMPILED
-        fcae_ui_layer::UsingRmlUi() ? fcae_rmlui::WantsTextInput() :
-#endif
-        (io.WantTextInput || UiText::wants_keyboard() || _input.keep_keyboard_open());
+    const bool keepKeyboard = (io.WantTextInput || UiText::wants_keyboard() || _input.keep_keyboard_open());
     if (keepKeyboard && !self.isFirstResponder) [self becomeFirstResponder];
     if (!keepKeyboard && self.isFirstResponder) [self resignFirstResponder];
 }
@@ -257,10 +164,6 @@ ImTextureID sponsor_texture_update(const uint8_t* rgba,int width,int height,uint
     [super setPaused:paused];
     if (!ImGui::GetCurrentContext()) return;
     ui_set_window_visible(!paused);ui_set_window_focused(!paused);ImGui::GetIO().AddFocusEvent(!paused);
-#if FCAE_RMLUI_COMPILED
-    if (_rmlTouch && fcae_ui_layer::UsingRmlUi()) fcae_rmlui::Context()->ProcessTouchCancel(Rml::TouchList{{0,_rmlPosition}});
-    _rmlTouch=false;
-#endif
     _input.reset();_pointer=nil;_lastFrame=_lastTick=0;_settleFrames=paused?0:2;
     if (paused) {UiText::reset();ios_flush_settings();for (auto& texture:textures)texture={};ui_logo_texture_release();[self resignFirstResponder];}
 }
@@ -282,7 +185,6 @@ ImTextureID sponsor_texture_update(const uint8_t* rgba,int width,int height,uint
 - (void)keyboard:(NSNotification*)notification {
     const BOOL hiding=[notification.name isEqualToString:UIKeyboardWillHideNotification];
     _keyboard=hiding?CGRectZero:[notification.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
-    if (hiding) [_surface keyboardWillHide];
     [self.view setNeedsLayout];
 }
 - (void)viewDidLayoutSubviews {

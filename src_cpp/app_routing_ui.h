@@ -67,7 +67,7 @@ public:
     void deferred_apply(bool enabled) { deferred_apply_ = enabled; }
     void accepted() { saved_mode_ = mode_; saved_selected_ = selected_; dirty_ = false; }
     // Desktop and iOS policy writes acknowledge synchronously. Do not leave a
-    // rejected draft looking like the active policy in the RmlUi picker.
+    // rejected draft looking like the active policy.
     bool restore_if_unaccepted() {
         if (mode_ == saved_mode_ && selected_ == saved_selected_) return true;
         mode_ = saved_mode_; selected_ = saved_selected_; dirty_ = false;

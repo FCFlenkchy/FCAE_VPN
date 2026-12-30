@@ -1,7 +1,6 @@
 //
-// The application's own icon, resampled to 128x128: the title-bar mark of
-// both widget layers, read from one set of bytes so the two headers cannot
-// disagree about what the product looks like.
+// The application's own icon, resampled to 128x128: the title-bar mark, read
+// from one set of bytes.
 #pragma once
 
 #include <cstdint>

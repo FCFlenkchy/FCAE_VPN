@@ -472,112 +472,6 @@ function(fcae_apply_freetype target_name)
 endfunction()
 
 
-# ---------------------------------------------------------------------------
-# RmlUi (optional second interface layer)
-#
-# This is the whole interface rebuilt as documents and style sheets instead of
-# immediate-mode calls: the same three pages, the same palette, the same
-# engine underneath.
-#
-# It is compiled INTO the normal fcaevpn executable, not into a separate one:
-# both layers ship in the same binary and the user picks between them in
-# App Settings ("Rendering layer"), stored as ui_layer in FCAE_VPN.cfg. A
-# separate executable would have meant telling users which file to run, which
-# is the thing the setting exists to avoid.
-#
-# Turn it on with -DFCAE_RMLUI=ON. RmlUi itself is a submodule
-# (src_cpp/rmlui, pinned in .gitmodules), so a normal `git clone --recursive`
-# is the whole setup and there is no path to point at. FCAE_RMLUI_ROOT still
-# overrides the location for a build against a checkout elsewhere.
-#
-# On by default: every platform this tree ships is expected to carry both
-# layers, so the App Settings switch has something to switch to. A build that
-# does not want it says -DFCAE_RMLUI=OFF and gets the ImGui-only executable, and
-# the setting then falls back to Dear ImGui rather than failing.
-#
-# FreeType comes from the same vendored target the ImGui build uses, so there
-# is no new system dependency beyond what RmlUi itself needs (zlib).
-# ---------------------------------------------------------------------------
-option(FCAE_RMLUI "Build the RmlUi interface variant" ON)
-# Said out loud at configure time, in the same words either way, so a build log
-# answers "is RmlUi in this binary?" without reading the source tree.
-if(FCAE_RMLUI)
-  message(STATUS "RmlUi layer: ON (both interfaces in one binary)")
-else()
-  message(STATUS "RmlUi layer: OFF (asked for with -DFCAE_RMLUI=OFF; Dear ImGui is the only interface in this build)")
-endif()
-# The submodule is where RmlUi comes from now. A caller can still point
-# FCAE_RMLUI_ROOT somewhere else (a checkout shared between trees, say).
-set(FCAE_RMLUI_SUBMODULE "${CMAKE_SOURCE_DIR}/src_cpp/rmlui")
-set(FCAE_RMLUI_ROOT "" CACHE PATH "Path to an RmlUi source checkout (default: the src_cpp/rmlui submodule)")
-
-if(FCAE_RMLUI)
-  if(NOT FCAE_RMLUI_ROOT)
-    set(FCAE_RMLUI_ROOT "${FCAE_RMLUI_SUBMODULE}")
-  endif()
-  if(NOT EXISTS "${FCAE_RMLUI_ROOT}/Include/RmlUi/Core.h")
-    if(FCAE_RMLUI_ROOT STREQUAL FCAE_RMLUI_SUBMODULE)
-      message(FATAL_ERROR
-        "FCAE_RMLUI=ON but the RmlUi submodule is not checked out. Run:\n"
-        "  git submodule update --init src_cpp/rmlui")
-    endif()
-    message(FATAL_ERROR "FCAE_RMLUI_ROOT=${FCAE_RMLUI_ROOT} has no Include/RmlUi/Core.h")
-  endif()
-  message(STATUS "RmlUi layer: ${FCAE_RMLUI_ROOT}")
-
-  if(NOT FCAE_FREETYPE_ENABLED)
-    message(FATAL_ERROR "FCAE_RMLUI needs the FreeType target (set FCAE_FREETYPE=ON)")
-  endif()
-
-  # RmlUi's core: every translation unit under Source/Core.
-  file(GLOB_RECURSE FCAE_RMLUI_SOURCES CONFIGURE_DEPENDS
-      "${FCAE_RMLUI_ROOT}/Source/Core/*.cpp")
-
-  # RmlUi's core: every translation unit under Source/Core, plus the host and
-  # the OpenGL backend. These are added to the same application target further
-  # down (see FCAE_RMLUI_ATTACH below) rather than to an executable of their own.
-  set(FCAE_RMLUI_ATTACH
-      ${FCAE_RMLUI_SOURCES}
-      ${CMAKE_SOURCE_DIR}/src_cpp/fcae_ui/rml/fcae_rmlui_main.cpp
-      ${CMAKE_SOURCE_DIR}/src_cpp/fcae_ui/backends/gl3/rmlui_renderer.cpp
-  )
-
-  # RmlUi 6.3 decodes images through its vendored stb_image, so the layer needs
-  # no system zlib (the Windows cross job has none).
-  set(FCAE_RMLUI_LIBS "")
-
-  # The pages and the theme travel inside the executable, like the fonts and
-  # icons: the host file interface serves them from memory, so a release is the
-  # executable alone and no fcae_ui folder is staged beside it or packaged.
-  # The generated header holds one hex-chunk list per file, in the same shape
-  # as the font headers (ui_cjk_font_data.h), decoded by fcae_rmlui_documents.h.
-  set(FCAE_RMLUI_DOCUMENTS
-      "${CMAKE_SOURCE_DIR}/src_cpp/fcae_ui/rml/home.rml"
-      "${CMAKE_SOURCE_DIR}/src_cpp/fcae_ui/rml/logs.rml"
-      "${CMAKE_SOURCE_DIR}/src_cpp/fcae_ui/rml/settings.rml"
-      "${CMAKE_SOURCE_DIR}/src_cpp/fcae_ui/rml/fcae_theme.rcss")
-  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${FCAE_RMLUI_DOCUMENTS})
-  set(_rml_doc_header "${CMAKE_BINARY_DIR}/fcae_rmlui_documents_embedded.h")
-  file(WRITE "${_rml_doc_header}"
-    "#pragma once\n// Generated from src_cpp/fcae_ui/rml. Do not edit.\n")
-  foreach(_rml_doc IN LISTS FCAE_RMLUI_DOCUMENTS)
-    get_filename_component(_rml_name "${_rml_doc}" NAME)
-    string(MAKE_C_IDENTIFIER "${_rml_name}" _rml_ident)
-    file(READ "${_rml_doc}" _rml_hex HEX)
-    string(LENGTH "${_rml_hex}" _rml_len)
-    file(APPEND "${_rml_doc_header}"
-      "inline const char* const* fcae_rml_doc_${_rml_ident}_hex() {\n  static const char* const chunks[] = {\n")
-    set(_rml_pos 0)
-    while(_rml_pos LESS _rml_len)
-      string(SUBSTRING "${_rml_hex}" ${_rml_pos} 8000 _rml_chunk)
-      file(APPEND "${_rml_doc_header}" "\"${_rml_chunk}\",\n")
-      math(EXPR _rml_pos "${_rml_pos}+8000")
-    endwhile()
-    file(APPEND "${_rml_doc_header}" "nullptr};\n  return chunks;\n}\n")
-  endforeach()
-  unset(_rml_hex)
-endif()
-
 # Public C header for the FFI layer, so sources just #include "fcae.h".
 set(FCAE_FFI_INCLUDE_DIR ${CMAKE_SOURCE_DIR}/core/fcae-ffi/include)
 
@@ -1101,19 +995,6 @@ elseif(WIN32 OR AETHER_TARGET STREQUAL "WIN_X64")
     fcae_apply_freetype(fcaevpn)
     target_link_libraries(fcaevpn PRIVATE fcae_bidi)
 
-    if(FCAE_RMLUI)
-      target_sources(fcaevpn PRIVATE ${FCAE_RMLUI_SOURCES}
-        ${CMAKE_SOURCE_DIR}/src_cpp/fcae_ui/rml/fcae_rmlui_main.cpp
-        ${CMAKE_SOURCE_DIR}/src_cpp/fcae_ui/backends/dx11/rmlui_renderer.cpp
-        ${CMAKE_SOURCE_DIR}/src_cpp/fcae_ui/backends/dx11/RmlUi_Renderer_DX11.cpp
-        ${CMAKE_SOURCE_DIR}/src_cpp/fcae_ui/rml/fcae_rmlui_platform_win32.cpp)
-      target_include_directories(fcaevpn PRIVATE ${FCAE_RMLUI_ROOT}/Include ${FCAE_RMLUI_ROOT}/Source ${FCAE_RMLUI_ROOT}/Backends)
-      target_compile_definitions(fcaevpn PRIVATE FCAE_RMLUI_ENABLED=1 FCAE_RMLUI_DX11=1 RMLUI_FONT_ENGINE_FREETYPE RMLUI_STATIC_LIB)
-      target_link_libraries(fcaevpn PRIVATE ${FCAE_RMLUI_LIBS} imm32)
-      # The documents and theme are compiled into the executable (see
-      # FCAE_RMLUI_DOCUMENTS above); nothing is copied beside it.
-    endif()
-
     target_include_directories(fcaevpn PRIVATE
         ${IMGUI_DIR} ${IMGUI_BACKEND_DIR} ${FCAE_UI_DIR}
         ${CMAKE_SOURCE_DIR}/include
@@ -1239,16 +1120,6 @@ elseif(APPLE OR AETHER_TARGET STREQUAL "MACOS_ARM64" OR AETHER_TARGET STREQUAL "
 
     fcae_apply_freetype(fcaevpn)
     target_link_libraries(fcaevpn PRIVATE fcae_bidi)
-    if(FCAE_RMLUI)
-      target_sources(fcaevpn PRIVATE ${FCAE_RMLUI_SOURCES}
-        ${CMAKE_SOURCE_DIR}/src_cpp/fcae_ui/rml/fcae_rmlui_main.cpp
-        ${CMAKE_SOURCE_DIR}/src_cpp/fcae_ui/backends/metal/rmlui_renderer.mm)
-      target_include_directories(fcaevpn PRIVATE ${FCAE_RMLUI_ROOT}/Include ${FCAE_RMLUI_ROOT}/Source)
-      target_compile_definitions(fcaevpn PRIVATE FCAE_RMLUI_ENABLED=1 FCAE_RMLUI_METAL=1 RMLUI_FONT_ENGINE_FREETYPE RMLUI_STATIC_LIB)
-      target_link_libraries(fcaevpn PRIVATE ${FCAE_RMLUI_LIBS})
-      # The documents and theme are compiled into the executable (see
-      # FCAE_RMLUI_DOCUMENTS above); nothing is copied into the bundle.
-    endif()
 
     target_include_directories(fcaevpn PRIVATE
         ${IMGUI_DIR} ${IMGUI_BACKEND_DIR} ${FCAE_UI_DIR}
@@ -1410,22 +1281,9 @@ elseif(UNIX)
         ${IMGUI_BACKEND_DIR}/imgui_impl_opengl3.cpp
         ${CMAKE_SOURCE_DIR}/src_cpp/main_linux_glfw.cpp
         ${UI_SOURCES}
-        ${FCAE_RMLUI_ATTACH}
     )
     fcae_apply_freetype(fcaevpn)
     target_link_libraries(fcaevpn PRIVATE fcae_bidi)
-
-    if(FCAE_RMLUI)
-      # Both layers in one binary: the documents are compiled in (see
-      # FCAE_RMLUI_DOCUMENTS above), and the RmlUi layer is compiled against
-      # the GL the host already links.
-      target_sources(fcaevpn PRIVATE ${FCAE_RMLUI_ROOT}/Backends/RmlUi_Platform_GLFW.cpp)
-      target_include_directories(fcaevpn PRIVATE ${FCAE_RMLUI_ROOT}/Include ${FCAE_RMLUI_ROOT}/Source ${FCAE_RMLUI_ROOT}/Backends)
-      target_compile_definitions(fcaevpn PRIVATE
-          RMLUI_FONT_ENGINE_FREETYPE
-          FCAE_RMLUI_GL=1)
-      target_link_libraries(fcaevpn PRIVATE ${FCAE_RMLUI_LIBS})
-    endif()
 
     target_include_directories(fcaevpn PRIVATE
         ${IMGUI_DIR} ${IMGUI_BACKEND_DIR} ${FCAE_UI_DIR}
@@ -1503,12 +1361,6 @@ if(AETHER_TARGET STREQUAL "ANDROID_ARM64" OR AETHER_TARGET STREQUAL "ANDROID_ARM
     target_link_libraries(fcaevpn_native PRIVATE EGL GLESv3)
     fcae_apply_freetype(fcaevpn_native)
     target_link_libraries(fcaevpn_native PRIVATE fcae_bidi)
-    if(FCAE_RMLUI)
-        target_sources(fcaevpn_native PRIVATE ${FCAE_RMLUI_ATTACH})
-        target_include_directories(fcaevpn_native PRIVATE ${FCAE_RMLUI_ROOT}/Include ${FCAE_RMLUI_ROOT}/Source)
-        target_compile_definitions(fcaevpn_native PRIVATE FCAE_RMLUI_GL=1 RMLUI_FONT_ENGINE_FREETYPE)
-        target_link_libraries(fcaevpn_native PRIVATE ${FCAE_RMLUI_LIBS})
-    endif()
     set(AETHER_COMPILE_TARGET fcaevpn_native)
 else()
     set(AETHER_COMPILE_TARGET fcaevpn)

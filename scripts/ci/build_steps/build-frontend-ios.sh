@@ -21,13 +21,13 @@ if [[ "${FCAE_IS_PRERELEASE:-false}" == true ]]; then channel_flags=FCAE_IS_PRER
 # FreeType (used by imgui_freetype.cpp for the app's text) is built here,
 # before Xcode starts. The build phase then
 # finds the library already built and does nothing.
-freetype_dir="$PWD/build/ios/Build/Products/rml-freetype"
-FCAE_RML_FREETYPE_DIR="$freetype_dir" sh ios/build_rmlui_freetype.sh
+freetype_dir="$PWD/build/ios/Build/Products/freetype"
+FCAE_FREETYPE_DIR="$freetype_dir" sh ios/build_freetype.sh
 xcodebuild -project ios/FCAE.xcodeproj -scheme FCAE -configuration Release \
   -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build/ios \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' \
   "MARKETING_VERSION=${FCAE_MACOS_VERSION:-1.0.0}" \
   "FCAE_RELEASE_VERSION=${FCAE_VERSION:-1.0.0}" \
   "FCAE_CHANNEL_FLAGS=$channel_flags" \
-  "FCAE_RML_FREETYPE_DIR=$freetype_dir" \
+  "FCAE_FREETYPE_DIR=$freetype_dir" \
   CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER:-1}" build

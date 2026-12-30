@@ -137,8 +137,7 @@ android {
                     // r27+; CMakeLists.txt also passes the raw linker flags
                     // for older NDKs.
                     "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON",
-                    "-DAETHER_TARGET=${cmakeTarget}",
-                    "-DFCAE_RMLUI=ON"
+                    "-DAETHER_TARGET=${cmakeTarget}"
                 )
             }
         }
@@ -224,6 +223,6 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.6.1")
 }
 
-// The RmlUi documents and theme are compiled into the native library by CMake
-// (FCAE_RMLUI_DOCUMENTS in CMakeLists.txt), so the APK carries no fcae_ui
-// assets and nothing is staged here.
+// The UI assets (fonts, icons and wallpaper) are compiled into the native
+// library by CMake, so the APK carries no separate fcae_ui assets and nothing
+// is staged here.

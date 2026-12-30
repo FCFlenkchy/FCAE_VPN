@@ -33,11 +33,6 @@
 #include "imgui_impl_opengl3.h"
 
 #include "ui_render.h"
-#include "fcae_ui_layer.h"
-#if FCAE_RMLUI_COMPILED
-#include <RmlUi/Core/Context.h>
-#include "RmlUi_Platform_GLFW.h"
-#endif
 #include "ui_font.h"
 
 // Window / taskbar icon, embedded so it is right even when the app runs
@@ -51,77 +46,6 @@
 #include "app_icon_hints.h"
 static std::unordered_map<std::string,GLuint> app_icon_textures;
 static void release_app_icons(){for(const auto& entry:app_icon_textures)if(entry.second)glDeleteTextures(1,&entry.second);app_icon_textures.clear();}
-// The window a document's copy goes out through; see the RmlUi startup below.
-static GLFWwindow* g_clipboard_window = nullptr;
-#if FCAE_RMLUI_COMPILED
-// GLFW reports window coordinates in screen points and framebuffer coordinates
-// in physical pixels. Keep both the context dimensions and the dp ratio in the
-// same physical-pixel model; the cursor helper below already does this for input.
-static void sync_rml_geometry(GLFWwindow* window) {
-    auto* context=fcae_rmlui::Context();
-    if(!context) return;
-    int window_w=0,window_h=0,framebuffer_w=0,framebuffer_h=0;
-    glfwGetWindowSize(window,&window_w,&window_h);
-    glfwGetFramebufferSize(window,&framebuffer_w,&framebuffer_h);
-    if(framebuffer_w<=0 || framebuffer_h<=0) return;
-    const float scale=window_w>0 ? (float)framebuffer_w/(float)window_w : 1.0f;
-    context->SetDensityIndependentPixelRatio(scale);
-    context->SetDimensions({framebuffer_w,framebuffer_h});
-}
-
-static int rml_modifiers(GLFWwindow* w) {
-    int mods = 0;
-    if (glfwGetKey(w, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS || glfwGetKey(w, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS) mods |= GLFW_MOD_SHIFT;
-    if (glfwGetKey(w, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS || glfwGetKey(w, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS) mods |= GLFW_MOD_CONTROL;
-    if (glfwGetKey(w, GLFW_KEY_LEFT_ALT) == GLFW_PRESS || glfwGetKey(w, GLFW_KEY_RIGHT_ALT) == GLFW_PRESS) mods |= GLFW_MOD_ALT;
-    if (glfwGetKey(w, GLFW_KEY_LEFT_SUPER) == GLFW_PRESS || glfwGetKey(w, GLFW_KEY_RIGHT_SUPER) == GLFW_PRESS) mods |= GLFW_MOD_SUPER;
-    return mods;
-}
-// Installed before the ImGui backend, which chains these callbacks. Events are
-// delivered only to the active RmlUi context, never to a destroyed document.
-static void install_rml_input(GLFWwindow* window) {
-    glfwSetCursorPosCallback(window, [](GLFWwindow* w, double x, double y) {
-        if (!fcae_ui_layer::UsingRmlUi()) return;
-        int ww = 0, wh = 0; glfwGetWindowSize(w, &ww, &wh);
-        if (ww > 0 && wh > 0) RmlGLFW::ProcessCursorPosCallback(fcae_rmlui::Context(), w, x, y, rml_modifiers(w));
-        ui_request_redraw();
-    });
-    glfwSetCursorEnterCallback(window, [](GLFWwindow*, int entered) {
-        if (fcae_ui_layer::UsingRmlUi()) { RmlGLFW::ProcessCursorEnterCallback(fcae_rmlui::Context(), entered); ui_request_redraw(); }
-    });
-    glfwSetMouseButtonCallback(window, [](GLFWwindow*, int button, int action, int mods) {
-        if (fcae_ui_layer::UsingRmlUi()) { RmlGLFW::ProcessMouseButtonCallback(fcae_rmlui::Context(), button, action, mods); ui_request_redraw(); }
-    });
-    glfwSetScrollCallback(window, [](GLFWwindow* w, double, double y) {
-        if (fcae_ui_layer::UsingRmlUi()) {
-            const int mods = rml_modifiers(w);
-            // Shift with the wheel is the sideways wheel, as it is on the Dear
-            // ImGui page. The RmlUi helper forwards only the vertical one, and
-            // a log line wider than its panel is reached sideways.
-            // RmlUi scrolls right for a positive x delta; Shift+wheel-up is
-            // positive y from GLFW and must scroll left, matching ImGui's
-            // axis swap, so negate it as the vertical helper does.
-            if (mods & GLFW_MOD_SHIFT)
-                fcae_rmlui::Context()->ProcessMouseWheel(Rml::Vector2f(-(float)y, 0.0f), RmlGLFW::ConvertKeyModifiers(mods));
-            else
-                RmlGLFW::ProcessScrollCallback(fcae_rmlui::Context(), y, mods);
-            ui_request_redraw();
-        }
-    });
-    glfwSetKeyCallback(window, [](GLFWwindow*, int key, int, int action, int mods) {
-        if (fcae_ui_layer::UsingRmlUi()) { RmlGLFW::ProcessKeyCallback(fcae_rmlui::Context(), key, action, mods); ui_request_redraw(); }
-    });
-    glfwSetCharCallback(window, [](GLFWwindow*, unsigned int character) {
-        if (fcae_ui_layer::UsingRmlUi()) { RmlGLFW::ProcessCharCallback(fcae_rmlui::Context(), character); ui_request_redraw(); }
-    });
-#ifdef GLFW_VERSION_3_3
-    glfwSetWindowContentScaleCallback(window, [](GLFWwindow* w, float, float) {
-        if (fcae_ui_layer::UsingRmlUi()) { sync_rml_geometry(w); ui_request_redraw(); }
-    });
-#endif
-}
-#endif
-
 ImTextureID app_routing_icon(const std::string& executable) {
     auto found=app_icon_textures.find(executable);if(found!=app_icon_textures.end())return (ImTextureID)(intptr_t)found->second;
     if(app_icon_textures.size()>=512)return ImTextureID{};
@@ -477,13 +401,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     glfwSetWindowSizeLimits(window, 480, 360, GLFW_DONT_CARE, GLFW_DONT_CARE);
-    glfwSetFramebufferSizeCallback(window, [](GLFWwindow* w, int width, int height) {
-#if FCAE_RMLUI_COMPILED
-        (void)width; (void)height;
-        if (fcae_ui_layer::UsingRmlUi()) sync_rml_geometry(w);
-#else
-        (void)w; (void)width; (void)height;
-#endif
+    glfwSetFramebufferSizeCallback(window, [](GLFWwindow*, int, int) {
         ui_request_redraw();
     });
     glfwMakeContextCurrent(window);
@@ -553,27 +471,10 @@ int main(int argc, char** argv) {
     // arriving as a late repaint after the idle timeout.
     ui_set_window_handle(window);
 
-#if FCAE_RMLUI_COMPILED
-    install_rml_input(window);
-#endif
     ImGui_ImplGlfw_InitForOpenGL(window, true);
-    // Set before the RmlUi layer starts, because a document can copy text on
-    // its first frame. The Dear ImGui backend keeps the window to itself, so it
-    // is held here for the one call that has to reach the platform's clipboard.
-    g_clipboard_window = window;
     ImGui_ImplOpenGL3_Init("#version 330");
 
     ui_init();
-
-#if FCAE_RMLUI_COMPILED
-    fcae_rmlui::SetClipboardWriter([](const char* text) {
-        if (g_clipboard_window) glfwSetClipboardString(g_clipboard_window, text ? text : "");
-    });
-    fcae_rmlui::SetClipboardReader([]() -> const char* {
-        return g_clipboard_window ? glfwGetClipboardString(g_clipboard_window) : nullptr;
-    });
-    bool layer_initialised = false;
-#endif
 
     // Paint only for input or changed UI content; block on events while idle.
     constexpr double min_frame_interval = UiFrame::interaction_interval;
@@ -626,77 +527,23 @@ int main(int argc, char** argv) {
             continue;
         }
 
-#if FCAE_RMLUI_COMPILED
-        // A selection is applied at a frame boundary, after input dispatch has
-        // finished. The shared engine and connection are never restarted.
-        if (ui_runtime_finished()) {
-            const bool want_rmlui = fcae_ui_layer::FromSettings() == fcae_ui_layer::kRmlUi;
-            if (want_rmlui != fcae_ui_layer::UsingRmlUi()) {
-                ImGuiIO& io = ImGui::GetIO();
-                io.ClearEventsQueue(); io.ClearInputKeys(); io.ClearInputMouse();
-                ImGui::ClearActiveID();
-                ImGui::ClosePopupsOverWindow(nullptr, false);
-                if (want_rmlui) {
-                    int width = 0, height = 0;
-                    glfwGetFramebufferSize(window, &width, &height);
-                    std::error_code ec;
-                    const auto executable = std::filesystem::read_symlink("/proc/self/exe", ec);
-                    const std::string documents = ec ? "fcae_ui" : (executable.parent_path() / "fcae_ui").string();
-                    bool started = fcae_ui_layer::InitialiseRmlUi(documents.c_str(), width, height);
-                    if (started) sync_rml_geometry(window);
-                    std::string reason = started ? "" : fcae_ui_layer::LastError();
-                    if (started && layer_initialised && !fcae_rmlui::ShowPage(0)) {
-                        reason = "the settings page could not be loaded";
-                        fcae_ui_layer::ShutdownRmlUi();
-                        started = false;
-                    }
-                    if (!started) {
-                        const std::string error = "RmlUi could not start: " + reason;
-                        g_app.add_log(FCAE_LOG_ERROR, error.c_str());
-                        std::fprintf(stderr, "fcae: %s; using Dear ImGui\n", error.c_str());
-                        g_app.ui_layer = 0;
-                        ui_save_config();
-                    }
-                } else {
-                    fcae_ui_layer::ShutdownRmlUi();
-                    ui_show_settings();
-                }
-                ui_request_redraw();
-            }
-            layer_initialised = true;
-        }
-#endif
-        if (fcae_ui_layer::UsingRmlUi()) ImGui::GetIO().ClearEventsQueue();
         if (!ui_should_render(interacting)) continue;
 
         last_frame_time = now;
 
-        if (fcae_ui_layer::UsingRmlUi()) {
-            // The RmlUi layer owns the frame: it updates the documents, asks the
-            // renderer for geometry and submits it through the same GL context.
-            int display_w, display_h;
-            glfwGetFramebufferSize(window, &display_w, &display_h);
-            sync_rml_geometry(window);
-            fcae_rmlui::RendererSetPixelScale(1.0f);
-            glViewport(0, 0, display_w, display_h);
-            glClearColor(0.05f, 0.05f, 0.08f, 1.0f);
-            glClear(GL_COLOR_BUFFER_BIT);
-            fcae_ui_layer::RenderRmlUiFrame(1.0 / 60.0, display_w, display_h);
-        } else {
-            ImGui_ImplOpenGL3_NewFrame();
-            ImGui_ImplGlfw_NewFrame();
-            ImGui::NewFrame();
+        ImGui_ImplOpenGL3_NewFrame();
+        ImGui_ImplGlfw_NewFrame();
+        ImGui::NewFrame();
 
-            ui_frame();
+        ui_frame();
 
-            ImGui::Render();
-            int display_w, display_h;
-            glfwGetFramebufferSize(window, &display_w, &display_h);
-            glViewport(0, 0, display_w, display_h);
-            glClearColor(0.05f, 0.05f, 0.08f, 1.0f);
-            glClear(GL_COLOR_BUFFER_BIT);
-            ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
-        }
+        ImGui::Render();
+        int display_w, display_h;
+        glfwGetFramebufferSize(window, &display_w, &display_h);
+        glViewport(0, 0, display_w, display_h);
+        glClearColor(0.05f, 0.05f, 0.08f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 
         glfwSwapBuffers(window);
     }
@@ -705,7 +552,6 @@ int main(int argc, char** argv) {
     instance_stop();
 #endif
     ui_set_window_handle(nullptr);
-    fcae_ui_layer::ShutdownRmlUi();
     ui_shutdown();
     release_cached_visuals();
 

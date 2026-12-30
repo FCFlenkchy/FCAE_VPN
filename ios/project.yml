@@ -18,9 +18,9 @@ settings:
       - $(SRCROOT)
       - $(DERIVED_FILE_DIR)
       - $(SRCROOT)/../src_cpp
-      # The UI headers include each other by bare name (fcae_ui_layer.h,
-      # fcae_paint.h); CMake lists this directory as FCAE_UI_DIR, and without
-      # it here App.mm and the RmlUi host fail with "file not found".
+      # The UI headers include each other by bare name (fcae_paint.h);
+      # CMake lists this directory as FCAE_UI_DIR, and without it here App.mm
+      # fails with "file not found".
       - $(SRCROOT)/../src_cpp/fcae_ui
       - $(SRCROOT)/../src_cpp/imgui
       - $(SRCROOT)/../src_cpp/imgui/backends
@@ -51,17 +51,6 @@ targets:
       - Config.mm
       - Assets.xcassets
       - ../src_cpp/fcae_ui/imgui/ui_render.cpp
-      # Both interfaces, as on macOS: RmlUi's core, the host that owns the
-      # documents, and the Metal renderer. Xcode takes sources by name rather
-      # than from a CMake option, so this list and FCAE_RMLUI_ENABLED /
-      # FCAE_RMLUI_METAL below are what decide whether the layer exists here.
-      # Keep the three in step: sources without the flags link the whole
-      # interface for nothing, and flags without the sources would offer the
-      # user a switch that cannot work.
-      - path: ../src_cpp/rmlui/Source/Core
-        excludes: ['**/*.h', '**/CMakeLists.txt']
-      - ../src_cpp/fcae_ui/rml/fcae_rmlui_main.cpp
-      - ../src_cpp/fcae_ui/backends/metal/rmlui_renderer.mm
       - ../src_cpp/third_party/sheenbidi/Source/SheenBidi.c
       - ../src_cpp/third_party/harfbuzz/src/harfbuzz.cc
       - ../src_cpp/imgui/imgui.cpp
@@ -71,43 +60,12 @@ targets:
       - ../src_cpp/imgui/misc/freetype/imgui_freetype.cpp
       - ../src_cpp/imgui/backends/imgui_impl_metal.mm
     preBuildScripts:
-      # Not RmlUi's: this builds the pinned FreeType that
+      # Builds the pinned FreeType that
       # ../src_cpp/imgui/misc/freetype/imgui_freetype.cpp -- in the sources
-      # above -- links against, so the app's text is still rendered with it
+      # above -- links against, so the app's text is rendered with it
       # (FCAE_HAVE_FREETYPE=1 below).
       - name: Build FreeType for iOS
-        script: '"${SRCROOT}/build_rmlui_freetype.sh"'
-        basedOnDependencyAnalysis: false
-      # RmlUi's: the pages and theme are compiled into the executable, like on
-      # the other platforms, so no fcae_ui folder ships in the bundle. The
-      # generated header holds one hex-chunk list per document, in the shape
-      # fcae_rmlui_documents.h decodes (CMakeLists.txt generates the same file).
-      - name: Generate RmlUi documents header
-        inputFiles:
-          - $(SRCROOT)/../src_cpp/fcae_ui/rml/home.rml
-          - $(SRCROOT)/../src_cpp/fcae_ui/rml/logs.rml
-          - $(SRCROOT)/../src_cpp/fcae_ui/rml/settings.rml
-          - $(SRCROOT)/../src_cpp/fcae_ui/rml/fcae_theme.rcss
-        outputFiles:
-          - $(DERIVED_FILE_DIR)/fcae_rmlui_documents_embedded.h
-        script: |
-          python3 - <<'PY'
-          import os
-          from pathlib import Path
-
-          folder = Path(os.environ["SRCROOT"]).parent / "src_cpp/fcae_ui/rml"
-          output = Path(os.environ["DERIVED_FILE_DIR"]) / "fcae_rmlui_documents_embedded.h"
-          names = ["home.rml", "logs.rml", "settings.rml", "fcae_theme.rcss"]
-          header = "#pragma once\n// Generated from src_cpp/fcae_ui/rml. Do not edit.\n"
-          for name in names:
-              ident = "".join(c if c.isalnum() or c == "_" else "_" for c in name)
-              data = (folder / name).read_bytes().hex()
-              header += f"inline const char* const* fcae_rml_doc_{ident}_hex() {{\n  static const char* const chunks[] = {{\n"
-              header += "".join('"' + data[i:i+8000] + '",\n' for i in range(0, len(data), 8000))
-              header += "nullptr};\n  return chunks;\n}\n"
-          output.parent.mkdir(parents=True, exist_ok=True)
-          output.write_text(header)
-          PY
+        script: '"${SRCROOT}/build_freetype.sh"'
         basedOnDependencyAnalysis: false
       - name: Generate mountain background header
         inputFiles:
@@ -176,17 +134,11 @@ targets:
       base:
         HEADER_SEARCH_PATHS:
           - $(inherited)
-          - $(SRCROOT)/../src_cpp/rmlui/Include
-          - $(SRCROOT)/../src_cpp/rmlui/Source
-          # Kept -- not RmlUi's: the headers of the FreeType that
-          # imgui_freetype.cpp includes.
-          - $(FCAE_RML_FREETYPE_DIR)/freetype-2.13.3/include
-        FCAE_RML_FREETYPE_DIR: $(BUILD_DIR)/rml-freetype
-        # FCAE_RMLUI_ENABLED / FCAE_RMLUI_METAL are what define
-        # FCAE_RMLUI_COMPILED (fcae_rmlui_host.h), so they go with the sources:
-        # with them set and no sources, the layer switch would still offer RmlUi.
-        GCC_PREPROCESSOR_DEFINITIONS: ['$(inherited)', 'FCAE_HAVE_FREETYPE=1', 'FCAE_USE_SHEENBIDI=1', 'FCAE_USE_HARFBUZZ=1', 'SB_CONFIG_UNITY', 'FCAE_RMLUI_ENABLED=1', 'FCAE_RMLUI_METAL=1', 'RMLUI_FONT_ENGINE_FREETYPE', 'RMLUI_STATIC_LIB']
-        OTHER_LDFLAGS: ['$(inherited)', '-L$(FCAE_RML_FREETYPE_DIR)/freetype-2.13.3/objs/.libs', '-lfreetype']
+          # The headers of the FreeType that imgui_freetype.cpp includes.
+          - $(FCAE_FREETYPE_DIR)/freetype-2.13.3/include
+        FCAE_FREETYPE_DIR: $(BUILD_DIR)/freetype
+        GCC_PREPROCESSOR_DEFINITIONS: ['$(inherited)', 'FCAE_HAVE_FREETYPE=1', 'FCAE_USE_SHEENBIDI=1', 'FCAE_USE_HARFBUZZ=1', 'SB_CONFIG_UNITY']
+        OTHER_LDFLAGS: ['$(inherited)', '-L$(FCAE_FREETYPE_DIR)/freetype-2.13.3/objs/.libs', '-lfreetype']
         PRODUCT_BUNDLE_IDENTIFIER: $(FCAE_BUNDLE_ID)
         PRODUCT_NAME: FCAE
         INFOPLIST_FILE: App-Info.plist

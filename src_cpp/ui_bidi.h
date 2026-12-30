@@ -677,8 +677,8 @@ inline void resolve_levels(std::vector<Char>& chars, int base) {
 
 #if defined(FCAE_USE_HARFBUZZ)
 // The bundled font has every glyph also mapped at U+100000 + glyph ID. This
-// lets the existing ImGui and RmlUi renderers draw HarfBuzz substitutions
-// without altering saved UTF-8. Cluster byte spans are preserved for editors.
+// lets the renderer draw HarfBuzz substitutions without altering saved UTF-8.
+// Cluster byte spans are preserved for editors.
 inline hb_font_t* shaping_font() {
     static hb_font_t* font=[] {
         const auto& bytes=ui_shaping_font();

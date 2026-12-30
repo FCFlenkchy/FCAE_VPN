@@ -377,7 +377,7 @@ impl Poll {
     }
 }
 
-/// Thread-safe cache shared by the ImGui and RmlUi frontends.
+/// Thread-safe cache shared by the UI frontend.
 pub struct Cache {
     state: Mutex<State>,
     epoch: AtomicU64,

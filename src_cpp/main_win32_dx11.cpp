@@ -26,11 +26,6 @@
 #include "fcae_logo.h"
 #include "ui_render.h"
 #include "ui_font.h"
-#include "fcae_ui_layer.h"
-#if FCAE_RMLUI_COMPILED
-#include <RmlUi/Core.h>
-#include "RmlUi_Platform_Win32.h"
-#endif
 
 extern "C" void fcae_ui_diagnostic(uint32_t event, uint32_t value);
 
@@ -48,37 +43,6 @@ static ID3D11ShaderResourceView* g_sponsor_views[kUiTextureSlotCount] = {};
 static uint64_t g_sponsor_loaded[kUiTextureSlotCount] = {};
 static int g_sponsor_texture_width[kUiTextureSlotCount] = {};
 static int g_sponsor_texture_height[kUiTextureSlotCount] = {};
-#if FCAE_RMLUI_COMPILED
-static TextInputMethodEditor_Win32 g_rml_ime;
-static std::string g_rml_clipboard;
-static void rml_write_clipboard(const char* value) {
-    const std::wstring text=RmlWin32::ConvertToUTF16(value ? value : "");
-    if (!OpenClipboard(nullptr)) return;
-    if (EmptyClipboard()) {
-        const SIZE_T bytes=(text.size()+1)*sizeof(wchar_t);
-        HGLOBAL mem=GlobalAlloc(GMEM_MOVEABLE,bytes);
-        if (mem) { void* ptr=GlobalLock(mem); if(ptr) { memcpy(ptr,text.c_str(),bytes); GlobalUnlock(mem); if(!SetClipboardData(CF_UNICODETEXT,mem)) GlobalFree(mem); } else GlobalFree(mem); }
-    }
-    CloseClipboard();
-}
-static const char* rml_read_clipboard() {
-    g_rml_clipboard.clear();
-    if (!OpenClipboard(nullptr)) return g_rml_clipboard.c_str();
-    if (HANDLE handle=GetClipboardData(CF_UNICODETEXT)) {
-        if (const wchar_t* value=static_cast<const wchar_t*>(GlobalLock(handle))) {
-            g_rml_clipboard=RmlWin32::ConvertToUTF8(std::wstring(value)); GlobalUnlock(handle);
-        }
-    }
-    CloseClipboard(); return g_rml_clipboard.c_str();
-}
-static std::string rml_document_directory() {
-    std::wstring path(32768,L'\0'); const DWORD n=GetModuleFileNameW(nullptr,path.data(),DWORD(path.size()));
-    if (!n || n>=path.size()) return "fcae_ui";
-    path.resize(n); const auto slash=path.find_last_of(L"\\/");
-    if(slash==std::wstring::npos) return "fcae_ui";
-    return RmlWin32::ConvertToUTF8(path.substr(0,slash)+L"\\fcae_ui");
-}
-#endif
 static bool g_imgui_win32_ready = false;
 static bool g_imgui_dx11_ready = false;
 static bool g_live_resize = false;
@@ -223,30 +187,6 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg
 // "came up tiny". The same factor has to reach ImGui, or the UI would be laid
 // out for 96 DPI inside a window sized for 144.
 // ---------------------------------------------------------------------------
-
-// GetDpiForWindow only exists from Windows 10 1607; resolving it at run time
-// keeps the binary loading on anything older instead of failing to start.
-static UINT window_dpi(HWND hwnd) {
-    using GetDpiForWindowFn = UINT(WINAPI*)(HWND);
-    static GetDpiForWindowFn get_dpi = []() -> GetDpiForWindowFn {
-        const HMODULE user32 = GetModuleHandleW(L"user32.dll");
-        return user32 ? reinterpret_cast<GetDpiForWindowFn>(
-                            reinterpret_cast<void*>(GetProcAddress(user32, "GetDpiForWindow")))
-                      : nullptr;
-    }();
-    if (get_dpi != nullptr && hwnd != nullptr) {
-        const UINT dpi = get_dpi(hwnd);
-        if (dpi != 0) return dpi;
-    }
-    // Pre-1607: the system DPI is the best available answer, and the manifest
-    // is not per-monitor on those builds anyway.
-    HDC screen = GetDC(nullptr);
-    const UINT fallback = screen ? (UINT)GetDeviceCaps(screen, LOGPIXELSX) : 96u;
-    if (screen) ReleaseDC(nullptr, screen);
-    return fallback != 0 ? fallback : 96u;
-}
-
-static float window_dpi_scale(HWND hwnd) { return (float)window_dpi(hwnd) / 96.0f; }
 
 // The designed window size, in pixels.
 //
@@ -465,27 +405,6 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
         else if (lParam == WM_RBUTTONUP || lParam == WM_CONTEXTMENU) show_tray_menu(hWnd);
         return 0;
     }
-#if FCAE_RMLUI_COMPILED
-    if (fcae_ui_layer::UsingRmlUi() && fcae_rmlui::Context()) {
-        // A horizontal wheel, and Shift with the vertical one. The RmlUi Win32
-        // backend forwards only WM_MOUSEWHEEL, so nothing on this platform
-        // could scroll a log line wider than its panel; the Dear ImGui page
-        // swaps Shift+wheel to sideways by itself, and this does the same.
-        if (msg == WM_MOUSEHWHEEL || (msg == WM_MOUSEWHEEL && (GetKeyState(VK_SHIFT) & 0x8000))) {
-            const float delta = (float)(short)HIWORD(wParam) / (float)WHEEL_DELTA;
-            // WM_MOUSEHWHEEL already uses the positive-right convention RmlUi
-            // wants. WM_MOUSEWHEEL is positive wheel-up, and Shift+wheel-up
-            // swaps to scrolling left, so it takes the opposite sign.
-            const float x = msg == WM_MOUSEHWHEEL ? delta : -delta;
-            fcae_rmlui::Context()->ProcessMouseWheel(Rml::Vector2f(x, 0.0f), RmlWin32::GetKeyModifierState());
-            ui_request_redraw();
-            return 0;
-        }
-        const bool propagate=RmlWin32::WindowProcedure(fcae_rmlui::Context(),g_rml_ime,hWnd,msg,wParam,lParam);
-        if ((msg>=WM_MOUSEFIRST && msg<=WM_MOUSELAST) || (msg>=WM_KEYFIRST && msg<=WM_KEYLAST) || (msg>=WM_IME_STARTCOMPOSITION && msg<=WM_IME_KEYLAST)) ui_request_redraw();
-        if (!propagate) return 0;
-    } else
-#endif
     if (g_imgui_win32_ready && ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam))
         return 1;
 
@@ -541,12 +460,7 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
                              SWP_NOZORDER | SWP_NOACTIVATE);
             }
             // The font factor is deliberately not touched here; see the style
-            // block below. RmlUi, however, must resolve dp against the new
-            // monitor's physical-pixel ratio on the next frame.
-#if FCAE_RMLUI_COMPILED
-            if (fcae_ui_layer::UsingRmlUi() && fcae_rmlui::Context())
-                fcae_rmlui::Context()->SetDensityIndependentPixelRatio(window_dpi_scale(hWnd));
-#endif
+            // block below.
             ui_request_redraw();
             break;
         case WM_DISPLAYCHANGE:
@@ -970,9 +884,6 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
         if (g_device_lost) {
             if (frame_now < next_device_retry) return;
             next_device_retry = frame_now + std::chrono::seconds(1);
-#if FCAE_RMLUI_COMPILED
-            fcae_ui_layer::ShutdownRmlUi();
-#endif
             if (g_imgui_dx11_ready) {
                 ImGui_ImplDX11_Shutdown();
                 g_imgui_dx11_ready = false;
@@ -998,35 +909,6 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
         const bool active = g_live_resize || (frame_now - last_input_time) < interaction_tail;
         if (!ui_should_render(active)) return;
 
-#if FCAE_RMLUI_COMPILED
-        if (ui_runtime_ready()) {
-            const bool want=fcae_ui_layer::FromSettings()==fcae_ui_layer::kRmlUi;
-            if (want != fcae_ui_layer::UsingRmlUi()) {
-                if (want) {
-                    RECT client{}; GetClientRect(hWnd,&client);
-                    fcae_rmlui::RendererSetD3DDevice(g_pd3dDevice);
-                    fcae_rmlui::SetPlatformTextInputHandler(&g_rml_ime);
-                    fcae_rmlui::SetClipboardWriter(rml_write_clipboard);
-                    fcae_rmlui::SetClipboardReader(rml_read_clipboard);
-                    const auto directory=rml_document_directory();
-                    if (!fcae_ui_layer::InitialiseRmlUi(directory.c_str(),std::max(1L,client.right),std::max(1L,client.bottom))) {
-                        g_app.add_log(FCAE_LOG_ERROR,fcae_ui_layer::LastError()); g_app.ui_layer=0; ui_save_config();
-                    }
-                } else fcae_ui_layer::ShutdownRmlUi();
-            }
-        }
-        if (fcae_ui_layer::UsingRmlUi()) {
-            RECT client{}; GetClientRect(hWnd,&client);
-            const int width=std::max(1L,client.right), height=std::max(1L,client.bottom);
-            fcae_rmlui::Context()->SetDensityIndependentPixelRatio(window_dpi_scale(hWnd));
-            fcae_rmlui::Context()->SetDimensions({width,height});
-            if (!g_mainRenderTargetView) return;
-            const float clear[4]={0.05f,0.05f,0.08f,1.0f};
-            g_pd3dDeviceContext->ClearRenderTargetView(g_mainRenderTargetView,clear);
-            fcae_rmlui::RendererSetD3DTarget(g_mainRenderTargetView);
-            fcae_ui_layer::RenderRmlUiFrame(1.0/60.0,width,height);
-        } else
-#endif
         {
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();
@@ -1167,10 +1049,6 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
     g_live_resize = false;
     g_draw_frame = {};
     ui_set_window_handle(nullptr);
-#if FCAE_RMLUI_COMPILED
-    fcae_ui_layer::ShutdownRmlUi();
-    fcae_rmlui::SetPlatformTextInputHandler(nullptr);
-#endif
     ui_shutdown();
 
     g_imgui_win32_ready = false;
