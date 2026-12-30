@@ -206,7 +206,7 @@ inline ComboArrow CaptureComboArrow(const char* label, const char* preview_value
     out.clip_min = window->DrawList->GetClipRectMin();
     out.clip_max = window->DrawList->GetClipRectMax();
     out.popup_id = ImHashStr("##ComboPopup", 0, window->GetID(label));
-    out.background = ImGui::GetColorU32(ImGuiCol_ButtonHovered);
+    out.background = ImGui::GetColorU32(ImGuiCol_FrameBgHovered);
     out.text = ImGui::GetColorU32(ImGuiCol_Text);
     out.border = ImGui::GetColorU32(ImGuiCol_Border);
     out.border_shadow = ImGui::GetColorU32(ImGuiCol_BorderShadow);
@@ -267,12 +267,26 @@ struct FrostedComboFill {
 
 } // namespace detail
 
+/// The stock combo paints its arrow button with the global button colours,
+/// which are much brighter than the field body and read as a square patch
+/// inside the capsule. Match them to the frame body so the arrow sits on the
+/// same glass while keeping the stock open/focus/arrow behaviour.
+inline void PushComboArrowColors() {
+    const ImVec4 bg = ImGui::GetStyleColorVec4(ImGuiCol_FrameBg);
+    const ImVec4 hv = ImGui::GetStyleColorVec4(ImGuiCol_FrameBgHovered);
+    const ImVec4 ac = ImGui::GetStyleColorVec4(ImGuiCol_FrameBgActive);
+    ImGui::PushStyleColor(ImGuiCol_Button, bg);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, hv);
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ac);
+}
 inline bool Combo(const char* label, int* current_item, const char* const items[], int items_count,
                   int popup_max_height_in_items = -1) {
     const UiText::FieldStyle field;
     const detail::ComboArrow arrow = detail::CaptureComboArrow(label, nullptr, ImGuiComboFlags_None);
     const detail::FrostedComboFill frost(arrow.frame, arrow.rounding);
+    PushComboArrowColors();
     const bool changed = ImGui::Combo(label, current_item, items, items_count, popup_max_height_in_items);
+    ImGui::PopStyleColor(3);
     detail::FlipComboArrow(arrow);
     return changed;
 }
@@ -280,7 +294,9 @@ inline bool BeginCombo(const char* label, const char* preview_value, ImGuiComboF
     const UiText::FieldStyle field;
     const detail::ComboArrow arrow = detail::CaptureComboArrow(label, preview_value, flags);
     const detail::FrostedComboFill frost(arrow.frame, arrow.rounding);
+    if (!(flags & ImGuiComboFlags_NoArrowButton)) PushComboArrowColors();
     const bool open = ImGui::BeginCombo(label, preview_value, flags);
+    if (!(flags & ImGuiComboFlags_NoArrowButton)) ImGui::PopStyleColor(3);
     detail::FlipComboArrow(arrow);
     return open;
 }
@@ -343,12 +359,16 @@ inline bool SliderInt(const char* label, int* v, int v_min, int v_max, const cha
                                              bound_buf, IM_COUNTOF(bound_buf), ImGuiDataType_S32, &v_min, format)).x,
                      ImGui::CalcTextSize(bound_buf, bound_buf + ImGui::DataTypeFormatString(
                                              bound_buf, IM_COUNTOF(bound_buf), ImGuiDataType_S32, &v_max, format)).x));
+    // Fixed readout column: without it a 0-32 slider's track ran longer than
+    // the 0-100 sliders' tracks beside it, so the rows looked misaligned.
+    const float min_readout_w = ImGui::CalcTextSize("100%").x;
+    const float readout_column = detail::MaxF(readout_w, min_readout_w);
     // Keep the frame-sized touch target, but draw a smaller knob than the
     // old near-frame-height thumb. The pressed growth is visual only.
     const float thumb_rest_scale = 0.30f;
     const float thumb_active_scale = 0.34f;
     const float thumb_reach = frame_bb.GetHeight() * thumb_active_scale;
-    ImRect slider_bb(frame_bb.Min, detail::Offset(frame_bb.Max, -readout_w - thumb_reach - 3.0f, 0.0f));
+    ImRect slider_bb(frame_bb.Min, detail::Offset(frame_bb.Max, -readout_column - thumb_reach - 3.0f, 0.0f));
     // A slider too narrow to spare a column keeps the whole frame for the
     // track, and the value goes back over it -- all a slider that small can do.
     const bool readout = slider_bb.GetWidth() >= frame_bb.GetHeight() * 2.0f;
@@ -424,7 +444,7 @@ inline bool SliderInt(const char* label, int* v, int v_min, int v_max, const cha
     if (readout) {
         const ImU32 ink = disabled ? detail::InkFaint() : (active || hovered ? detail::KnobOff() : detail::InkMuted());
         ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(ink));
-        ImGui::RenderTextClipped(ImVec2(frame_bb.Max.x - readout_w, frame_bb.Min.y), frame_bb.Max,
+        ImGui::RenderTextClipped(ImVec2(frame_bb.Max.x - readout_column, frame_bb.Min.y), frame_bb.Max,
                                  value_buf, value_buf_end, nullptr, ImVec2(1.0f, 0.5f));
         ImGui::PopStyleColor();
     } else {
