@@ -301,7 +301,7 @@ struct AppState {
     bool psiphon_http_enabled = true;
     bool tor_socks_enabled = true;
     bool tor_http_enabled = false;
-    int tor_http_port = 1822;
+    uint16_t tor_http_port = 1822;
     char force_peer[128] = {};
     // Outbound proxy every carrier dials through (http/socks5 URL).
     char upstream_proxy[512] = {};
@@ -429,7 +429,7 @@ struct AppState {
     static constexpr int kEngineDefaultTorSocksPort = 1821;
     // Tor's own SOCKS listener. Must differ from socks_port/http_port: in
     // Chain mode tor and the engine are both listening.
-    int  tor_socks_port = kEngineDefaultTorSocksPort;
+    uint16_t tor_socks_port = kEngineDefaultTorSocksPort;
 
     // Psiphon. Config JSON is built automatically (no paste field).
     char psiphon_region[8]    = {0};   // ISO code, "" = auto
@@ -927,6 +927,14 @@ struct AppState {
         c.aether.disable_sct = disable_sct;
         c.aether.disable_session_ticket = disable_session_ticket;
         c.aether.disable_extension_permutation = disable_extension_permutation;
+        // ABI v27 -- aether v2.5.0 engine options. The worker that starts the
+        // session resolves config_dir to an absolute, existing folder; every
+        // other consumer (Android session JSON, route tests) reads these
+        // straight from the shared config.
+        c.aether.handshake_via = handshake_via[0] ? handshake_via : nullptr;
+        c.aether.nat64         = nat64[0] ? nat64 : nullptr;
+        c.aether.config_dir    = engine_config_dir[0] ? engine_config_dir : nullptr;
+        c.aether.insecure      = aether_insecure;
 
         // Where does this session's traffic end. Psiphon exits are IPv4-only,
         // and an exit is whatever the last hop runs.
