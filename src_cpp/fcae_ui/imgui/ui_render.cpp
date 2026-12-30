@@ -39,6 +39,7 @@
 #include <algorithm>
 #include <iterator>
 #include <cctype>
+#include <cmath>
 #include <new>
 #include <cerrno>
 #include <cstring>
@@ -3073,86 +3074,119 @@ struct BackdropBlurState {
     ImVec2 uv0{};
     ImVec2 uv1{};
     ImVec2 display{};
-    uint64_t generation = 0;
-    int width = 0;
-    int height = 0;
     bool ready = false;
+    // CPU-side frosted thumbnail. Kept across frames: rebuilt only when the
+    // picture, its source size or the cover scale (window size) changes.
+    std::vector<uint8_t> thumb;
+    int thumb_w = 0;
+    int thumb_h = 0;
+    int source_w = 0;
+    int source_h = 0;
+    int sigma_key = 0;
+    uint64_t thumb_generation = 0;
 };
 static BackdropBlurState s_backdrop_blur;
 
+// Stable mix of every input the thumbnail depends on, so the host uploads it
+// again on a window resize even though the picture's generation is unchanged.
+static uint64_t backdrop_blur_upload_key(uint64_t generation, int sw, int sh, int sigma_key) {
+    uint64_t h = generation + 0x9E3779B97F4A7C15ull;
+    h ^= (uint64_t)(uint32_t)sw << 32 | (uint32_t)sh;
+    h *= 0xBF58476D1CE4E5B9ull;
+    h ^= (uint64_t)(uint32_t)sigma_key;
+    h ^= h >> 27;
+    h *= 0x94D049BB133111EBull;
+    h ^= h >> 31;
+    return h;
+}
+
 static bool backdrop_blur_ensure(const std::vector<uint8_t>& rgba, int w, int h, uint64_t generation) {
     BackdropBlurState& b = s_backdrop_blur;
-    if (b.ready && b.texture && b.generation == generation && b.width == w && b.height == h)
-        return true;
     b.ready = false;
     if (rgba.empty() || w <= 0 || h <= 0) return false;
-    // About 192 px on the long side: the tile is magnified to the window, so a
-    // 3 px Gaussian here is a ~22 dp blur on screen, matching the stylesheet's
-    // glass radius, while the whole build stays in the hundreds of microseconds.
+    // About 192 px on the long side: the tile is magnified to the window by the
+    // wallpaper's cover scale, so the Gaussian runs in thumbnail pixels.
     constexpr int kThumbLongSide = 192;
     const int long_side = std::max(w, h);
     const int sw = std::max(1, (w * kThumbLongSide + long_side / 2) / long_side);
     const int sh = std::max(1, (h * kThumbLongSide + long_side / 2) / long_side);
-    std::vector<float> px((size_t)sw * sh * 4, 0.0f);
-    for (int y = 0; y < sh; ++y) {
-        const int y0 = y * h / sh, y1 = std::max(y0 + 1, (y + 1) * h / sh);
-        for (int x = 0; x < sw; ++x) {
-            const int x0 = x * w / sw, x1 = std::max(x0 + 1, (x + 1) * w / sw);
-            float sum[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-            int count = 0;
-            for (int yy = y0; yy < y1; ++yy) {
-                for (int xx = x0; xx < x1; ++xx) {
-                    const uint8_t* s = &rgba[((size_t)yy * w + xx) * 4];
-                    for (int c = 0; c < 4; ++c) sum[c] += (float)s[c];
-                    ++count;
+    // 22 dp on screen, whatever the window size (matching the stylesheet's
+    // backdrop-filter radius): cover maps thumbnail pixels to screen points.
+    const float cover = std::max(b.display.x / (float)sw, b.display.y / (float)sh);
+    const float raw_sigma = cover > 0.0f ? 22.0f / cover : 3.0f;
+    // Half-pixel steps: a resize drag does not rebuild on every pixel, and the
+    // blur stays uniform across the window.
+    const int sigma_key = std::clamp((int)std::lround(raw_sigma * 2.0f), 2, 20);
+    const bool cached = !b.thumb.empty() && b.thumb_generation == generation
+                        && b.source_w == w && b.source_h == h && b.thumb_w == sw
+                        && b.thumb_h == sh && b.sigma_key == sigma_key;
+    if (!cached) {
+        const float sigma = sigma_key * 0.5f;
+        std::vector<float> px((size_t)sw * sh * 4, 0.0f);
+        for (int y = 0; y < sh; ++y) {
+            const int y0 = y * h / sh, y1 = std::max(y0 + 1, (y + 1) * h / sh);
+            for (int x = 0; x < sw; ++x) {
+                const int x0 = x * w / sw, x1 = std::max(x0 + 1, (x + 1) * w / sw);
+                float sum[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+                int count = 0;
+                for (int yy = y0; yy < y1; ++yy) {
+                    for (int xx = x0; xx < x1; ++xx) {
+                        const uint8_t* s = &rgba[((size_t)yy * w + xx) * 4];
+                        for (int c = 0; c < 4; ++c) sum[c] += (float)s[c];
+                        ++count;
+                    }
                 }
-            }
-            float* d = &px[((size_t)y * sw + x) * 4];
-            for (int c = 0; c < 4; ++c) d[c] = count ? sum[c] / (float)count : 0.0f;
-        }
-    }
-    const float sigma = 3.0f;
-    const int radius = (int)std::ceil(3.0f * sigma);
-    std::vector<float> weight((size_t)2 * radius + 1);
-    float total = 0.0f;
-    for (int i = -radius; i <= radius; ++i) {
-        weight[(size_t)(i + radius)] = std::exp(-(float)(i * i) / (2.0f * sigma * sigma));
-        total += weight[(size_t)(i + radius)];
-    }
-    std::vector<float> tmp(px.size(), 0.0f);
-    for (int y = 0; y < sh; ++y) {
-        for (int x = 0; x < sw; ++x) {
-            for (int c = 0; c < 4; ++c) {
-                float acc = 0.0f;
-                for (int i = -radius; i <= radius; ++i) {
-                    const int sx = std::min(sw - 1, std::max(0, x + i));
-                    acc += px[((size_t)y * sw + sx) * 4 + c] * weight[(size_t)(i + radius)];
-                }
-                tmp[((size_t)y * sw + x) * 4 + c] = acc / total;
+                float* d = &px[((size_t)y * sw + x) * 4];
+                for (int c = 0; c < 4; ++c) d[c] = count ? sum[c] / (float)count : 0.0f;
             }
         }
-    }
-    for (int y = 0; y < sh; ++y) {
-        for (int x = 0; x < sw; ++x) {
-            for (int c = 0; c < 4; ++c) {
-                float acc = 0.0f;
-                for (int i = -radius; i <= radius; ++i) {
-                    const int sy = std::min(sh - 1, std::max(0, y + i));
-                    acc += tmp[((size_t)sy * sw + x) * 4 + c] * weight[(size_t)(i + radius)];
+        const int radius = (int)std::ceil(3.0f * sigma);
+        std::vector<float> weight((size_t)2 * radius + 1);
+        float total = 0.0f;
+        for (int i = -radius; i <= radius; ++i) {
+            weight[(size_t)(i + radius)] = std::exp(-(float)(i * i) / (2.0f * sigma * sigma));
+            total += weight[(size_t)(i + radius)];
+        }
+        std::vector<float> tmp(px.size(), 0.0f);
+        for (int y = 0; y < sh; ++y) {
+            for (int x = 0; x < sw; ++x) {
+                for (int c = 0; c < 4; ++c) {
+                    float acc = 0.0f;
+                    for (int i = -radius; i <= radius; ++i) {
+                        const int sx = std::min(sw - 1, std::max(0, x + i));
+                        acc += px[((size_t)y * sw + sx) * 4 + c] * weight[(size_t)(i + radius)];
+                    }
+                    tmp[((size_t)y * sw + x) * 4 + c] = acc / total;
                 }
-                const float v = acc / total;
-                px[((size_t)y * sw + x) * 4 + c] = v < 0.0f ? 0.0f : (v > 255.0f ? 255.0f : v);
             }
         }
+        for (int y = 0; y < sh; ++y) {
+            for (int x = 0; x < sw; ++x) {
+                for (int c = 0; c < 4; ++c) {
+                    float acc = 0.0f;
+                    for (int i = -radius; i <= radius; ++i) {
+                        const int sy = std::min(sh - 1, std::max(0, y + i));
+                        acc += tmp[((size_t)sy * sw + x) * 4 + c] * weight[(size_t)(i + radius)];
+                    }
+                    const float v = acc / total;
+                    px[((size_t)y * sw + x) * 4 + c] = v < 0.0f ? 0.0f : (v > 255.0f ? 255.0f : v);
+                }
+            }
+        }
+        b.thumb.resize(px.size());
+        for (size_t i = 0; i < px.size(); ++i) b.thumb[i] = (uint8_t)(px[i] + 0.5f);
+        b.thumb_w = sw;
+        b.thumb_h = sh;
+        b.source_w = w;
+        b.source_h = h;
+        b.sigma_key = sigma_key;
+        b.thumb_generation = generation;
     }
-    std::vector<uint8_t> bytes(px.size());
-    for (size_t i = 0; i < px.size(); ++i) bytes[i] = (uint8_t)(px[i] + 0.5f);
-    const ImTextureID tex = sponsor_texture_update(bytes.data(), sw, sh, generation, kUiBlurredBackdropSlot);
+    const ImTextureID tex = sponsor_texture_update(
+        b.thumb.data(), sw, sh, backdrop_blur_upload_key(generation, sw, sh, sigma_key),
+        kUiBlurredBackdropSlot);
     if (!tex) return false;
     b.texture = tex;
-    b.generation = generation;
-    b.width = w;
-    b.height = h;
     b.ready = true;
     return true;
 }
