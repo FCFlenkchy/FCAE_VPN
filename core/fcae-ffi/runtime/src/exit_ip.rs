@@ -79,8 +79,8 @@ impl ExitIpProxy {
 
 fn client(proxy: Option<ExitIpProxy>) -> Result<reqwest::Client, ExitIpError> {
     let mut builder = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
-        .connect_timeout(Duration::from_secs(4));
+        .timeout(Duration::from_secs(4))
+        .connect_timeout(Duration::from_secs(2));
     if let Some(proxy) = proxy {
         let proxy = reqwest::Proxy::all(proxy.url())
             .map_err(|e| ExitIpError::Client(e.to_string()))?;
@@ -130,15 +130,22 @@ async fn fetch_family(client: &reqwest::Client, url: &str, want_v6: bool) -> Str
     }
 }
 
-/// Try the family-forced hosts in order and keep the first valid answer: a
-/// single unreachable echo host no longer blanks a family the network does
-/// have. A network with no route for the family still yields an empty string.
+/// Race the family-forced hosts and keep the first valid answer: a single
+/// unreachable echo host no longer blanks a family the network does have, and
+/// a slow first host no longer makes the row wait for its whole timeout before
+/// the second host is even tried. A network with no route for the family still
+/// yields an empty string once every host has failed.
 async fn fetch_family_any(client: &reqwest::Client, urls: &[&str], want_v6: bool) -> String {
-    for url in urls {
-        let answer = fetch_family(client, url, want_v6).await;
-        if !answer.is_empty() {
-            return answer;
+    let mut pending: Vec<_> = urls
+        .iter()
+        .map(|url| Box::pin(fetch_family(client, url, want_v6)))
+        .collect();
+    while !pending.is_empty() {
+        let (result, _, remaining) = futures::future::select_all(pending).await;
+        if !result.is_empty() {
+            return result;
         }
+        pending = remaining;
     }
     String::new()
 }
@@ -451,12 +458,15 @@ impl Cache {
                 // Keep result_key/info: they are the last successful answer for
                 // this exact route. The status says that a new lookup is pending,
                 // while the UI can keep painting the last known flag and IP.
+                // Supersede any in-flight worker immediately: its request id is
+                // invalidated, so its eventual answer is ignored instead of
+                // making Refresh wait out the previous request's timeout.
                 state.status = FCAE_EXIT_IP_LOADING;
                 state.retry_at = None;
-                if state.in_flight.as_ref() != Some(&key) {
-                    state.refresh = false;
-                    state.attempts = 0;
-                }
+                state.refresh = false;
+                state.attempts = 0;
+                state.in_flight = None;
+                state.in_flight_request_id = 0;
             }
 
             if state.result_key.as_ref() == Some(&key) {

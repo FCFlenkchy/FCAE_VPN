@@ -8166,21 +8166,21 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
     const bool compact = width < 560.0f * u;
     const bool single_row = width >= 900.0f * u;
     const bool two_col = compact && width < 360.0f * u;
-    const float pad_x = compact ? 10.0f * u : 14.0f * u;
-    const float pad_y = compact ? 8.0f * u : 12.0f * u;
-    const float gap = compact ? 6.0f * u : 8.0f * u;
-    const float flag_size = compact ? 34.0f * u : 38.0f * u;
-    const float flag_radius = compact ? 11.0f * u : 12.0f * u;
-    const float pill_h = compact ? 17.0f * u : 19.0f * u;
+    const float pad_x = compact ? 9.0f * u : 12.0f * u;
+    const float pad_y = compact ? 7.0f * u : 10.0f * u;
+    const float gap = compact ? 5.0f * u : 7.0f * u;
+    const float flag_size = compact ? 32.0f * u : 36.0f * u;
+    const float flag_radius = compact ? 10.0f * u : 11.0f * u;
+    const float pill_h = compact ? 16.0f * u : 18.0f * u;
     const float pill_gap = compact ? 2.0f * u : 3.0f * u;
     const float ip_row_h = std::max(flag_size, pill_h * 2.0f + pill_gap);
-    const float refresh_size = compact ? 18.0f * u : 20.0f * u;
-    const float tile_gap = compact ? 4.0f * u : 7.0f * u;
-    // Slim tiles: the total sits under the rate without giving the row a
-    // tall empty box around every reading.
-    const float tile_h = compact ? 56.0f * u : (single_row ? 54.0f * u : 58.0f * u);
+    const float refresh_size = compact ? 17.0f * u : 19.0f * u;
+    const float tile_gap = compact ? 3.0f * u : 6.0f * u;
+    // Slim metric columns, centered inside the main glass surface: no boxes,
+    // just thin separators and compact type.
+    const float tile_h = compact ? 36.0f * u : 40.0f * u;
     const float inner_w = std::max(1.0f, width - pad_x * 2.0f);
-    const float grid_gap = 14.0f * u;
+    const float grid_gap = 12.0f * u;
     const int tile_cols = two_col ? 2 : 4;
     const int tile_rows = two_col ? 2 : 1;
     float ip_block_w = inner_w;
@@ -8191,12 +8191,12 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
         // strings when the row has it, so a full address is not shortened on a
         // wide window merely because the split favoured the tiles.
         ImFont* const code = UiText::code_font();
-        const float ip4_w = code->CalcTextSizeA(11.5f * u, FLT_MAX, 0.0f, "255.255.255.255").x;
-        const float ip6_w = code->CalcTextSizeA(10.5f * u, FLT_MAX, 0.0f,
+        const float ip4_w = code->CalcTextSizeA(10.5f * u, FLT_MAX, 0.0f, "255.255.255.255").x;
+        const float ip6_w = code->CalcTextSizeA(9.5f * u, FLT_MAX, 0.0f,
             "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff").x;
-        const float key_w = ImGui::GetFont()->CalcTextSizeA(8.5f * u, FLT_MAX, 0.0f, "IPv6").x;
-        const float desired_ip = flag_size + 10.0f * u + gap + refresh_size
-            + 18.0f * u + key_w + 6.0f * u + std::max(ip4_w, ip6_w);
+        const float key_w = ImGui::GetFont()->CalcTextSizeA(8.0f * u, FLT_MAX, 0.0f, "IPv6").x;
+        const float desired_ip = flag_size + 8.0f * u + gap + refresh_size
+            + 15.0f * u + key_w + 5.0f * u + std::max(ip4_w, ip6_w);
         ip_block_w = std::min(std::max(ip_block_w, desired_ip), inner_w * 0.55f);
         grid_w = std::max(1.0f, inner_w - ip_block_w - grid_gap);
     }
@@ -8257,9 +8257,9 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
         ImGui::PopFont();
     }
 
-    const float lines_x = flag_max.x + 10.0f * u;
+    const float lines_x = flag_max.x + 8.0f * u;
     const float lines_w = std::max(1.0f,
-        ip_block_w - flag_size - 10.0f * u - gap - refresh_size);
+        ip_block_w - flag_size - 8.0f * u - gap - refresh_size);
     const float pills_h = pill_h * 2.0f + pill_gap;
     const float pill_top = ip_origin.y + (ip_row_h - pills_h) * 0.5f;
     auto draw_ip_pill = [&](int row, const char* key, const std::string& address,
@@ -8281,32 +8281,32 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
         ImGui::PushFont(nullptr, key_size);
         const float key_w = ImGui::CalcTextSize(key).x;
         draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
-            ImVec2(pmin.x + 9.0f * u, pmin.y + (pill_h - ImGui::GetFontSize()) * 0.5f),
+            ImVec2(pmin.x + 7.0f * u, pmin.y + (pill_h - ImGui::GetFontSize()) * 0.5f),
             IM_COL32(127, 146, 173, 255), key);
         ImGui::PopFont();
-        const float addr_x = pmin.x + 9.0f * u + key_w + 6.0f * u;
+        const float addr_x = pmin.x + 7.0f * u + key_w + 5.0f * u;
         // Country code badge, right-aligned inside the IPv4 pill: the country
         // belongs to the whole row, and the IPv4 address is short enough to
         // leave room for it without stealing space from the long IPv6 line.
         const bool show_cc = row == 0 && country_code;
         float cc_w = 0.0f;
         if (show_cc) {
-            ImGui::PushFont(nullptr, 7.5f * u);
-            cc_w = ImGui::CalcTextSize(cc_text).x + 10.0f * u;
+            ImGui::PushFont(nullptr, 7.0f * u);
+            cc_w = ImGui::CalcTextSize(cc_text).x + 8.0f * u;
             ImGui::PopFont();
         }
-        const float chip_right = pmax.x - 6.0f * u;
+        const float chip_right = pmax.x - 5.0f * u;
         const float chip_left = chip_right - cc_w;
         if (show_cc) {
-            const float chip_h = std::max(12.0f * u, pill_h - 7.0f * u);
+            const float chip_h = std::max(10.0f * u, pill_h - 6.0f * u);
             const float chip_y = pmin.y + (pill_h - chip_h) * 0.5f;
             const ImVec2 cmin(chip_left, chip_y);
             const ImVec2 cmax(chip_right, chip_y + chip_h);
-            const float cr = std::min(6.0f * u, chip_h * 0.5f);
+            const float cr = std::min(5.0f * u, chip_h * 0.5f);
             draw->AddRectFilled(cmin, cmax, IM_COL32(34, 190, 214, 58), cr);
             draw->AddRectFilled(cmin, cmax, IM_COL32(255, 255, 255, 18), cr);
             draw->AddRect(cmin, cmax, IM_COL32(255, 255, 255, 64), cr, 0, 1.0f);
-            ImGui::PushFont(nullptr, 7.5f * u);
+            ImGui::PushFont(nullptr, 7.0f * u);
             const ImVec2 cs = ImGui::CalcTextSize(cc_text);
             draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
                 ImVec2((cmin.x + cmax.x - cs.x) * 0.5f, (cmin.y + cmax.y - cs.y) * 0.5f),
@@ -8314,7 +8314,7 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
             ImGui::PopFont();
         }
         const float avail_w = std::max(1.0f,
-            (show_cc ? chip_left - 5.0f * u : pmax.x - 9.0f * u) - addr_x);
+            (show_cc ? chip_left - 4.0f * u : pmax.x - 7.0f * u) - addr_x);
         ImFont* const code_font = UiText::code_font();
         auto measure = [&](const std::string& text, float size) {
             return code_font->CalcTextSizeA(size, FLT_MAX, 0.0f, text.c_str()).x;
@@ -8354,9 +8354,9 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
         draw->PopClipRect();
     };
     draw_ip_pill(0, "IPv4", ip4_text, IM_COL32(230, 240, 252, 255),
-                 (compact ? 10.5f : 11.5f) * u, (compact ? 7.5f : 8.5f) * u);
+                 (compact ? 10.0f : 10.5f) * u, (compact ? 7.0f : 8.0f) * u);
     draw_ip_pill(1, "IPv6", ip6_text, IM_COL32(168, 184, 206, 255),
-                 (compact ? 9.5f : 10.5f) * u, (compact ? 7.5f : 8.5f) * u);
+                 (compact ? 9.0f : 9.5f) * u, (compact ? 7.0f : 8.0f) * u);
 
     // --- the four live figures -------------------------------------------
     // Smooth the readings a little: raw counters jitter every frame, and a
@@ -8471,148 +8471,85 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
         const ImVec2 tmin(grid_x + (float)col * (tile_w + tile_gap),
                           grid_y + (float)row * (tile_h + tile_gap));
         const ImVec2 tmax(tmin.x + tile_w, tmin.y + tile_h);
-        const float radius = compact ? 10.0f * u : 12.0f * u;
+        const float radius = compact ? 8.0f * u : 9.0f * u;
         const bool hovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows)
             && ImGui::IsMouseHoveringRect(tmin, tmax);
         float& hover = tile_hover[index];
         const float hover_target = hovered ? 1.0f : 0.0f;
         hover += (hover_target - hover) * (1.0f - std::exp(-dt * 15.0f));
         if (std::fabs(hover) < 0.002f) hover = 0.0f;
-        // Frosted tile: the blurred wallpaper, the card's navy tint, a soft
-        // white veil, hairline rim and specular top edge -- the same glass
-        // recipe as the card, one layer deeper. Hover brightens the veil and
-        // rim a little instead of moving the tile.
-        home_glass_backdrop(draw, tmin, tmax, radius);
-        draw->AddRectFilled(tmin, tmax, card_fill, radius);
-        draw->AddRectFilled(tmin, tmax,
-            IM_COL32(255, 255, 255, 11 + (int)std::lround(6.0f * hover)), radius);
+        // One hairline between columns; a faint accent wash only on hover.
+        // The main card provides the glass, so readings sit directly on it.
+        if (col > 0)
+            draw->AddLine(ImVec2(tmin.x - tile_gap * 0.5f, tmin.y + 3.0f * u),
+                          ImVec2(tmin.x - tile_gap * 0.5f, tmax.y - 3.0f * u),
+                          IM_COL32(255, 255, 255, 20), 1.0f);
+        if (row > 0 && col == 0)
+            draw->AddLine(ImVec2(grid_x + 2.0f * u, tmin.y - tile_gap * 0.5f),
+                          ImVec2(grid_x + grid_w - 2.0f * u, tmin.y - tile_gap * 0.5f),
+                          IM_COL32(255, 255, 255, 20), 1.0f);
         if (hover > 0.01f)
-            draw->AddRectFilled(tmin, tmax, with_alpha(accent, (int)std::lround(14.0f * hover)), radius);
-        draw->AddRect(tmin, tmax,
-            IM_COL32(255, 255, 255, 30 + (int)std::lround(22.0f * hover)), radius, 0, 1.0f);
-        draw->AddLine(ImVec2(tmin.x + radius, tmin.y + 1.2f),
-                      ImVec2(tmax.x - radius, tmin.y + 1.2f),
-                      IM_COL32(255, 255, 255, 24), 1.0f);
+            draw->AddRectFilled(tmin, tmax, with_alpha(accent, (int)std::lround(10.0f * hover)), radius);
         draw->PushClipRect(tmin, tmax, true);
         const ImU32 glyph_col = accent;
         const ImU32 label_col = IM_COL32(128, 144, 168, 255);
-        const ImU32 unit_col = IM_COL32(108, 124, 148, 255);
-        if (compact) {
-            const float ico_size = 14.0f * u;
-            const ImVec2 ico_min(tmin.x + 6.0f * u, tmin.y + 5.0f * u);
-            const ImVec2 ico_max(ico_min.x + ico_size, ico_min.y + ico_size);
-            draw_glyph(glyph, ImVec2((ico_min.x + ico_max.x) * 0.5f,
-                                     (ico_min.y + ico_max.y) * 0.5f),
-                       ico_size * 0.48f, glyph_col);
-            ImGui::PushFont(nullptr, 7.0f * u);
-            const float label_h = ImGui::GetFontSize();
+        const ImU32 total_col = IM_COL32(108, 124, 148, 255);
+        const float icon_size = compact ? 11.0f * u : 12.0f * u;
+        const float label_size = compact ? 6.5f * u : 8.0f * u;
+        const float value_size = compact ? 12.5f * u : 14.5f * u;
+        const float total_size = compact ? 6.5f * u : 7.5f * u;
+        const float unit_gap = 2.5f * u;
+        ImGui::PushFont(nullptr, label_size);
+        const ImVec2 label_box = ImGui::CalcTextSize(label);
+        ImGui::PopFont();
+        ImGui::PushFont(nullptr, value_size);
+        const ImVec2 value_box = ImGui::CalcTextSize(value);
+        const ImVec2 unit_box = (unit && unit[0]) ? ImGui::CalcTextSize(unit) : ImVec2(0, 0);
+        ImGui::PopFont();
+        ImVec2 total_box(0, 0);
+        if (total && total[0]) {
+            ImGui::PushFont(nullptr, total_size);
+            total_box = ImGui::CalcTextSize(total);
+            ImGui::PopFont();
+        }
+        const float label_gap = 3.0f * u;
+        const float value_gap = 1.5f * u;
+        const float total_gap = 1.0f * u;
+        const float row_h = std::max(icon_size, label_box.y);
+        // Reserve the total line for every column so the labels and values
+        // line up across the row even where there is no total (Ping, Uptime).
+        const float block_h = row_h + value_gap + value_box.y + total_gap + total_size;
+        const float top = tmin.y + std::max(0.0f, (tile_h - block_h) * 0.5f);
+        // Label row: icon and label as one centered group.
+        const float label_row_w = icon_size + label_gap + label_box.x;
+        const float label_x = tmin.x + std::max(0.0f, (tile_w - label_row_w) * 0.5f);
+        draw_glyph(glyph, ImVec2(label_x + icon_size * 0.5f, top + icon_size * 0.5f),
+                   icon_size * 0.52f, glyph_col);
+        ImGui::PushFont(nullptr, label_size);
+        draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
+            ImVec2(label_x + icon_size + label_gap,
+                   top + (icon_size - label_box.y) * 0.5f),
+            label_col, label);
+        ImGui::PopFont();
+        // Value row: value and unit share the same font, baseline and colour,
+        // centered as one string.
+        const float value_row_w = value_box.x + ((unit && unit[0]) ? unit_gap + unit_box.x : 0.0f);
+        const float value_x = tmin.x + std::max(0.0f, (tile_w - value_row_w) * 0.5f);
+        const float value_y = top + row_h + value_gap;
+        ImGui::PushFont(nullptr, value_size);
+        draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
+            ImVec2(value_x, value_y), value_col, value);
+        if (unit && unit[0])
             draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
-                ImVec2(ico_max.x + 3.0f * u, ico_min.y + (ico_size - label_h) * 0.5f),
-                label_col, label);
-            ImGui::PopFont();
-            const float value_y = ico_min.y + ico_size + 2.0f * u;
-            ImGui::PushFont(nullptr, 12.5f * u);
-            const float value_h = ImGui::GetFontSize();
+                ImVec2(value_x + value_box.x + unit_gap, value_y), value_col, unit);
+        ImGui::PopFont();
+        if (total && total[0]) {
+            const float total_x = tmin.x + std::max(0.0f, (tile_w - total_box.x) * 0.5f);
+            const float total_y = value_y + value_box.y + total_gap;
+            ImGui::PushFont(nullptr, total_size);
             draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
-                ImVec2(tmin.x + 6.0f * u, value_y), value_col, value);
+                ImVec2(total_x, total_y), total_col, total);
             ImGui::PopFont();
-            float line_y = value_y + value_h + 1.0f * u;
-            if (unit && unit[0]) {
-                ImGui::PushFont(nullptr, 8.0f * u);
-                const float uh = ImGui::GetFontSize();
-                draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
-                    ImVec2(tmin.x + 6.0f * u, line_y), unit_col, unit);
-                ImGui::PopFont();
-                line_y += uh + 0.5f * u;
-            }
-            if (total && total[0]) {
-                ImGui::PushFont(nullptr, 7.0f * u);
-                draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
-                    ImVec2(tmin.x + 6.0f * u, line_y), unit_col, total);
-                ImGui::PopFont();
-            }
-        } else if (single_row) {
-            const float ico_size = 26.0f * u;
-            const float ix = tmin.x + 10.0f * u;
-            const float iy = tmin.y + (tile_h - ico_size) * 0.5f;
-            const ImVec2 ico_min(ix, iy);
-            const ImVec2 ico_max(ix + ico_size, iy + ico_size);
-            draw_glyph(glyph, ImVec2((ico_min.x + ico_max.x) * 0.5f,
-                                     (ico_min.y + ico_max.y) * 0.5f),
-                       ico_size * 0.48f, glyph_col);
-            const float copy_x = ico_max.x + 8.0f * u;
-            ImGui::PushFont(nullptr, 8.5f * u);
-            const float label_h = ImGui::GetFontSize();
-            ImGui::PopFont();
-            ImGui::PushFont(nullptr, 15.5f * u);
-            const float value_h = ImGui::GetFontSize();
-            ImGui::PopFont();
-            ImGui::PushFont(nullptr, 8.0f * u);
-            const float total_h = (total && total[0]) ? ImGui::GetFontSize() : 0.0f;
-            ImGui::PopFont();
-            const float block_h = label_h + 2.0f * u + value_h
-                + ((total && total[0]) ? 1.0f * u + total_h : 0.0f);
-            const float top = tmin.y + (tile_h - block_h) * 0.5f;
-            ImGui::PushFont(nullptr, 8.5f * u);
-            draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(copy_x, top),
-                          label_col, label);
-            ImGui::PopFont();
-            const float value_y = top + label_h + 2.0f * u;
-            ImGui::PushFont(nullptr, 15.5f * u);
-            const float value_w = ImGui::CalcTextSize(value).x;
-            draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(copy_x, value_y),
-                          value_col, value);
-            ImGui::PopFont();
-            if (unit && unit[0]) {
-                ImGui::PushFont(nullptr, 9.0f * u);
-                const float us = ImGui::GetFontSize();
-                draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
-                    ImVec2(copy_x + value_w + 4.0f * u, value_y + 15.5f * u - us),
-                    unit_col, unit);
-                ImGui::PopFont();
-            }
-            if (total && total[0]) {
-                ImGui::PushFont(nullptr, 8.0f * u);
-                draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
-                    ImVec2(copy_x, value_y + value_h + 1.0f * u), unit_col, total);
-                ImGui::PopFont();
-            }
-        } else {
-            const float ico_size = 18.0f * u;
-            const float ix = tmin.x + 10.0f * u;
-            const float iy = tmin.y + 6.0f * u;
-            const ImVec2 ico_min(ix, iy);
-            const ImVec2 ico_max(ix + ico_size, iy + ico_size);
-            draw_glyph(glyph, ImVec2((ico_min.x + ico_max.x) * 0.5f,
-                                     (ico_min.y + ico_max.y) * 0.5f),
-                       ico_size * 0.48f, glyph_col);
-            ImGui::PushFont(nullptr, 8.5f * u);
-            const float label_one_line = ImGui::GetFontSize();
-            draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
-                ImVec2(ico_max.x + 5.0f * u, iy + (ico_size - label_one_line) * 0.5f),
-                label_col, label);
-            ImGui::PopFont();
-            const float value_y = iy + ico_size + 4.0f * u;
-            ImGui::PushFont(nullptr, 16.0f * u);
-            const float value_w = ImGui::CalcTextSize(value).x;
-            const float value_h = ImGui::GetFontSize();
-            draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(ix, value_y),
-                          value_col, value);
-            ImGui::PopFont();
-            if (unit && unit[0]) {
-                ImGui::PushFont(nullptr, 9.0f * u);
-                const float us = ImGui::GetFontSize();
-                draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
-                    ImVec2(ix + value_w + 4.0f * u, value_y + 16.0f * u - us),
-                    unit_col, unit);
-                ImGui::PopFont();
-            }
-            if (total && total[0]) {
-                ImGui::PushFont(nullptr, 8.0f * u);
-                draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
-                    ImVec2(ix, value_y + value_h + 1.0f * u), unit_col, total);
-                ImGui::PopFont();
-            }
         }
         draw->PopClipRect();
     };
