@@ -1690,6 +1690,8 @@ static void apply_config_kv(const std::string& key, const std::string& val) {
     else if (key == "background_image") g_app.background_image = background_file_name(val);
     else if (key == "background_dim") g_app.background_dim = std::clamp(atoi(val.c_str()), 0, 100);
     else if (key == "ui_background_opacity") g_app.ui_background_opacity = std::clamp(atoi(val.c_str()), 0, 100);
+    else if (key == "ui_blur") g_app.ui_blur = atoi(val.c_str()) != 0;
+    else if (key == "ui_blur_opacity") g_app.ui_blur_opacity = std::clamp(atoi(val.c_str()), 0, 100);
     else if (key == "test_workers") g_app.test_workers = std::clamp(atoi(val.c_str()), 0, 32);
     else if (key == "background_saved") {
         // One line per picture the user added.
@@ -1933,6 +1935,8 @@ static bool save_config(bool quiet = false) {
     fprintf(f, "background_image=%s\n", g_app.background_image.c_str());
     fprintf(f, "background_dim=%d\n", g_app.background_dim);
     fprintf(f, "ui_background_opacity=%d\n", g_app.ui_background_opacity);
+    fprintf(f, "ui_blur=%d\n", g_app.ui_blur ? 1 : 0);
+    fprintf(f, "ui_blur_opacity=%d\n", g_app.ui_blur_opacity);
     fprintf(f, "test_workers=%d\n", std::clamp(g_app.test_workers, 0, 32));
     for (const std::string& name : g_app.background_images) fprintf(f, "background_saved=%s\n", name.c_str());
     fprintf(f, "dns_firewall=%d\n", g_app.dns_firewall ? 1 : 0);
@@ -3177,6 +3181,7 @@ static void background_pick_request(bool from_files) {
 // slice of the picture that sits behind it.
 struct BackdropBlurState {
     ImTextureID texture = 0;
+    ImTextureID sharp_texture = 0;
     ImVec2 uv0{};
     ImVec2 uv1{};
     ImVec2 display{};
@@ -3297,21 +3302,33 @@ static bool backdrop_blur_ensure(const std::vector<uint8_t>& rgba, int w, int h,
     return true;
 }
 
-/// The frosted slice of the wallpaper behind a rounded panel: the blurred
-/// picture, cropped to the panel's rectangle, then the darkness scrim the
-/// wallpaper itself carries. The caller paints its translucent glass fill over
-/// this. Does nothing when no wallpaper is drawn.
+/// The frosted slice of the wallpaper behind a rounded panel: the sharp
+/// picture, the blurred copy blended over it by the blur-opacity setting, then
+/// the darkness scrim the wallpaper itself carries. The caller paints its
+/// translucent glass fill over this. Does nothing when no wallpaper is drawn.
 static bool home_glass_backdrop(ImDrawList* draw, const ImVec2& min, const ImVec2& max, float rounding) {
     if (!draw) return false;
     const BackdropBlurState& b = s_backdrop_blur;
-    if (!b.ready || !b.texture || b.display.x <= 0.0f || b.display.y <= 0.0f) return false;
+    if (b.display.x <= 0.0f || b.display.y <= 0.0f) return false;
+    const bool have_sharp = b.sharp_texture != 0;
+    const bool have_blur = g_app.ui_blur && b.ready && b.texture != 0;
+    if (!have_sharp && !have_blur) return false;
     const float ux = (b.uv1.x - b.uv0.x) / b.display.x;
     const float uy = (b.uv1.y - b.uv0.y) / b.display.y;
     const ImVec2 a(std::clamp(b.uv0.x + min.x * ux, b.uv0.x, b.uv1.x),
                    std::clamp(b.uv0.y + min.y * uy, b.uv0.y, b.uv1.y));
     const ImVec2 c(std::clamp(b.uv0.x + max.x * ux, b.uv0.x, b.uv1.x),
                    std::clamp(b.uv0.y + max.y * uy, b.uv0.y, b.uv1.y));
-    draw->AddImageRounded(b.texture, min, max, a, c, IM_COL32_WHITE, rounding);
+    if (have_sharp)
+        draw->AddImageRounded(b.sharp_texture, min, max, a, c, IM_COL32_WHITE, rounding);
+    if (have_blur) {
+        const int opacity = std::clamp(g_app.ui_blur_opacity, 0, 100);
+        if (opacity > 0) {
+            const int alpha = have_sharp ? (opacity * 255 + 50) / 100 : 255;
+            draw->AddImageRounded(b.texture, min, max, a, c,
+                                  IM_COL32(255, 255, 255, alpha), rounding);
+        }
+    }
     const int dim = std::clamp(g_app.background_dim, 0, 100);
     if (dim > 0)
         draw->AddRectFilled(min, max, IM_COL32(0, 0, 0, (dim * 255 + 50) / 100), rounding);
@@ -3368,10 +3385,12 @@ static bool draw_background_picture(const ImGuiIO& io, const std::vector<uint8_t
         uv1.x = 0.5f + 0.5f * w_frac;
     }
     ImGui::GetBackgroundDrawList()->AddImage(tex, ImVec2(0.0f, 0.0f), io.DisplaySize, uv0, uv1);
+    s_backdrop_blur.sharp_texture = tex;
     s_backdrop_blur.uv0 = uv0;
     s_backdrop_blur.uv1 = uv1;
     s_backdrop_blur.display = io.DisplaySize;
-    s_backdrop_blur.ready = backdrop_blur_ensure(rgba, w, h, generation);
+    const bool want_blur = g_app.ui_blur && g_app.ui_blur_opacity > 0;
+    s_backdrop_blur.ready = want_blur && backdrop_blur_ensure(rgba, w, h, generation);
     // A black scrim over the image implements the independent darkness setting.
     const int dim = std::clamp(g_app.background_dim, 0, 100);
     if (dim > 0) {
@@ -3385,8 +3404,10 @@ static bool draw_background_picture(const ImGuiIO& io, const std::vector<uint8_t
 /// Draw the background the setting names: the built-in picture, one the user
 /// added, or nothing. Returns whether a picture is behind the window.
 static bool draw_mountain_background(const ImGuiIO& io) {
-    // Until this frame's picture (if any) refreshes it, panels draw no frost.
+    // Until this frame's picture (if any) refreshes it, panels draw no frost
+    // and have no sharp slice to fall back to.
     s_backdrop_blur.ready = false;
+    s_backdrop_blur.sharp_texture = 0;
     if (background_custom_active()) {
         if (background_load_pixels())
             return draw_background_picture(io, s_custom_background.rgba, s_custom_background.w,
@@ -8104,10 +8125,10 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
     const bool has_cached = exit_ip_status == FCAE_OK && !hidden_disconnected
         && (exit_ip4[0] || exit_ip6[0] || exit_country[0]);
     const std::string ip4_text = has_cached && exit_ip4[0] ? std::string(exit_ip4) : std::string("-");
-    // Abbreviated (shared/address_text.h) so a full 39-character IPv6 address
-    // fits its pill on a phone.
-    const std::string ip6_text = has_cached && exit_ip6[0]
-        ? AddressText::shorten_ipv6(exit_ip6) : std::string("-");
+    // Kept whole here: draw_ip_pill decides from the real pill width whether
+    // the full address fits, and only shortens it when the space really is
+    // too narrow.
+    const std::string ip6_text = has_cached && exit_ip6[0] ? std::string(exit_ip6) : std::string("-");
     const std::string country = has_cached ? RegionUi::upper(exit_country) : std::string();
     const char* cc_text = country.c_str();
     const bool country_code = country.size() == 2
@@ -8156,6 +8177,17 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
     float grid_w = inner_w;
     if (single_row) {
         ip_block_w = std::clamp(inner_w * 0.34f, 300.0f * u, 430.0f * u);
+        // Give the address block enough room for the longest real IPv4/IPv6
+        // strings when the row has it, so a full address is not shortened on a
+        // wide window merely because the split favoured the tiles.
+        ImFont* const code = UiText::code_font();
+        const float ip4_w = code->CalcTextSizeA(11.5f * u, FLT_MAX, 0.0f, "255.255.255.255").x;
+        const float ip6_w = code->CalcTextSizeA(10.5f * u, FLT_MAX, 0.0f,
+            "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff").x;
+        const float key_w = ImGui::GetFont()->CalcTextSizeA(8.5f * u, FLT_MAX, 0.0f, "IPv6").x;
+        const float desired_ip = flag_size + 10.0f * u + gap + refresh_size
+            + 18.0f * u + key_w + 6.0f * u + std::max(ip4_w, ip6_w);
+        ip_block_w = std::min(std::max(ip_block_w, desired_ip), inner_w * 0.55f);
         grid_w = std::max(1.0f, inner_w - ip_block_w - grid_gap);
     }
     const float tile_w = std::max(1.0f,
@@ -8166,35 +8198,22 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
     const float card_radius = compact ? 22.0f * u : 24.0f * u;
     const ImVec2 card_max(card_min.x + width, card_min.y + card_h);
 
-    // Glass body, hairline border and a soft top highlight: a translucent fill
-    // over the background art. The 65 % key-card floor keeps the live readings
-    // legible on bright sky.
+    // Flat glass body: the blurred wallpaper slice (when enabled), one
+    // translucent navy fill and a single hairline. The 65 % key-card floor
+    // keeps the live readings legible on bright sky without a glow.
     const ImU32 card_fill = home_panel_fill(true);
     home_glass_backdrop(draw, card_min, card_max, card_radius);
     draw->AddRectFilled(card_min, card_max, card_fill, card_radius);
-    draw->AddRect(card_min, card_max, IM_COL32(255, 255, 255, 34), card_radius, 0, 1.0f);
-    draw->AddLine(ImVec2(card_min.x + card_radius, card_min.y + 1.5f),
-                  ImVec2(card_max.x - card_radius, card_min.y + 1.5f),
-                  IM_COL32(255, 255, 255, 26), 1.0f);
+    draw->AddRect(card_min, card_max, IM_COL32(255, 255, 255, 30), card_radius, 0, 1.0f);
 
     // --- exit flag + IPv4 / IPv6 pills + refresh -------------------------
     const ImVec2 ip_origin(card_min.x + pad_x,
         card_min.y + pad_y + (single_row ? (content_h - ip_row_h) * 0.5f : 0.0f));
     const ImVec2 flag_min = ip_origin;
     const ImVec2 flag_max(flag_min.x + flag_size, flag_min.y + flag_size);
-    const ImU32 cyan = IM_COL32(34, 211, 238, 255);
-    const ImU32 blue = IM_COL32(59, 130, 246, 255);
-    // Soft halo, then the rounded cyan tile with a blue inner wash: a rounded
-    // approximation of a cyan-to-blue gradient.
-    draw->AddRectFilled(ImVec2(flag_min.x - 5.0f * u, flag_min.y - 5.0f * u),
-                        ImVec2(flag_max.x + 5.0f * u, flag_max.y + 5.0f * u),
-                        IM_COL32(34, 211, 238, 26), flag_radius + 5.0f * u);
-    draw->AddRectFilled(flag_min, flag_max, cyan, flag_radius);
-    const float wash = flag_size * 0.30f;
-    draw->AddRectFilled(ImVec2(flag_min.x + flag_size - wash, flag_min.y + 4.0f * u),
-                        ImVec2(flag_max.x - 4.0f * u, flag_max.y - 4.0f * u),
-                        IM_COL32(59, 130, 246, 130), flag_radius - 3.0f * u);
-    draw->AddRect(flag_min, flag_max, IM_COL32(255, 255, 255, 77), flag_radius, 0, 1.0f);
+    // One flat accent tile for the exit flag, no halo or gradient wash.
+    draw->AddRectFilled(flag_min, flag_max, IM_COL32(34, 190, 214, 255), flag_radius);
+    draw->AddRect(flag_min, flag_max, IM_COL32(255, 255, 255, 46), flag_radius, 0, 1.0f);
     ImFontBaked* const baked_font = ImGui::GetFontBaked();
     const bool flag_supported = !flag.empty() && (flag_code
         ? baked_font->FindGlyphNoFallback((ImWchar)flag_code)
@@ -8229,12 +8248,10 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
         const ImVec2 pmin(lines_x, y);
         const ImVec2 pmax(lines_x + lines_w, y + pill_h);
         const float radius = pill_h * 0.5f;
-        // Same nested-glass recipe as the tiles: the address pills are
-        // button-shaped glass, so the wallpaper behind them is blurred too.
-        home_glass_backdrop(draw, pmin, pmax, radius);
-        draw->AddRectFilled(pmin, pmax, card_fill, radius);
-        draw->AddRectFilled(pmin, pmax, IM_COL32(255, 255, 255, 13), radius);
-        draw->AddRect(pmin, pmax, IM_COL32(255, 255, 255, 28), radius, 0, 1.0f);
+        // Flat pills inside the card: a quiet translucent fill and hairline,
+        // no second blur layer under them.
+        draw->AddRectFilled(pmin, pmax, IM_COL32(255, 255, 255, 7), radius);
+        draw->AddRect(pmin, pmax, IM_COL32(255, 255, 255, 22), radius, 0, 1.0f);
         draw->PushClipRect(pmin, pmax, true);
         ImGui::PushFont(nullptr, key_size);
         const float key_w = ImGui::CalcTextSize(key).x;
@@ -8243,10 +8260,42 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
             IM_COL32(127, 146, 173, 255), key);
         ImGui::PopFont();
         const float addr_x = pmin.x + 9.0f * u + key_w + 6.0f * u;
-        ImGui::PushFont(UiText::code_font(), address_size);
+        const float avail_w = std::max(1.0f, pmax.x - 9.0f * u - addr_x);
+        ImFont* const code_font = UiText::code_font();
+        auto measure = [&](const std::string& text, float size) {
+            return code_font->CalcTextSizeA(size, FLT_MAX, 0.0f, text.c_str()).x;
+        };
+        const float min_size = std::max(7.0f * u, address_size * 0.68f);
+        auto fit_size = [&](const std::string& text, float start) {
+            float size = start;
+            while (size > min_size && measure(text, size) > avail_w) size -= 0.25f;
+            return size;
+        };
+        // Show the whole address whenever it fits, shrinking a little first.
+        // Only when the line is truly too narrow, shorten the IPv6 middle or,
+        // as a last resort, trim the end; never hide a full address that fits.
+        std::string shown = address;
+        float shown_size = fit_size(shown, address_size);
+        if (measure(shown, shown_size) > avail_w && row == 1) {
+            const std::string shorter = AddressText::shorten_ipv6(address);
+            if (shorter != address) {
+                shown = shorter;
+                shown_size = fit_size(shown, address_size);
+            }
+        }
+        if (measure(shown, shown_size) > avail_w) {
+            const char* const ellipsis = "\xE2\x80\xA6";
+            std::string cut = address;
+            while (cut.size() > 1) {
+                cut.pop_back();
+                const std::string candidate = cut + ellipsis;
+                if (measure(candidate, shown_size) <= avail_w) { shown = candidate; break; }
+            }
+        }
+        ImGui::PushFont(code_font, shown_size);
         draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
             ImVec2(addr_x, pmin.y + (pill_h - ImGui::GetFontSize()) * 0.5f),
-            address_col, address.c_str());
+            address_col, shown.c_str());
         ImGui::PopFont();
         draw->PopClipRect();
     };
@@ -8256,9 +8305,23 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
                  (compact ? 9.5f : 10.5f) * u, (compact ? 7.5f : 8.5f) * u);
 
     // --- the four live figures -------------------------------------------
+    // Smooth the readings a little: raw counters jitter every frame, and a
+    // quiet count-up reads better than snapping between values. The tile hover
+    // state and rates are function-local so they animate across frames without
+    // adding anything to AppState or the config file.
+    static double anim_rx = 0.0, anim_tx = 0.0;
+    static float anim_ping = 0.0f;
+    static bool anim_ping_valid = false;
+    static float tile_hover[4] = {};
+    const float dt = std::clamp(ImGui::GetIO().DeltaTime, 0.001f, 0.1f);
+    const float rate_blend = 1.0f - std::exp(-dt * 6.0f);
+    anim_rx += ((double)telem.rx_bytes_sec - anim_rx) * rate_blend;
+    anim_tx += ((double)telem.tx_bytes_sec - anim_tx) * rate_blend;
+    if (anim_rx < 0.5) anim_rx = 0.0;
+    if (anim_tx < 0.5) anim_tx = 0.0;
     char dl_fmt[32], ul_fmt[32];
-    fmt_rate(dl_fmt, sizeof(dl_fmt), telem.rx_bytes_sec);
-    fmt_rate(ul_fmt, sizeof(ul_fmt), telem.tx_bytes_sec);
+    fmt_rate(dl_fmt, sizeof(dl_fmt), (uint64_t)std::llround(anim_rx));
+    fmt_rate(ul_fmt, sizeof(ul_fmt), (uint64_t)std::llround(anim_tx));
     auto split_quantity = [](char* text, char* value, size_t value_len,
                              char* unit, size_t unit_len) {
         char* space = std::strchr(text, ' ');
@@ -8281,8 +8344,20 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
     const bool rtt_live = (telem.state == FCAE_STATE_CONNECTED && telem.rtt_ms > 0 && !rtt_failed);
     char ping_value[16] = "--";
     char ping_unit[8] = "";
-    if (rtt_failed) { snprintf(ping_value, sizeof(ping_value), "-1"); snprintf(ping_unit, sizeof(ping_unit), "ms"); }
-    else if (rtt_live) { snprintf(ping_value, sizeof(ping_value), "%u", telem.rtt_ms); snprintf(ping_unit, sizeof(ping_unit), "ms"); }
+    if (rtt_failed) {
+        anim_ping_valid = false;
+        snprintf(ping_value, sizeof(ping_value), "-1");
+        snprintf(ping_unit, sizeof(ping_unit), "ms");
+    } else if (rtt_live) {
+        if (!anim_ping_valid) { anim_ping = (float)telem.rtt_ms; anim_ping_valid = true; }
+        else anim_ping += ((float)telem.rtt_ms - anim_ping) * (1.0f - std::exp(-dt * 9.0f));
+        const unsigned shown = (unsigned)std::max(1L, std::lround(anim_ping));
+        snprintf(ping_value, sizeof(ping_value), "%u", shown);
+        snprintf(ping_unit, sizeof(ping_unit), "ms");
+    } else {
+        anim_ping_valid = false;
+        anim_ping = 0.0f;
+    }
 
     char uptime_value[48] = "--";
     if (telem.state == FCAE_STATE_CONNECTED)
@@ -8324,40 +8399,49 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
         }
     };
 
+    auto with_alpha = [](ImU32 color, int alpha) -> ImU32 {
+        const int a = std::clamp(alpha, 0, 255);
+        return (color & ~IM_COL32_A_MASK) | ((ImU32)a << IM_COL32_A_SHIFT);
+    };
+
     auto draw_tile = [&](int index, const char* label, const char* value,
-                         const char* unit, ImU32 border_col, ImU32 ico_bg,
-                         ImU32 ico_border, ImU32 glyph_col, ImU32 value_col,
+                         const char* unit, ImU32 accent, ImU32 value_col,
                          MetricGlyph glyph) {
         const int col = index % tile_cols;
         const int row = index / tile_cols;
         const ImVec2 tmin(grid_x + (float)col * (tile_w + tile_gap),
                           grid_y + (float)row * (tile_h + tile_gap));
         const ImVec2 tmax(tmin.x + tile_w, tmin.y + tile_h);
-        const float radius = compact ? 14.0f * u : 16.0f * u;
-        // Glass tile over the glass field: blur the picture behind it, put the
-        // field's own tint back, then the tile's translucent fill.
-        home_glass_backdrop(draw, tmin, tmax, radius);
-        draw->AddRectFilled(tmin, tmax, card_fill, radius);
-        draw->AddRectFilled(tmin, tmax, IM_COL32(255, 255, 255, 13), radius);
-        draw->AddRect(tmin, tmax, border_col, radius, 0, 1.0f);
-        draw->AddLine(ImVec2(tmin.x + radius, tmin.y + 1.0f),
-                      ImVec2(tmax.x - radius, tmin.y + 1.0f),
-                      IM_COL32(255, 255, 255, 18), 1.0f);
+        const float radius = compact ? 12.0f * u : 14.0f * u;
+        const bool hovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows)
+            && ImGui::IsMouseHoveringRect(tmin, tmax);
+        float& hover = tile_hover[index];
+        const float hover_target = hovered ? 1.0f : 0.0f;
+        hover += (hover_target - hover) * (1.0f - std::exp(-dt * 15.0f));
+        if (std::fabs(hover) < 0.002f) hover = 0.0f;
+        // Flat tile: one quiet translucent fill and one hairline. The accent
+        // stays on the glyph, so the row reads calmly instead of as four
+        // glowing boxes.
+        draw->AddRectFilled(tmin, tmax,
+            IM_COL32(255, 255, 255, 8 + (int)std::lround(5.0f * hover)), radius);
+        draw->AddRect(tmin, tmax,
+            IM_COL32(255, 255, 255, 20 + (int)std::lround(16.0f * hover)), radius, 0, 1.0f);
         draw->PushClipRect(tmin, tmax, true);
+        const ImU32 glyph_col = accent;
+        const ImU32 label_col = IM_COL32(128, 144, 168, 255);
+        const ImU32 unit_col = IM_COL32(108, 124, 148, 255);
         if (compact) {
             const float ico_size = 16.0f * u;
             const ImVec2 ico_min(tmin.x + 6.0f * u, tmin.y + 7.0f * u);
             const ImVec2 ico_max(ico_min.x + ico_size, ico_min.y + ico_size);
-            draw->AddRectFilled(ico_min, ico_max, ico_bg, 6.0f * u);
-            draw->AddRect(ico_min, ico_max, ico_border, 6.0f * u, 0, 1.0f);
             draw_glyph(glyph, ImVec2((ico_min.x + ico_max.x) * 0.5f,
                                      (ico_min.y + ico_max.y) * 0.5f),
-                       ico_size * 0.46f, glyph_col);
+                       ico_size * 0.48f, glyph_col);
             ImGui::PushFont(nullptr, 7.0f * u);
             const float label_h = ImGui::GetFontSize();
             draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
                 ImVec2(ico_max.x + 3.0f * u, ico_min.y + (ico_size - label_h) * 0.5f),
-                IM_COL32(127, 146, 173, 255), label);
+                label_col, label);
             ImGui::PopFont();
             const float value_y = ico_min.y + ico_size + 3.0f * u;
             ImGui::PushFont(nullptr, 13.5f * u);
@@ -8369,7 +8453,7 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
                 ImGui::PushFont(nullptr, 8.5f * u);
                 draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
                     ImVec2(tmin.x + 6.0f * u, value_y + value_h + 1.0f * u),
-                    IM_COL32(107, 126, 153, 255), unit);
+                    unit_col, unit);
                 ImGui::PopFont();
             }
         } else if (single_row) {
@@ -8378,8 +8462,6 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
             const float iy = tmin.y + (tile_h - ico_size) * 0.5f;
             const ImVec2 ico_min(ix, iy);
             const ImVec2 ico_max(ix + ico_size, iy + ico_size);
-            draw->AddRectFilled(ico_min, ico_max, ico_bg, 9.0f * u);
-            draw->AddRect(ico_min, ico_max, ico_border, 9.0f * u, 0, 1.0f);
             draw_glyph(glyph, ImVec2((ico_min.x + ico_max.x) * 0.5f,
                                      (ico_min.y + ico_max.y) * 0.5f),
                        ico_size * 0.46f, glyph_col);
@@ -8394,7 +8476,7 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
             const float top = tmin.y + (tile_h - block_h) * 0.5f;
             ImGui::PushFont(nullptr, 9.0f * u);
             draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(copy_x, top),
-                          IM_COL32(127, 146, 173, 255), label);
+                          label_col, label);
             ImGui::PopFont();
             const float value_y = top + label_h + 3.0f * u;
             ImGui::PushFont(nullptr, 17.0f * u);
@@ -8407,7 +8489,7 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
                 const float us = ImGui::GetFontSize();
                 draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
                     ImVec2(copy_x + value_w + 4.0f * u, value_y + 17.0f * u - us),
-                    IM_COL32(107, 126, 153, 255), unit);
+                    unit_col, unit);
                 ImGui::PopFont();
             }
         } else {
@@ -8416,8 +8498,6 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
             const float iy = tmin.y + 8.0f * u;
             const ImVec2 ico_min(ix, iy);
             const ImVec2 ico_max(ix + ico_size, iy + ico_size);
-            draw->AddRectFilled(ico_min, ico_max, ico_bg, 8.0f * u);
-            draw->AddRect(ico_min, ico_max, ico_border, 8.0f * u, 0, 1.0f);
             draw_glyph(glyph, ImVec2((ico_min.x + ico_max.x) * 0.5f,
                                      (ico_min.y + ico_max.y) * 0.5f),
                        ico_size * 0.46f, glyph_col);
@@ -8425,7 +8505,7 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
             const float label_one_line = ImGui::GetFontSize();
             draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
                 ImVec2(ico_max.x + 6.0f * u, iy + (ico_size - label_one_line) * 0.5f),
-                IM_COL32(127, 146, 173, 255), label);
+                label_col, label);
             ImGui::PopFont();
             const float value_y = iy + ico_size + 5.0f * u;
             ImGui::PushFont(nullptr, 18.0f * u);
@@ -8438,35 +8518,27 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
                 const float us = ImGui::GetFontSize();
                 draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
                     ImVec2(ix + value_w + 4.0f * u, value_y + 18.0f * u - us),
-                    IM_COL32(107, 126, 153, 255), unit);
+                    unit_col, unit);
                 ImGui::PopFont();
             }
         }
         draw->PopClipRect();
     };
 
-    const ImU32 muted_live = IM_COL32(244, 248, 255, 255);
-    const ImU32 dim = IM_COL32(139, 152, 174, 255);
-    const ImU32 ping_col = rtt_failed ? IM_COL32(251, 113, 133, 255)
-                                      : (rtt_live ? muted_live : dim);
-    const ImU32 uptime_col = telem.state == FCAE_STATE_CONNECTED
-        ? IM_COL32(52, 211, 153, 255) : dim;
+    const ImU32 value_live = IM_COL32(234, 242, 252, 255);
+    const ImU32 dim = IM_COL32(125, 140, 163, 255);
+    const ImU32 ping_col = rtt_failed ? IM_COL32(248, 113, 113, 255)
+                                      : (rtt_live ? value_live : dim);
+    const ImU32 uptime_col = telem.state == FCAE_STATE_CONNECTED ? value_live : dim;
+    const ImU32 rate_col = telem.state == FCAE_STATE_CONNECTED ? value_live : dim;
     draw_tile(0, "DOWNLOAD", dl_value, dl_unit,
-              IM_COL32(34, 211, 238, 36), IM_COL32(34, 211, 238, 33),
-              IM_COL32(34, 211, 238, 66), IM_COL32(34, 211, 238, 255),
-              IM_COL32(34, 211, 238, 255), MetricGlyph::Download);
+              IM_COL32(56, 189, 248, 255), rate_col, MetricGlyph::Download);
     draw_tile(1, "UPLOAD", ul_value, ul_unit,
-              IM_COL32(167, 139, 250, 42), IM_COL32(167, 139, 250, 38),
-              IM_COL32(167, 139, 250, 71), IM_COL32(196, 181, 253, 255),
-              IM_COL32(196, 181, 253, 255), MetricGlyph::Upload);
+              IM_COL32(167, 139, 250, 255), rate_col, MetricGlyph::Upload);
     draw_tile(2, "PING", ping_value, ping_unit,
-              IM_COL32(52, 211, 153, 36), IM_COL32(52, 211, 153, 33),
-              IM_COL32(52, 211, 153, 66), IM_COL32(52, 211, 153, 255),
-              ping_col, MetricGlyph::Ping);
+              IM_COL32(52, 211, 153, 255), ping_col, MetricGlyph::Ping);
     draw_tile(3, "UPTIME", uptime_value, "",
-              IM_COL32(148, 163, 184, 36), IM_COL32(148, 163, 184, 33),
-              IM_COL32(148, 163, 184, 61), IM_COL32(148, 163, 184, 255),
-              uptime_col, MetricGlyph::Uptime);
+              IM_COL32(148, 163, 184, 255), uptime_col, MetricGlyph::Uptime);
 
     // The refresh control is a real ImGui button at the right edge of the
     // address row, frosted like the other button-shaped glass on this page.
@@ -10400,6 +10472,18 @@ void render_ui() {
                 ImGui::SetNextItemWidth(std::min(320.0f, ImGui::GetContentRegionAvail().x));
                 if (touch_slider_int(compact_app_settings ? "##Image darkness" : "Image darkness", &g_app.background_dim, 0, 100, "%d%%"))
                     save_config();
+                if (fcae::Switch("Blur", &g_app.ui_blur)) {
+                    save_config();
+                    ui_request_redraw();
+                }
+                if (g_app.ui_blur) {
+                    if (compact_app_settings) ImGui::TextUnformatted("Blur opacity");
+                    ImGui::SetNextItemWidth(std::min(320.0f, ImGui::GetContentRegionAvail().x));
+                    if (touch_slider_int(compact_app_settings ? "##Blur opacity" : "Blur opacity", &g_app.ui_blur_opacity, 0, 100, "%d%%"))
+                        save_config();
+                    if (ImGui::IsItemHovered())
+                        UiText::Tooltip("How much of the wallpaper behind glass is blurred.\n0 keeps the picture sharp, 100 is full frosted glass.");
+                }
                 if (compact_app_settings) ImGui::TextUnformatted("UI background opacity");
                 ImGui::SetNextItemWidth(std::min(320.0f, ImGui::GetContentRegionAvail().x));
                 if (touch_slider_int(compact_app_settings ? "##UI background opacity" : "UI background opacity", &g_app.ui_background_opacity, 0, 100, "%d%%"))

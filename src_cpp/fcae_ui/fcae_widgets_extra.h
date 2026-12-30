@@ -470,11 +470,25 @@ inline bool Switch(const char* label, bool* v, float scale = 1.0f)
     // the border is a hairline in the track's own hue rather than the bright
     // accent, which was reading as a hard rim instead of a rounded edge.
     const float radius = height * 0.5f;
-    ImU32 fill = *v ? (held ? detail::AccentLow() : (hovered ? detail::AccentHover() : detail::Accent()))
-                    : (held ? detail::TrackHover() : (hovered ? detail::TrackHover() : detail::Track()));
+    // The knob glides between ends instead of snapping, and the fill and rim
+    // cross-fade with it. The value is per-widget state, so every switch in
+    // the app gets the same motion without changing its API.
+    const float target = *v ? 1.0f : 0.0f;
+    float anim = ImGui::GetStateStorage()->GetFloat(id, target);
+    const float dt = std::min(0.1f, std::max(0.0f, ImGui::GetIO().DeltaTime));
+    anim += (target - anim) * (1.0f - std::exp(-dt * 18.0f));
+    if (std::fabs(target - anim) < 0.002f) anim = target;
+    ImGui::GetStateStorage()->SetFloat(id, anim);
+    const ImU32 off_fill = held ? detail::TrackHover() : (hovered ? detail::TrackHover() : detail::Track());
+    const ImU32 on_fill = held ? detail::AccentLow() : (hovered ? detail::AccentHover() : detail::Accent());
+    const ImU32 fill = fcae_paint::Mix(off_fill, on_fill, anim);
     window->DrawList->AddRectFilled(track_bb.Min, track_bb.Max, fill, radius);
-    window->DrawList->AddRect(track_bb.Min, track_bb.Max, *v ? detail::AccentRim() : detail::Rgb(255, 255, 255, 26),
-                              radius, 0, 1.0f);
+    const ImU32 rim = fcae_paint::Mix(detail::Rgb(255, 255, 255, 26), detail::AccentRim(), anim);
+    window->DrawList->AddRect(track_bb.Min, track_bb.Max, rim, radius, 0, 1.0f);
+    if (anim > 0.01f)
+        window->DrawList->AddRect(track_bb.Min, track_bb.Max,
+                                  fcae_paint::Mix(IM_COL32(0, 0, 0, 0), detail::AccentRim(), anim * 0.45f),
+                                  radius, 0, 1.5f);
 
     // Knob. White when on, muted when off: the position is the primitive signal
     // and the colour only reinforces it, so the control survives a colour-blind
@@ -482,9 +496,14 @@ inline bool Switch(const char* label, bool* v, float scale = 1.0f)
     // at phone scale while staying entirely within the rounded track.
     const float inset = height * 0.15f;
     const float knob_radius = radius - inset;
-    const float knob_x = *v ? (track_bb.Max.x - inset - knob_radius) : (track_bb.Min.x + inset + knob_radius);
+    const float knob_off = track_bb.Min.x + inset + knob_radius;
+    const float knob_on = track_bb.Max.x - inset - knob_radius;
+    const float knob_x = knob_off + (knob_on - knob_off) * anim;
     const ImVec2 knob(knob_x, track_bb.GetCenter().y);
-    window->DrawList->AddCircleFilled(knob, knob_radius, *v ? detail::InkOnAccent() : detail::KnobOff(), 48);
+    window->DrawList->AddCircleFilled(ImVec2(knob.x, knob.y + 1.0f), knob_radius,
+                                      detail::Rgb(0, 0, 0, (int)(70.0f * anim)), 48);
+    window->DrawList->AddCircleFilled(knob, knob_radius,
+                                      fcae_paint::Mix(detail::KnobOff(), detail::InkOnAccent(), anim), 48);
 
     if (g.LogEnabled)
         ImGui::LogRenderedText(&total_bb.Min, *v ? "[on]" : "[off]");

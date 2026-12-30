@@ -149,6 +149,11 @@ struct AppState {
     int background_dim = 62;
     // Opacity of black UI surfaces, independent of the wallpaper dimmer.
     int ui_background_opacity = 72;
+    // Frosted glass: how much of the wallpaper behind glass panels is blurred
+    // instead of shown sharp. The toggle hides the slider and turns the
+    // backdrop blur off; the opacity is the blend between sharp and blurred.
+    bool ui_blur = true;
+    int  ui_blur_opacity = 100;
     // How many tests the app's own Test buttons run at once, 0 to 32. Zero
     // lets every job of a batch run on a worker of its own; two by default,
     // which overlaps a slow route with the next one without starting a core
