@@ -8190,29 +8190,32 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
     // stack one row of readings under the identity, and only very narrow pages
     // wrap to a 2 x 2 grid.
     const bool side = width >= 760.0f * q;
-    const bool tiny = width < 430.0f * q;
+    const bool tiny = width < 500.0f * q;
     const float pad_x = (width < 480.0f * q ? 10.0f : 12.0f) * q;
-    const float pad_y = 9.0f * q;
-    const float gap = 8.0f * q;
-    const float flag_size = 34.0f * q;
+    const float pad_y = 8.0f * q;
+    const float gap = 10.0f * q;
+    // The flag and its refresh button sit stacked in one slim column; the two
+    // address capsules take every pixel left over so the addresses stay large.
+    const float flag_size = 32.0f * q;
     const float flag_radius = flag_size * 0.32f;
-    const float pill_h = 24.0f * q;
+    const float refresh_size = flag_size;
+    const float stack_gap = 5.0f * q;
+    const float ip_row_h = flag_size + stack_gap + refresh_size;
     const float pill_gap = 4.0f * q;
-    const float ip_row_h = std::max(flag_size, pill_h * 2.0f + pill_gap);
-    const float refresh_size = 26.0f * q;
+    const float pill_h = std::floor((ip_row_h - pill_gap) * 0.5f);
     const float tile_gap = 6.0f * q;
     const float grid_gap = side ? 12.0f * q : 8.0f * q;
     const float inner_w = std::max(1.0f, width - pad_x * 2.0f);
     const int tile_cols = tiny ? 2 : 4;
     const int tile_rows = tiny ? 2 : 1;
-    const float tile_h = 56.0f * q;
+    const float tile_h = 44.0f * q;
     float ip_block_w = inner_w;
     float grid_w = inner_w;
     ImFont* const code = UiText::code_font();
     if (side) {
-        const float min_grid = 4.0f * 96.0f * q + 3.0f * tile_gap;
-        ip_block_w = std::clamp(inner_w * 0.40f, 300.0f * q,
-            std::max(300.0f * q, inner_w - grid_gap - min_grid));
+        const float min_grid = 4.0f * 92.0f * q + 3.0f * tile_gap;
+        ip_block_w = std::clamp(inner_w * 0.42f, 400.0f * q,
+            std::max(400.0f * q, inner_w - grid_gap - min_grid));
         grid_w = std::max(1.0f, inner_w - ip_block_w - grid_gap);
     }
     const float tile_w = std::max(1.0f,
@@ -8260,12 +8263,11 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
         ImGui::PopFont();
     }
 
-    const float refresh_x = ip_origin.x + ip_block_w - refresh_size;
-    const float refresh_y = ip_origin.y + (ip_row_h - refresh_size) * 0.5f;
+    const float refresh_x = ip_origin.x;
+    const float refresh_y = ip_origin.y + flag_size + stack_gap;
     const float lines_x = flag_max.x + gap;
-    const float lines_w = std::max(1.0f, refresh_x - gap - lines_x);
-    const float pills_h = pill_h * 2.0f + pill_gap;
-    const float pill_top = ip_origin.y + (ip_row_h - pills_h) * 0.5f;
+    const float lines_w = std::max(1.0f, ip_block_w - flag_size - gap);
+    const float pill_top = ip_origin.y;
     auto draw_ip_pill = [&](int row, const char* key, const std::string& address,
                             ImU32 address_col, float address_size, float key_size) {
         const float y = pill_top + (float)row * (pill_h + pill_gap);
@@ -8285,23 +8287,23 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
         ImGui::PushFont(nullptr, key_size);
         const float key_w = ImGui::CalcTextSize(key).x;
         draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
-            ImVec2(pmin.x + 9.0f * q, pmin.y + (pill_h - ImGui::GetFontSize()) * 0.5f),
-            IM_COL32(134, 158, 190, 255), key);
+            ImVec2(pmin.x + 12.0f * q, pmin.y + (pill_h - ImGui::GetFontSize()) * 0.5f),
+            IM_COL32(140, 164, 196, 255), key);
         ImGui::PopFont();
-        const float addr_x = pmin.x + 9.0f * q + key_w + 5.0f * q;
+        const float addr_x = pmin.x + 12.0f * q + key_w + 6.0f * q;
         // Country code chip right-aligned inside the IPv4 capsule: it belongs
         // to the exit identity and leaves the long IPv6 line its full width.
         const bool show_cc = row == 0 && country_code;
         float cc_w = 0.0f;
         if (show_cc) {
             ImGui::PushFont(nullptr, key_size);
-            cc_w = ImGui::CalcTextSize(cc_text).x + 11.0f * q;
+            cc_w = ImGui::CalcTextSize(cc_text).x + 12.0f * q;
             ImGui::PopFont();
         }
-        const float chip_right = pmax.x - 4.0f * q;
+        const float chip_right = pmax.x - 6.0f * q;
         const float chip_left = chip_right - cc_w;
         if (show_cc) {
-            const float chip_h = std::max(11.0f * q, pill_h - 7.0f * q);
+            const float chip_h = pill_h * 0.62f;
             const float chip_y = pmin.y + (pill_h - chip_h) * 0.5f;
             const ImVec2 cmin(chip_left, chip_y);
             const ImVec2 cmax(chip_right, chip_y + chip_h);
@@ -8317,11 +8319,11 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
             ImGui::PopFont();
         }
         const float avail_w = std::max(1.0f,
-            (show_cc ? chip_left - 4.0f * q : pmax.x - 7.0f * q) - addr_x);
+            (show_cc ? chip_left - 6.0f * q : pmax.x - 8.0f * q) - addr_x);
         auto measure = [&](const std::string& text, float size) {
             return code->CalcTextSizeA(size, FLT_MAX, 0.0f, text.c_str()).x;
         };
-        const float min_size = std::max(6.5f * q, address_size * 0.68f);
+        const float min_size = std::max(7.5f * q, address_size * 0.68f);
         auto fit_size = [&](const std::string& text, float start) {
             float size = start;
             while (size > min_size && measure(text, size) > avail_w) size -= 0.25f;
@@ -8356,9 +8358,9 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
         draw->PopClipRect();
     };
     draw_ip_pill(0, "IPv4", ip4_text, IM_COL32(240, 248, 255, 255),
-                 14.0f * q, 9.0f * q);
-    draw_ip_pill(1, "IPv6", ip6_text, IM_COL32(202, 218, 240, 255),
-                 12.5f * q, 9.0f * q);
+                 16.0f * q, 11.0f * q);
+    draw_ip_pill(1, "IPv6", ip6_text, IM_COL32(206, 222, 244, 255),
+                 14.5f * q, 11.0f * q);
 
     // --- the four live figures -------------------------------------------
     static double anim_rx = 0.0, anim_tx = 0.0;
@@ -8477,7 +8479,7 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
         const ImVec2 tmin(grid_x + (float)col * (tile_w + tile_gap),
                           grid_y + (float)row * (tile_h + tile_gap));
         const ImVec2 tmax(tmin.x + tile_w, tmin.y + tile_h);
-        const float radius = std::clamp(tile_h * 0.24f, 8.0f * q, 12.0f * q);
+        const float radius = std::clamp(tile_h * 0.26f, 8.0f * q, 12.0f * q);
         const bool hovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows)
             && ImGui::IsMouseHoveringRect(tmin, tmax);
         float& hover = tile_hover[index];
@@ -8502,13 +8504,15 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
                 with_alpha(accent, (int)std::lround(14.0f * hover)), radius);
         draw->PushClipRect(tmin, tmax, true);
         const ImU32 glyph_col = accent;
-        const ImU32 label_col = IM_COL32(146, 165, 192, 255);
-        const ImU32 total_col = IM_COL32(128, 148, 176, 255);
-        const float icon_size = 11.0f * q;
-        const float label_size = 12.0f * q;
-        float value_size = 21.0f * q;
-        const float total_size = 11.0f * q;
+        const ImU32 label_col = IM_COL32(150, 170, 198, 255);
+        const ImU32 total_col = IM_COL32(136, 156, 184, 255);
+        const float pad_t = 9.0f * q;
+        const float icon_size = 10.0f * q;
+        const float label_size = 11.0f * q;
+        float value_size = 20.0f * q;
+        const float total_size = 10.0f * q;
         const float unit_gap = 2.5f * q;
+        const float label_gap = 3.5f * q;
         ImGui::PushFont(nullptr, label_size);
         const ImVec2 label_box = ImGui::CalcTextSize(label);
         ImGui::PopFont();
@@ -8516,60 +8520,84 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
         ImVec2 value_box = ImGui::CalcTextSize(value);
         const ImVec2 unit_box = (unit && unit[0]) ? ImGui::CalcTextSize(unit) : ImVec2(0, 0);
         ImGui::PopFont();
-        ImVec2 total_box(0, 0);
-        if (total && total[0]) {
-            ImGui::PushFont(nullptr, total_size);
-            total_box = ImGui::CalcTextSize(total);
-            ImGui::PopFont();
-        }
         // Keep long rates inside narrow tiles by reducing the value row only.
         const float value_row_target = value_box.x + ((unit && unit[0]) ? unit_gap + unit_box.x : 0.0f);
-        const float value_row_max = std::max(1.0f, tile_w - 12.0f * q);
+        const float value_row_max = std::max(1.0f, tile_w - pad_t * 2.0f);
         if (value_row_target > value_row_max) {
             value_size *= std::max(0.68f, value_row_max / value_row_target);
             ImGui::PushFont(nullptr, value_size);
             value_box = ImGui::CalcTextSize(value);
             ImGui::PopFont();
         }
-        const float label_gap = 3.5f * q;
-        const float value_gap = 1.0f * q;
-        const float total_gap = 1.0f * q;
+        // The running total rides the label row's right edge, so no tile keeps
+        // an empty third row. "Total " is dropped, then the font shrinks, only
+        // when there is genuinely no room for it.
+        const char* total_text = nullptr;
+        float total_font = total_size;
+        float total_w = 0.0f;
+        if (total && total[0]) {
+            const auto measure_total = [&](const char* text, float size) {
+                ImGui::PushFont(nullptr, size);
+                const float w = ImGui::CalcTextSize(text).x;
+                ImGui::PopFont();
+                return w;
+            };
+            const float label_row_w = icon_size + label_gap + label_box.x;
+            const float room = tile_w - pad_t * 2.0f - label_row_w - 6.0f * q;
+            total_text = total;
+            total_w = measure_total(total_text, total_size);
+            if (total_w > room) {
+                const char* quantity = strncmp(total, "Total ", 6) == 0 ? total + 6 : total;
+                const float quantity_w = measure_total(quantity, total_size);
+                if (quantity_w <= room) {
+                    total_text = quantity;
+                    total_w = quantity_w;
+                } else {
+                    // Never squeeze the running total down to an unreadable
+                    // size: either it fits at the tile's small text size or
+                    // the tile keeps its label and value only.
+                    const float readable = 9.0f * q;
+                    const float readable_w = measure_total(quantity, readable);
+                    if (readable_w <= room) {
+                        total_text = quantity;
+                        total_font = readable;
+                        total_w = readable_w;
+                    } else {
+                        total_text = nullptr;
+                        total_w = 0.0f;
+                    }
+                }
+            }
+        }
         const float row_h = std::max(icon_size, label_box.y);
-        // Reserve the total line height for every tile so neighbours keep
-        // their labels and values on the same baselines.
-        const float total_line_h = total_size * 1.28f;
-        const float block_h = row_h + value_gap + value_box.y + total_gap + total_line_h;
+        const float value_gap = 1.0f * q;
+        const float block_h = row_h + value_gap + value_box.y;
         const float top = tmin.y + std::max(0.0f, (tile_h - block_h) * 0.5f);
-        // Label row: icon and label as one centred group.
-        const float label_row_w = icon_size + label_gap + label_box.x;
-        const float label_x = tmin.x + std::max(0.0f, (tile_w - label_row_w) * 0.5f);
-        draw_glyph(glyph, ImVec2(label_x + icon_size * 0.5f, top + icon_size * 0.5f),
+        // Label row: icon and label on the left, total on the right.
+        draw_glyph(glyph, ImVec2(tmin.x + pad_t + icon_size * 0.5f, top + icon_size * 0.5f),
                    icon_size * 0.52f, glyph_col);
         ImGui::PushFont(nullptr, label_size);
         draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
-            ImVec2(label_x + icon_size + label_gap,
+            ImVec2(tmin.x + pad_t + icon_size + label_gap,
                    top + (icon_size - label_box.y) * 0.5f),
             label_col, label);
         ImGui::PopFont();
-        // Value row: value and unit share font, baseline and colour, centred.
-        const float value_row_w = value_box.x + ((unit && unit[0]) ? unit_gap + unit_box.x : 0.0f);
-        const float value_x = tmin.x + std::max(0.0f, (tile_w - value_row_w) * 0.5f);
+        if (total_text) {
+            ImGui::PushFont(nullptr, total_font);
+            draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
+                ImVec2(tmax.x - pad_t - total_w, top + (icon_size - ImGui::GetFontSize()) * 0.5f),
+                total_col, total_text);
+            ImGui::PopFont();
+        }
+        // Value row: value and unit share font, baseline and colour.
         const float value_y = top + row_h + value_gap;
         ImGui::PushFont(nullptr, value_size);
         draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
-            ImVec2(value_x, value_y), value_col, value);
+            ImVec2(tmin.x + pad_t, value_y), value_col, value);
         if (unit && unit[0])
             draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
-                ImVec2(value_x + value_box.x + unit_gap, value_y), value_col, unit);
+                ImVec2(tmin.x + pad_t + value_box.x + unit_gap, value_y), value_col, unit);
         ImGui::PopFont();
-        if (total && total[0]) {
-            const float total_x = tmin.x + std::max(0.0f, (tile_w - total_box.x) * 0.5f);
-            const float total_y = value_y + value_box.y + total_gap;
-            ImGui::PushFont(nullptr, total_size);
-            draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
-                ImVec2(total_x, total_y), total_col, total);
-            ImGui::PopFont();
-        }
         draw->PopClipRect();
     };
 
@@ -8626,17 +8654,53 @@ static void render_home_summary() {
     const float message_scale = kSponsorMessageFontRatio
         * std::clamp((float)(s_sponsor.message_scale ? s_sponsor.message_scale : 100) / 100.0f, 0.5f, 2.0f);
     constexpr float kSponsorTextInset = 8.0f;
-    // The empty state is one line: a slim card the size of its link.
-    const float card_h = sponsor_has_content
-        ? ui_sponsor_card_height(s_sponsor.message_scale)
-        : std::floor(ImGui::GetTextLineHeight() + 24.0f * q);
-
+    // One card with its heading built in: a slim row -- accent dot, label,
+    // refresh and sound -- sits at the card's top edge, and everything below
+    // it belongs to the campaign. No separate strip, panel or outline above or
+    // around the card, so its full width and height show the sponsor.
+    const float header_icon = 24.0f * q;
+    const float header_pad_v = 7.0f * q;
+    const float header_h = header_icon + header_pad_v * 2.0f;
+    const float content_min_h = std::max(ui_sponsor_card_height(s_sponsor.message_scale), 118.0f * q);
+    const float card_h = header_h + content_min_h;
     const ImVec2 cursor = ImGui::GetCursorScreenPos();
     const ImVec2 card_min(std::floor(cursor.x), std::floor(cursor.y));
     const ImVec2 card_max(card_min.x + card_w, card_min.y + card_h);
     const float card_radius = std::min(ui_glass_radius() * 0.72f, 16.0f * q);
     home_panel_background(card_min, card_max, card_radius, true);
     ImDrawList* const draw = ImGui::GetWindowDrawList();
+
+    const float header_mid_y = card_min.y + header_h * 0.5f;
+    const float dot_r = std::max(2.4f, 3.0f * q);
+    draw->AddCircleFilled(ImVec2(card_min.x + 14.0f * q + dot_r, header_mid_y),
+                          dot_r, IM_COL32(88, 186, 255, 230), 16);
+    ImGui::PushFont(nullptr, ImGui::GetFontSize() * 0.80f);
+    draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
+        ImVec2(card_min.x + 14.0f * q + dot_r * 2.0f + 6.0f * q,
+               std::floor(header_mid_y - ImGui::GetFontSize() * 0.5f)),
+        IM_COL32(158, 194, 240, 255), "SPONSORS");
+    ImGui::PopFont();
+    const float audio_x = card_max.x - 8.0f * q - header_icon;
+    const float refresh_x = audio_x - 4.0f * q - header_icon;
+    const float header_icon_y = std::floor(card_min.y + (header_h - header_icon) * 0.5f);
+    ImGui::SetCursorScreenPos(ImVec2(refresh_x, header_icon_y));
+    if (round_icon_button("##sponsor_refresh", UiIcon::Refresh, false, "Refresh sponsor manifest",
+                          header_icon, home_panel_fill(true))) {
+        fcae_sponsor_refresh_manifest_now_async();
+        ui_request_redraw();
+    }
+    const bool audio_enabled = fcae_sponsor_audio_enabled();
+    ImGui::SetCursorScreenPos(ImVec2(audio_x, header_icon_y));
+    if (round_icon_button("##sponsor_audio", audio_enabled ? UiIcon::SoundOn : UiIcon::SoundOff,
+                          audio_enabled,
+                          audio_enabled ? "Turn sponsor sound off" : "Turn sponsor sound on",
+                          header_icon, home_panel_fill(true))) {
+        fcae_sponsor_set_audio_enabled(!audio_enabled);
+        ui_request_redraw();
+    }
+    const ImVec2 content_min(card_min.x, card_min.y + header_h);
+    const ImVec2 content_max(card_max.x, card_max.y);
+    const ImVec2 content_size(card_w, card_h - header_h);
 
     static float sponsor_hover = 0.0f;
     const bool card_hovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows)
@@ -8726,11 +8790,11 @@ static void render_home_summary() {
             : "Open sponsor information");
 
     if (!sponsor_has_content) {
-        // The invitation is a plain text link in the middle of the card.
-        ImGui::PushFont(nullptr, 18.0f * q);
+        // The invitation is a plain text link in the upper middle of the card.
+        ImGui::PushFont(nullptr, 19.0f * q);
         const ImVec2 text_box = ImGui::CalcTextSize(sponsor_title);
-        const float text_x = card_min.x + (card_w - text_box.x) * 0.5f;
-        const float text_y = card_min.y + (card_h - text_box.y) * 0.5f;
+        const float text_x = content_min.x + (card_w - text_box.x) * 0.5f;
+        const float text_y = content_min.y + std::floor((content_size.y - text_box.y) * 0.42f);
         const ImU32 link_col = IM_COL32(128, 186, 255, (int)std::lround(190.0f + 65.0f * sponsor_hover));
         draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
             ImVec2(text_x, text_y), link_col, sponsor_title);
@@ -8745,50 +8809,26 @@ static void render_home_summary() {
     } else {
         // Fit the two text blocks together inside the card. Long campaigns are
         // reduced together before their positions are resolved.
-        const ImVec2 text_card(card_w, card_h);
         SponsorText title, message;
         float fit = 1.0f;
         for (int attempt = 0; attempt < 20; ++attempt) {
-            const float title_y = text_card.y * (float)s_sponsor.title_y / 100.0f;
-            const float message_y = text_card.y * (float)s_sponsor.message_y / 100.0f;
-            title = layout_sponsor_text(sponsor_title, text_card, kSponsorTextInset,
+            const float title_y = content_size.y * (float)s_sponsor.title_y / 100.0f;
+            const float message_y = content_size.y * (float)s_sponsor.message_y / 100.0f;
+            title = layout_sponsor_text(sponsor_title, content_size, kSponsorTextInset,
                 s_sponsor.title_x, title_y, title_scale * fit);
-            message = layout_sponsor_text(sponsor_message, text_card, kSponsorTextInset,
+            message = layout_sponsor_text(sponsor_message, content_size, kSponsorTextInset,
                 s_sponsor.message_x, message_y, message_scale * fit);
-            if (title.block.y + message.block.y + 2.0f <= text_card.y || fit <= 0.35f) break;
+            if (title.block.y + message.block.y + 2.0f <= content_size.y || fit <= 0.35f) break;
             fit *= 0.9f;
         }
-        separate_sponsor_text(title, message, text_card.y, 2.0f);
-        // Bound even unusually long, unbroken campaign content to the card.
-        draw->PushClipRect(card_min, card_max, true);
-        draw_sponsor_text(title, card_min,
+        separate_sponsor_text(title, message, content_size.y, 2.0f);
+        // Bound even unusually long, unbroken campaign content to its area.
+        draw->PushClipRect(content_min, content_max, true);
+        draw_sponsor_text(title, content_min,
             sponsor_color(s_sponsor.title_color, ImVec4(1.0f, 1.0f, 1.0f, 1.0f), s_sponsor.title_opacity));
-        draw_sponsor_text(message, card_min,
+        draw_sponsor_text(message, content_min,
             sponsor_color(s_sponsor.message_color, ImVec4(0.85f, 0.91f, 1.0f, 1.0f), s_sponsor.message_opacity));
         draw->PopClipRect();
-
-        // Refresh and sound ride the card's top-right corner as small round
-        // controls, so no heading strip has to eat into sponsor space.
-        const float ctrl = 26.0f * q;
-        const float ctrl_pad = 6.0f * q;
-        const float ctrl_y = card_min.y + ctrl_pad;
-        const float audio_x = card_max.x - ctrl_pad - ctrl;
-        const float refresh_x = audio_x - 4.0f * q - ctrl;
-        ImGui::SetCursorScreenPos(ImVec2(refresh_x, ctrl_y));
-        if (round_icon_button("##sponsor_refresh", UiIcon::Refresh, false, "Refresh sponsor manifest",
-                              ctrl, IM_COL32(10, 22, 42, 205))) {
-            fcae_sponsor_refresh_manifest_now_async();
-            ui_request_redraw();
-        }
-        const bool audio_enabled = fcae_sponsor_audio_enabled();
-        ImGui::SetCursorScreenPos(ImVec2(audio_x, ctrl_y));
-        if (round_icon_button("##sponsor_audio", audio_enabled ? UiIcon::SoundOn : UiIcon::SoundOff,
-                              audio_enabled,
-                              audio_enabled ? "Turn sponsor sound off" : "Turn sponsor sound on",
-                              ctrl, IM_COL32(10, 22, 42, 205))) {
-            fcae_sponsor_set_audio_enabled(!audio_enabled);
-            ui_request_redraw();
-        }
     }
 
     // The card's own bottom edge, so the page continues under it.
