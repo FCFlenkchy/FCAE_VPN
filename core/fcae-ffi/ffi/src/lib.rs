@@ -596,7 +596,7 @@ pub unsafe extern "C" fn fcae_config_default(out: *mut FcaeConfig) -> FcaeStatus
         protocol: FcaeProtocol::Masque,
         mode: FcaeMode::Proxy,
         scan_mode: FcaeScanMode::Balanced,
-        ip_version: FcaeIpVersion::V4,
+        ip_version: FcaeIpVersion::Dual,
         sys_profile: FcaeSysProfile::Auto,
         lan_sharing: false,
         quick_reconnect: d.quick_reconnect,
@@ -1965,7 +1965,8 @@ fn test_route_config(mut candidate: config::SessionConfig) -> Result<Option<u32>
         || candidate.chain.iter().any(|hop| hop.core.as_ref().is_some_and(|entry| native(&entry.profile))) {
         return Err(CoreError::InvalidConfig("Testing native core documents safely is not supported yet".into()));
     }
-    let timeout = candidate.tor_start_timeout().max(candidate.start_timeout()) + std::time::Duration::from_secs(15);
+    let base_timeout = candidate.tor_start_timeout().max(candidate.start_timeout()) + std::time::Duration::from_secs(15);
+    let mut stop_at = std::time::Instant::now() + base_timeout;
     candidate.mode = FcaeMode::Proxy;
     candidate.lan_sharing = false;
     candidate.http_port = 0;
@@ -2071,7 +2072,6 @@ fn test_route_config(mut candidate: config::SessionConfig) -> Result<Option<u32>
     }
     }
     let _cleanup = TemporaryGuard(&temporary);
-    let start = std::time::Instant::now();
     let mut connected_at: Option<std::time::Instant> = None;
     // A probe that found nothing does not end the test: the exit can come up
     // long after the backend reports Connected (URnetwork's device has no
@@ -2080,6 +2080,7 @@ fn test_route_config(mut candidate: config::SessionConfig) -> Result<Option<u32>
     // over on a miss or on a drop, so the grace counts time the core has
     // stayed connected rather than time since it first was.
     let mut probe_retry_at: Option<std::time::Instant> = None;
+    let mut extended = false;
     let mut saw_connected = false;
     let result = loop {
     let snapshot = telemetry.snapshot();
@@ -2100,9 +2101,20 @@ fn test_route_config(mut candidate: config::SessionConfig) -> Result<Option<u32>
                 }
                 // Nothing came back. Wait for the core to stay connected and
                 // the exit to assert itself instead of taking the first miss
-                // as the route's answer.
+                // as the route's answer. The first miss also grants one extra
+                // retry window: a slow exit (a MASQUE/Tor route, a first
+                // request that rebuilds a circuit) may need more than the
+                // start budget before it carries a request, and a route that
+                // is up must not end at -1 because the test clock ran out
+                // while it was measuring. One retry is granted, so a dead
+                // route still fails promptly instead of hanging the button.
                 connected_at = None;
                 probe_retry_at = Some(std::time::Instant::now() + PROBE_RETRY_GAP);
+                if !extended {
+                    extended = true;
+                    stop_at = stop_at.max(std::time::Instant::now()
+                        + PROBE_RETRY_GAP + std::time::Duration::from_secs(5));
+                }
             }
             }
             None if since.elapsed() >= TEST_LISTENER_GRACE => {
@@ -2121,12 +2133,12 @@ fn test_route_config(mut candidate: config::SessionConfig) -> Result<Option<u32>
         let message = if snapshot.last_error.is_empty() { "The route failed to start".to_string() } else { snapshot.last_error };
         break Err(CoreError::StartFailed(message));
     }
-    if start.elapsed() >= timeout {
+    if std::time::Instant::now() >= stop_at {
         // Connected but never measurable is not the same as never starting.
         break Err(if saw_connected {
             CoreError::StartFailed(NEVER_ANSWERED.into())
         } else {
-            CoreError::Timeout(timeout)
+            CoreError::Timeout(base_timeout)
         });
     }
     std::thread::sleep(std::time::Duration::from_millis(50));
@@ -3178,13 +3190,30 @@ pub unsafe extern "C" fn fcae_decode_png_rgba(
 ) -> u32 {
     if png.is_null() || png_len == 0 { return 0; }
     let bytes = std::slice::from_raw_parts(png, png_len as usize);
+    // The caller asks for the pixel size before it allocates the buffer, then
+    // asks again to fill it. A null `out` is that first question: reading the
+    // header instead of decoding gives the same answer and stops the first
+    // frame from decoding the wallpaper twice on the UI thread.
+    if out.is_null() {
+        use image::ImageDecoder;
+        let Ok(reader) = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()
+        else { return 0; };
+        let Ok(decoder) = reader.into_decoder() else { return 0; };
+        let (w, h) = decoder.dimensions();
+        if w == 0 || h == 0 { return 0; }
+        let Some(size) = u64::from(w).checked_mul(u64::from(h) * 4)
+            .and_then(|size| u32::try_from(size).ok()) else { return 0; };
+        if !width.is_null() { *width = w; }
+        if !height.is_null() { *height = h; }
+        return size;
+    }
     let Ok(img) = image::load_from_memory(bytes) else { return 0 };
     let rgba = img.to_rgba8();
     let (w, h) = rgba.dimensions();
     let pixels = rgba.into_raw();
     if !width.is_null() { *width = w; }
     if !height.is_null() { *height = h; }
-    if !out.is_null() && cap as usize >= pixels.len() {
+    if cap as usize >= pixels.len() {
         std::ptr::copy_nonoverlapping(pixels.as_ptr(), out, pixels.len());
     }
     pixels.len() as u32

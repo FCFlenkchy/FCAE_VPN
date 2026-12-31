@@ -878,7 +878,7 @@ Java_com_fc_fcaevpn_NativeEngine_nativeStart(
     cfg.mode = mode == 1 ? FCAE_MODE_TUN : FCAE_MODE_PROXY;
     cfg.lan_sharing = lanSharing == JNI_TRUE;
     cfg.scan_mode = (scanMode >= 0 && scanMode <= 4) ? (FcaeScanMode)scanMode : FCAE_SCAN_BALANCED;
-    cfg.ip_version = (ipVersion == 4 || ipVersion == 6 || ipVersion == 10) ? (FcaeIpVersion)ipVersion : FCAE_IP_V4;
+    cfg.ip_version = (ipVersion == 4 || ipVersion == 6 || ipVersion == 10) ? (FcaeIpVersion)ipVersion : FCAE_IP_DUAL;
     cfg.quick_reconnect = quickReconnect == JNI_TRUE;
     cfg.socks_port = clamp_port(socksPort);
     cfg.http_port = clamp_port(httpPort);

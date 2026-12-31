@@ -252,7 +252,7 @@ struct AppState {
     std::vector<std::string> ios_app_draft_ids;
     bool lan_sharing     = false;
     int  scan_mode       = 0;
-    int  ip_version      = 4;
+    int  ip_version      = 10;
     bool quick_reconnect = false;
     char noize_profile[32] = "balanced";
     bool fragment_enabled = false;
@@ -865,7 +865,7 @@ struct AppState {
         // never let a Psiphon/Tor mapping silently turn it back into Proxy.
         c.mode             = mode == 1 ? FCAE_MODE_TUN : FCAE_MODE_PROXY;
         c.scan_mode        = (scan_mode >= 0 && scan_mode <= 4) ? (FcaeScanMode)scan_mode : FCAE_SCAN_BALANCED;
-        c.ip_version       = (ip_version == 4 || ip_version == 6 || ip_version == 10) ? (FcaeIpVersion)ip_version : FCAE_IP_V4;
+        c.ip_version       = (ip_version == 4 || ip_version == 6 || ip_version == 10) ? (FcaeIpVersion)ip_version : FCAE_IP_DUAL;
         c.sys_profile      = (sys_profile >= 0 && sys_profile <= 3) ? (FcaeSysProfile)sys_profile : FCAE_PROFILE_AUTO;
         c.lan_sharing      = lan_sharing;
         c.quick_reconnect  = quick_reconnect;

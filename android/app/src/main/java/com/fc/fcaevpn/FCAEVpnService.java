@@ -1418,7 +1418,7 @@ public class FCAEVpnService extends VpnService {
         // FCAE_MODE_TUN, including Tor, Psiphon, and every Aether protocol.
         final int mode        = intent.getIntExtra("mode", 1) == 1 ? 1 : 0;
         final int scanMode    = intent.getIntExtra("scanMode", 0);
-        final int ipVersion   = intent.getIntExtra("ipVersion", 4);
+        final int ipVersion   = intent.getIntExtra("ipVersion", 10);
         final boolean quick   = intent.getBooleanExtra("quickReconnect", false);
         final boolean h2      = intent.getBooleanExtra("h2Enabled", true);
         final boolean ech     = intent.getBooleanExtra("echEnabled", true);
@@ -2215,7 +2215,7 @@ public class FCAEVpnService extends VpnService {
         putInt(e, i, "protocol", 0);
         putInt(e, i, "mode", 1);
         putInt(e, i, "scanMode", 0);
-        putInt(e, i, "ipVersion", 4);
+        putInt(e, i, "ipVersion", 10);
         putBool(e, i, "quickReconnect", false);
         putBool(e, i, "h2Enabled", true);
         putBool(e, i, "echEnabled", true);
@@ -2308,7 +2308,7 @@ public class FCAEVpnService extends VpnService {
         copyInt(p, i, "protocol", 0);
         copyInt(p, i, "mode", 1);
         copyInt(p, i, "scanMode", 0);
-        copyInt(p, i, "ipVersion", 4);
+        copyInt(p, i, "ipVersion", 10);
         copyBool(p, i, "quickReconnect", false);
         copyBool(p, i, "h2Enabled", true);
         copyBool(p, i, "echEnabled", true);

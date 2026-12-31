@@ -936,13 +936,17 @@ fn record_rtt_failed(rtt_ms: &AtomicU32) {
 /// a blocked target is not a broken tunnel.
 /// The hosts a probe asks, in order, until one answers.
 ///
-/// One target only: Cloudflare's generate-204. The probe used to spread
-/// itself across four operators' connectivity checks so that one blocked host
-/// could not fail a working tunnel, but four hosts also meant four different
-/// answers to what was supposed to be one question -- and a tunnel whose exit
-/// answered its own operator's check locally read as fast while it was still
-/// settling. One host, one meaning for the number.
-const RTT_TARGETS: [(&str, &str); 1] = [("cp.cloudflare.com", "/generate_204")];
+/// Cloudflare's generate-204 comes first, so the usual number is the one this
+/// probe has always measured. The others are fallbacks for an exit network that
+/// blocks or drops that host: a blocked target is not a broken tunnel, and a
+/// tunnel that carries real traffic must not sit at "--" because the one host
+/// the probe names cannot be reached from inside it. They are only asked when
+/// the one before them failed, so one working answer still defines the number.
+const RTT_TARGETS: [(&str, &str); 3] = [
+    ("cp.cloudflare.com", "/generate_204"),
+    ("www.gstatic.com", "/generate_204"),
+    ("connectivitycheck.gstatic.com", "/generate_204"),
+];
 const RTT_PORT: u16 = 80;
 
 /// Delay before the next measurement, by how many have already failed.
@@ -1225,7 +1229,7 @@ fn handshake_via(proxy: &UpstreamProxy, target: &RttTarget) -> Option<u32> {
             let mut status = [0u8; 12];
             stream.read_exact(&mut status).ok()?;
             // A 2xx is the proxy's own confirmation that the server answered.
-            if !status.starts_with(b"HTTP/1.") || status[8] != b' ' || status[9] != b'2' {
+            if !http_status_ok(&status, false) {
                 return None;
             }
             skip_headers(&mut stream, [0; 4])?;
@@ -1315,7 +1319,7 @@ fn connect_through(through: &Through, host: &str, clock: Clock) -> Option<std::n
         stream.write_all(request.as_bytes()).ok()?;
         let mut status = [0u8; 12];
         stream.read_exact(&mut status).ok()?;
-        if !status.starts_with(b"HTTP/1.") || !matches!(status[9], b'2' | b'3') {
+        if !http_status_ok(&status, true) {
             return None;
         }
         let mut window = [0u8; 4];
@@ -1337,24 +1341,44 @@ fn tunnel_reaches(through: &Through) -> Option<()> {
 fn through_tunnel(through: &Through) -> Option<u32> {
     RTT_TARGETS.iter().find_map(|&(host, path)| {
         let mut stream = connect_through(through, host, Clock::SESSION)?;
-        let cold = exchange(&mut stream, host, path, Clock::SESSION)?;
+        exchange(&mut stream, host, path, Clock::SESSION)?;
         // The second request rides the connection the first one opened, so the
-        // window is the round trip itself and not the tunnel's handshake.
-        Some(millis_ceil(
-            exchange(&mut stream, host, path, Clock::SESSION).unwrap_or(cold),
-        ))
+        // window is the round trip itself and not the tunnel's handshake. An
+        // exit that closes the connection behind every answer (an HTTP filter
+        // sending `Connection: close`) carries only one request per connection:
+        // time one fresh request through the tunnel that is open by now instead
+        // of charging the first connection's dial as the ping. If that cannot
+        // answer either, this target yields no number and the next is tried.
+        if let Some(warm) = exchange(&mut stream, host, path, Clock::SESSION) {
+            return Some(millis_ceil(warm));
+        }
+        drop(stream);
+        let mut fresh = connect_through(through, host, Clock::SESSION)?;
+        exchange(&mut fresh, host, path, Clock::SESSION).map(millis_ceil)
     })
 }
 
 /// Time the round trip itself through a listener: the second request on a
-/// connection the first one opened. A connection that cannot carry that second
-/// request yields no number at all, so the next target is tried instead of the
-/// first request's time standing in for a ping.
+/// connection the first one opened. A connection that carries only one request
+/// -- an exit whose HTTP filter sends `Connection: close`, a proxy that hangs up
+/// after an answer, a tunnel that redials on idle -- still carries a real
+/// request in both directions. For those the round trip is timed on a fresh
+/// connection through the same (now open) tunnel instead of reporting nothing
+/// forever: the first request proved the path, and this wait is the answer on
+/// it. The next target is only tried when neither connection answered.
 fn round_trip(through: &Through, clock: Clock) -> Option<u32> {
     RTT_TARGETS.iter().find_map(|&(host, path)| {
         let mut stream = connect_through(through, host, clock)?;
         exchange(&mut stream, host, path, clock)?;
-        exchange(&mut stream, host, path, clock).map(millis_ceil)
+        if let Some(warm) = exchange(&mut stream, host, path, clock) {
+            return Some(millis_ceil(warm));
+        }
+        // The connection was closed behind the first answer. Measure a fresh
+        // request through the tunnel, which is warm by now: its time is the
+        // round trip of one request on an established path.
+        drop(stream);
+        let mut fresh = connect_through(through, host, clock)?;
+        exchange(&mut fresh, host, path, clock).map(millis_ceil)
     })
 }
 
@@ -1402,7 +1426,17 @@ pub fn measure_request_rtt(listener: SocketAddr, socks: bool, budget: Duration) 
         };
         let mut stream = connect_through(&through, host, cold)?;
         exchange(&mut stream, host, path, cold)?;
-        exchange(&mut stream, host, path, warm).map(millis_ceil)
+        if let Some(warm) = exchange(&mut stream, host, path, warm) {
+            return Some(millis_ceil(warm));
+        }
+        // The answer arrived and the connection was closed behind it (an exit
+        // HTTP filter sending `Connection: close`, a proxy that answers one
+        // request per connection). The tunnel did carry that request; time one
+        // fresh request on a new connection through it instead of losing the
+        // whole test to a server that does not keep connections alive.
+        drop(stream);
+        let mut fresh = connect_through(&through, host, cold)?;
+        exchange(&mut fresh, host, path, warm).map(millis_ceil)
     })
 }
 
@@ -1420,7 +1454,9 @@ fn exchange(
     let step = clock.step()?;
     stream.set_read_timeout(Some(step)).ok()?;
     stream.set_write_timeout(Some(step)).ok()?;
-    let request = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n");
+    let request = format!(
+        "GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: keep-alive\r\nUser-Agent: fcae-probe\r\n\r\n"
+    );
     let started = Instant::now();
     stream.write_all(request.as_bytes()).ok()?;
     let mut first = [0u8; 1];
@@ -1443,16 +1479,29 @@ fn exchange(
     // thing being measured, and the probe called it a failure. A proxy error
     // page is still rejected, because that is the tunnel failing rather than
     // the target answering.
-    let ok_code = status.get(9..12).is_some_and(|code| {
-        (code[0] == b'2' || code[0] == b'3') && code[1].is_ascii_digit() && code[2].is_ascii_digit()
-    });
-    if !(status.starts_with(b"HTTP/1.0 ") || status.starts_with(b"HTTP/1.1 ")) || !ok_code {
+    if !http_status_ok(&status, true) {
         return None;
     }
     let mut window = [0u8; 4];
     window.copy_from_slice(&status[9..13]);
     skip_headers(stream, window)?;
     Some(waited)
+}
+
+/// Whether a status line's first bytes name a 2xx answer (or a 3xx when the
+/// caller allows a redirect, as HTTP CONNECT and a generate-204 check may).
+fn http_status_ok(head: &[u8], allow_redirect: bool) -> bool {
+    if !head.starts_with(b"HTTP/") {
+        return false;
+    }
+    let Some(space) = head.iter().position(|&b| b == b' ') else {
+        return false;
+    };
+    let Some(code) = head.get(space + 1..space + 4) else {
+        return false;
+    };
+    let accepted = code[0] == b'2' || (allow_redirect && code[0] == b'3');
+    accepted && code[1].is_ascii_digit() && code[2].is_ascii_digit()
 }
 
 /// Connect to a proxy. Untimed on its own; [`handshake_via`] owns the clock.
@@ -2095,6 +2144,68 @@ mod tests {
         address
     }
 
+    /// A SOCKS5 listener that serves many connections, for probing the probe:
+    /// each HTTP request is answered by `answer(host, index)`, and `None` hangs
+    /// up without an answer. A reply that says `Connection: close` closes the
+    /// connection behind it, as an exit HTTP filter does.
+    fn serving_socks(
+        answer: impl Fn(&str, usize) -> Option<&'static [u8]> + Send + Sync + 'static,
+    ) -> std::net::SocketAddr {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("address");
+        let answer = Arc::new(answer);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let answer = answer.clone();
+                std::thread::spawn(move || {
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+                    let _ = (|| -> Option<()> {
+                        let mut greeting = [0u8; 3];
+                        stream.read_exact(&mut greeting).ok()?;
+                        stream.write_all(&[0x05, 0x00]).ok()?;
+                        let mut head = [0u8; 5];
+                        stream.read_exact(&mut head).ok()?;
+                        let host_len = head[4] as usize;
+                        let mut rest = vec![0u8; host_len + 2];
+                        stream.read_exact(&mut rest).ok()?;
+                        let host = String::from_utf8_lossy(&rest[..host_len]).into_owned();
+                        stream
+                            .write_all(&[0x05, 0x00, 0x00, 0x01, 10, 0, 0, 1, 0x1f, 0x90])
+                            .ok()?;
+                        let mut seen = 0usize;
+                        loop {
+                            let mut window = [0u8; 4];
+                            let mut line = Vec::new();
+                            loop {
+                                let mut byte = [0u8; 1];
+                                stream.read_exact(&mut byte).ok()?;
+                                window.rotate_left(1);
+                                window[3] = byte[0];
+                                line.push(byte[0]);
+                                if &window == b"\r\n\r\n" {
+                                    break;
+                                }
+                                if line.len() > 8192 {
+                                    return Some(());
+                                }
+                            }
+                            let index = seen;
+                            seen += 1;
+                            let reply = answer(&host, index)?;
+                            stream.write_all(reply).ok()?;
+                            if reply.windows(5).any(|w| w == b"close") {
+                                return Some(());
+                            }
+                        }
+                    })();
+                });
+            }
+        });
+        address
+    }
+
     fn proxy(kind: ProxyKind, address: std::net::SocketAddr) -> UpstreamProxy {
         UpstreamProxy {
             kind,
@@ -2393,6 +2504,48 @@ mod tests {
         };
         let measured = through_tunnel(&through).expect("measured");
         assert!(measured < 100, "the warm request was {measured}ms");
+    }
+
+    #[test]
+    fn an_exit_that_closes_behind_every_answer_still_measures_a_fresh_request() {
+        // Aether's gateway rewrites every request to `Connection: close`, and
+        // an exit HTTP filter hangs up behind each answer. The tunnel carries a
+        // real request, so the round trip is timed on a fresh connection through
+        // it -- without charging the first connection's dial as the ping.
+        let connections = Arc::new(AtomicU64::new(0));
+        let seen = connections.clone();
+        let listener = serving_socks(move |_, index| {
+            if index == 0 {
+                let n = seen.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    std::thread::sleep(Duration::from_millis(150));
+                }
+            }
+            Some(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+        });
+        let through = Through { listener, socks: true };
+        let measured = round_trip(&through, Clock::SESSION)
+            .expect("a one-request exit still has a round trip");
+        assert!(measured < 100, "the fresh request was {measured}ms");
+        // The same path backs QUIC and native-config sessions.
+        let measured = through_tunnel(&through).expect("the fresh request is measured");
+        assert!(measured < 100, "the fresh request was {measured}ms");
+    }
+
+    #[test]
+    fn a_blocked_first_target_falls_back_to_the_next() {
+        // An exit network that blocks the probe's first host must not leave the
+        // tunnel without a ping: the next host answers and defines the number.
+        let listener = serving_socks(|host, _| {
+            if host == "cp.cloudflare.com" {
+                return None;
+            }
+            Some(b"HTTP/1.1 204 No Content\r\n\r\n")
+        });
+        let through = Through { listener, socks: true };
+        let measured = round_trip(&through, Clock::SESSION)
+            .expect("the second target answered");
+        assert!(measured < 200, "the fallback target was {measured}ms");
     }
 
     #[test]

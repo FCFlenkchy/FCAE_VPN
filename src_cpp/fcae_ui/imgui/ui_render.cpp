@@ -1344,7 +1344,7 @@ bool ui_should_render(bool interacting) {
         if (now >= s_next_sponsor_poll) {
             poll_sponsor();
             const bool sponsor_moving = s_sponsor.available && s_sponsor.animated
-                && s_ui_window_visible.load() && fcae_paint::AnimationsEnabled();
+                && s_ui_window_visible.load() && g_app.ui_animations;
             s_next_sponsor_poll = now + (sponsor_moving ? (1.0 / 60.0) : 1.0);
         }
     }
@@ -1392,14 +1392,14 @@ bool ui_should_render(bool interacting) {
     }
 
     // Spinner/connect animation is running: it moves on its own.
-    if (s_busy_anim && fcae_paint::AnimationsEnabled()) {
+    if (s_busy_anim && g_app.ui_animations) {
         if (since_paint < kUiAnimFrameInterval) return false;
         return true;
     }
 
     // The exit-IP spinner runs at the animation cadence, including while a
     // text field has focus (a keyboard must not freeze the lookup spinner).
-    if (s_live_exit_loading && fcae_paint::AnimationsEnabled()) {
+    if (s_live_exit_loading && g_app.ui_animations) {
         if (since_paint < kUiAnimFrameInterval) return false;
         return true;
     }
@@ -1427,7 +1427,7 @@ bool ui_should_render(bool interacting) {
 }
 
 bool ui_animating() {
-    if (!fcae_paint::AnimationsEnabled()) return false;
+    if (!g_app.ui_animations) return false;
     const bool sponsor_moving = s_sponsor.available && s_sponsor.animated
         && s_ui_window_visible.load();
     return s_busy_anim || s_anim_frame_requested.load(std::memory_order_relaxed)
@@ -5431,6 +5431,9 @@ static bool launch_protocol_batch(const std::shared_ptr<ProtocolBatch>& batch) {
 
 bool start_protocol_jobs(const std::vector<int>& transports, bool automatic = false) {
     if (transports.empty()) return false;
+    // One test at a time: refuse before touching a row, so a press while a
+    // batch is measuring cannot clear and restore the board for nothing.
+    if (fcae_core_test::busy()) return false;
     auto batch = build_protocol_batch(transports, automatic);
     if (!batch) return false;
     if (automatic) {
@@ -6858,6 +6861,7 @@ static const char* group_test_tooltip(int count, const char* name) {
 /// first, and every mark is rolled back when the engine refuses the batch.
 static bool start_core_batch(std::vector<fcae_core_test::Config> jobs,
                              const std::vector<int64_t>& rows) {
+    if (fcae_core_test::busy()) return false;
     const uint32_t workers = (uint32_t)std::clamp(g_app.test_workers, 0, 32);
     struct PreviousRow { size_t row; int64_t saved_ms; };
     std::vector<PreviousRow> previous_rows;
@@ -7389,9 +7393,15 @@ static void core_config_row(int i, int& edit_row, int& remove_row) {
         ImGui::SameLine(0, kCoreTagGap);
         ImGui::TextColored(result.ms < 0 ? kPingFailedColor : kPingOkColor, "%s", latency.c_str());
     }
-    // A press while the engine is already testing is refused, not queued.
+    // A press while the engine is already testing is refused, not queued:
+    // the button is visibly gated instead of accepting and ignoring the press.
+    const bool test_busy = fcae_core_test::busy();
+    ImGui::BeginDisabled(test_busy);
     if (fcae::SmallButton("Test"))
         start_core_batch({test_config}, {i});
+    ImGui::EndDisabled();
+    if (test_busy && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        UiText::Tooltip("A test is already running.");
     // The button is the word "Test" and stays that word. A hint that repeats
     // what the label already says, on the one control in the row that is
     // pressed most often, is noise the pointer trips over on the way to it.
@@ -7463,8 +7473,8 @@ static bool core_group_header(int g, int& refresh_group, int& manage_group) {
     }
     bool button_hovered = false;
     if (!compact) ImGui::SameLine(row_x + row_avail - buttons_width);
-    // An empty group has nothing to test.
-    ImGui::BeginDisabled(count == 0);
+    // An empty group has nothing to test, and one test runs at a time.
+    ImGui::BeginDisabled(count == 0 || fcae_core_test::busy());
     const bool test_pressed=fcae::SmallButton("Test");
     if (test_pressed && ui_core_test_group(g))
         set_core_group_expanded(s_core_group_open, state_key, true);
@@ -7620,7 +7630,7 @@ static void render_core_library() {
 
     // Test All asks for the whole list again, including the rows that already
     // have a number, and re-measures every one of them.
-    ImGui::BeginDisabled(g_app.core_configs.empty());
+    ImGui::BeginDisabled(g_app.core_configs.empty() || fcae_core_test::busy());
     if (fcae::Button("Test All")) {
         // Every config's own position, in the order core_test_batch() lists them.
         std::vector<int64_t> rows;
@@ -7913,7 +7923,7 @@ static void render_protocol_editor() {
                     ImGui::TextUnformatted(fit_core_name(group_name, name_room).c_str());
                     if (!compact) ImGui::SameLine(row_x + row_avail - buttons_width);
                     else ImGui::SameLine();
-                    ImGui::BeginDisabled(group_configs == 0);
+                    ImGui::BeginDisabled(group_configs == 0 || fcae_core_test::busy());
                     const bool pressed = fcae::SmallButton("Test");
                     ImGui::EndDisabled();
                     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
@@ -7957,11 +7967,18 @@ static void render_protocol_editor() {
                     UiText::ItemTooltip("%s", result.error.c_str());
             }
         }
-        ImGui::Indent();
         // One press, one act: the card's own press covers the rest of the card
         // and is submitted below, after this button, so Test is never also a
-        // choice of the route it tests.
-        if (fcae::SmallButton("Test")) {
+        // choice of the route it tests. While a batch runs, Test is gated
+        // here instead of silently refusing the press.
+        const bool row_busy = fcae_core_test::busy() || in_flight_has(i);
+        ImGui::Indent();
+        ImGui::BeginDisabled(row_busy);
+        const bool test_pressed = fcae::SmallButton("Test");
+        ImGui::EndDisabled();
+        if (row_busy && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            UiText::Tooltip("This route is already being tested.");
+        if (test_pressed) {
             ui_test_protocol(i);
             s_route_card_pressed_excluded = true;
         }
@@ -7991,8 +8008,12 @@ static void render_protocol_editor() {
     if (remove_index >= 0) { s_chain_draft.erase(s_chain_draft.begin() + remove_index); changed = true; }
     if (fcae::Button("+ Add exit")) { s_chain_draft.push_back(s_protocol_draft < 0 ? 0 : s_protocol_draft); changed = true; }
     if (!compact_footer) ImGui::SameLine();
+    ImGui::BeginDisabled(fcae_core_test::busy());
     if (fcae::Button("Test All"))
         ui_test_all_protocols();
+    ImGui::EndDisabled();
+    if (fcae_core_test::busy() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        UiText::Tooltip("A test is already running.");
     ImGui::SameLine();
     if (fcae::Button("Close")) ImGui::CloseCurrentPopup();
     if (changed) {
@@ -8177,6 +8198,8 @@ bool ui_firefox_command(const std::string& action,const std::string& first,const
     firefox_submit(request,"Working...");std::fill(request.begin(),request.end(),'\0');if(action=="login" && !g_app.firefox_job)g_app.firefox_password[0]=0;return g_app.firefox_job!=0;
 }
 
+static void render_ip_version_setting();
+
 static void render_firefox_settings() {
     if (s_firefox_settings_popup_open) {
         ImGui::OpenPopup("Firefox IP Protection settings");
@@ -8196,7 +8219,9 @@ static void render_firefox_settings() {
     const std::string root = firefox_json_escape(data_dir().c_str());
     firefox_location_combo();
     ImGui::Spacing();
-    UiText::InputTextWithHint("Firefox relay URL", "Optional HTTP or HTTPS URL", s_firefox_relay_url,
+    ImGui::TextUnformatted("Firefox relay URL");
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    UiText::InputTextWithHint("##firefox_relay_url", "Optional HTTP or HTTPS URL", s_firefox_relay_url,
         sizeof(s_firefox_relay_url));
     if (ImGui::IsItemDeactivatedAfterEdit()) {
         s_firefox_relay_error = !fcae_firefox_relay_set(data_dir().c_str(), s_firefox_relay_url);
@@ -8208,9 +8233,14 @@ static void render_firefox_settings() {
     ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
     listener_row("Firefox SOCKS5", &g_app.firefox_socks_enabled, &g_app.firefox_socks_port, 1, 65535);
     listener_row("Firefox HTTP", &g_app.firefox_http_enabled, &g_app.firefox_http_port, 1, 65535);
-    UiText::InputTextWithHint("Server override", "Optional proxy host[:port]", g_app.firefox_server, sizeof(g_app.firefox_server));
+    ImGui::TextUnformatted("Server override");
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    UiText::InputTextWithHint("##firefox_server", "Optional proxy host[:port]", g_app.firefox_server, sizeof(g_app.firefox_server));
     static const char* const firefox_transports[] = {"Auto (H3 > H2 > H1)", "HTTP/2", "HTTP/1.1", "HTTP/3"};
-    fcae::Combo("Firefox transport", &g_app.firefox_transport, firefox_transports, 4);
+    ImGui::TextUnformatted("Firefox transport");
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    fcae::Combo("##firefox_transport", &g_app.firefox_transport, firefox_transports, 4);
+    render_ip_version_setting();
     backend_log_combo("Firefox log level", 2, g_app.firefox_log);
     ImGui::EndChild();
     if (fcae::Button("Close")) {
@@ -8739,6 +8769,26 @@ static void aurora_dropdown_end(AuroraDropdown& dd) {
     ImGui::Dummy(ImVec2(1.0f, 1.0f));
     ImGui::EndPopup();
     dd.visible = false;
+}
+
+// Settings -> Firefox: which IP family outgoing requests use. Defaults to
+// Dual-Stack; the field and its menu are the same Aurora dropdown the other
+// pickers use, with the selected row tinted mint and ticked.
+static void render_ip_version_setting() {
+    static const char* const ip_labels[3] = { "IPv4", "IPv6", "Dual-Stack" };
+    static const int ip_vals[3] = { 4, 6, 10 };
+    int ip_cur = 0;
+    for (int k = 0; k < 3; ++k)
+        if (g_app.ip_version == ip_vals[k]) ip_cur = k;
+    ImGui::Spacing();
+    ImGui::TextUnformatted("Outbound IP version");
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (fcae::Combo("##ipver", &ip_cur, ip_labels, 3)) {
+        if (g_app.ip_version != ip_vals[ip_cur]) {
+            g_app.ip_version = ip_vals[ip_cur];
+            save_config();
+        }
+    }
 }
 
 static void aurora_draw_switch(ImDrawList* draw, const ImVec2& center_right, bool on, float anim,
@@ -10157,7 +10207,7 @@ static void render_home_transport_card()
     const bool combo_hovered = ImGui::IsMouseHoveringRect(combo_min,
         ImVec2(combo_min.x + field_w, combo_min.y + combo_h));
     int mode = tun ? 1 : 0;
-    const bool combo_open = fcae::BeginCombo("##mode", modes[mode], ImGuiComboFlags_NoArrowButton);
+    const bool combo_open = fcae::BeginCombo("##mode", modes[mode], ImGuiComboFlags_NoArrowButton, 2);
     {
         const float cx = combo_min.x + field_w - 18.0f;
         const float cy = combo_min.y + combo_h * 0.5f;
@@ -10175,14 +10225,14 @@ static void render_home_transport_card()
     }
     if (combo_open) {
         for (int i = 0; i < 2; i++) {
-            if (ImGui::Selectable(modes[i], i == mode) && i != mode) {
+            if (fcae::ComboItem(modes[i], i == mode) && i != mode) {
                 g_app.mode = i;
                 ui_save_config();
                 ui_request_redraw();
             }
             if (i == mode) ImGui::SetItemDefaultFocus();
         }
-        ImGui::EndCombo();
+        fcae::EndCombo();
     }
     if (combo_hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     ImGui::PopStyleVar();
@@ -10216,8 +10266,10 @@ struct AuroraHeroState {
 
 static ImU32 aurora_ramp(float t) {
     t = std::clamp(t, 0.0f, 1.0f);
-    if (t < 0.55f) return aurora::Mix(aurora::Mint(), aurora::Sky(), t / 0.55f);
-    return aurora::Mix(aurora::Sky(), aurora::Indigo(), (t - 0.55f) / 0.45f);
+    // Mostly mint with a sky tail: the lit ring of a connected tunnel reads as
+    // "up" in green, while a sliver of sky keeps the Aurora depth.
+    if (t < 0.72f) return aurora::Mix(aurora::Mint(), aurora::Sky(), t / 0.72f);
+    return aurora::Mix(aurora::Sky(), aurora::Indigo(), (t - 0.72f) / 0.28f);
 }
 
 static float render_aurora_hero(const ImVec2& top_center, float q, const AuroraHeroState& st,
@@ -10414,14 +10466,16 @@ static float render_aurora_hero(const ImVec2& top_center, float q, const AuroraH
         // Idle disc: aurora gradient (mint -> sky -> periwinkle), fading out as
         // the session comes up.
         const int ga = (int)std::lround(255.0f * (1.0f - dark_t));
-        draw->AddCircleFilled(dc, cr + 7.0f * q, IM_COL32(56, 189, 248, (int)std::lround(26.0f * (1.0f - dark_t))), 48);
-        draw->AddCircleFilled(dc, cr, IM_COL32(45, 212, 191, ga), 48);
+        draw->AddCircleFilled(dc, cr + 7.0f * q, IM_COL32(99, 102, 241, (int)std::lround(28.0f * (1.0f - dark_t))), 48);
+        draw->AddCircleFilled(dc, cr, IM_COL32(56, 189, 248, ga), 48);
         // Deeper teal -> sky -> indigo so the idle dial reads as rich glass
         // instead of a washed pastel. 16 bands at 40 segments instead of 26
         // at 72: the same gradient for roughly a third of the triangles.
-        const ImU32 c0 = IM_COL32(45, 212, 191, 255);
-        const ImU32 c1 = IM_COL32(56, 189, 248, 255);
-        const ImU32 c2 = IM_COL32(129, 140, 248, 255);
+        // Idle is deliberately cool (sky -> indigo -> periwinkle) so it never
+        // reads as the mint "connected" state at a glance.
+        const ImU32 c0 = IM_COL32(56, 189, 248, 255);
+        const ImU32 c1 = IM_COL32(99, 102, 241, 255);
+        const ImU32 c2 = IM_COL32(139, 124, 246, 255);
         if (dark_t < 0.90f) {
             for (int i = 1; i <= 16; ++i) {
                 const float t = (float)i / 16.0f;
@@ -10450,9 +10504,9 @@ static float render_aurora_hero(const ImVec2& top_center, float q, const AuroraH
                                   (int)std::lround((26.0f + 18.0f * calm_breath * calm) * dark_t)), 48);
         draw->AddCircleFilled(dc, cr, IM_COL32(10, 20, 36, (int)std::lround(236.0f * dark_t)), 48);
         draw->AddCircleFilled(ImVec2(dc.x - cr * 0.26f, dc.y - cr * 0.32f), cr * 0.60f,
-                              IM_COL32(125, 211, 252, (int)std::lround((16.0f + 5.0f * calm_breath * calm) * dark_t)), 36);
+                              aurora::Alpha(rim, (int)std::lround((16.0f + 6.0f * calm_breath * calm) * dark_t)), 36);
         draw->AddCircleFilled(ImVec2(dc.x - cr * 0.34f, dc.y - cr * 0.40f), cr * 0.30f,
-                              IM_COL32(125, 211, 252, (int)std::lround((10.0f + 4.0f * calm_breath * calm) * dark_t)), 32);
+                              aurora::Alpha(rim, (int)std::lround((10.0f + 5.0f * calm_breath * calm) * dark_t)), 32);
         draw->AddCircle(dc, cr - 0.8f * q,
                         aurora::Alpha(rim, (int)std::lround((112.0f + 32.0f * calm_breath * calm) * dark_t)),
                         48, 1.8f * q);
@@ -12848,7 +12902,7 @@ void render_ui() {
 #else
                     const float log_file_row_h = 52.0f * q;
 #endif
-                    const float total = sw_h * 3.0f + 52.0f * q + log_file_row_h;
+                    const float total = sw_h * 3.0f + log_file_row_h;
                     const ImVec2 p = ImGui::GetCursorScreenPos();
                     list_draw(p, total);
                     float y = p.y;
@@ -12892,82 +12946,6 @@ void render_ui() {
                         hairline(p, y - p.y);
                     }
 #endif
-                    {
-                        const float rh = 52.0f * q;
-                        const float label_size = 14.5f * q;
-                        const ImVec2 ls = aurora_text_size("Outbound IP version", label_size);
-                        aurora_text(sdraw, ImVec2(p.x + row_pad, std::floor(y + (rh - ls.y) * 0.5f)),
-                                    aurora::Ink(), "Outbound IP version", label_size);
-                        static const char* const ip_labels[3] = { "IPv4", "IPv6", "Dual-Stack" };
-                        static const int ip_vals[3] = { 4, 6, 10 };
-                        int ip_cur = 0;
-                        for (int k = 0; k < 3; ++k)
-                            if (g_app.ip_version == ip_vals[k]) ip_cur = k;
-                        // Outbound IP version: a single animated dropdown that
-                        // matches the other Aurora dropdowns instead of a row
-                        // of three competing pills.
-                        const float fw = std::min(150.0f * q,
-                            std::max(96.0f * q, row_w * 0.42f));
-                        const float fh = 30.0f * q;
-                        const ImVec2 fmin(p.x + row_w - row_pad - fw,
-                                          std::floor(y + (rh - fh) * 0.5f));
-                        const ImVec2 fmax(fmin.x + fw, fmin.y + fh);
-                        ImGui::SetCursorScreenPos(fmin);
-                        const bool ip_click = ImGui::InvisibleButton("##ipver_field",
-                            ImVec2(fw, fh), ImGuiButtonFlags_EnableNav);
-                        const bool ip_hover = ImGui::IsItemHovered();
-                        const bool ip_focus = ImGui::IsItemFocused() && ImGui::GetIO().NavVisible;
-                        if (ip_hover) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                        if (ip_click) ImGui::OpenPopup("##ipver_popup");
-                        const bool ip_open = ImGui::IsPopupOpen("##ipver_popup");
-                        const float ip_hv = aurora_ease(ImGui::GetID("##ipver_field") ^ 0x27D4EB2Fu,
-                                                        (ip_hover || ip_open) ? 1.0f : 0.0f, 18.0f);
-                        const float ip_r = 10.0f * q;
-                        const ImU32 ip_fill = aurora::Mix(IM_COL32(255, 255, 255, 16),
-                                                          IM_COL32(255, 255, 255, 26), ip_hv);
-                        const ImU32 ip_border = aurora::Mix(IM_COL32(255, 255, 255, 34),
-                            ip_open ? IM_COL32(94, 234, 212, 150) : IM_COL32(255, 255, 255, 62),
-                            std::max(ip_hv, ip_open ? 1.0f : 0.0f));
-                        sdraw->AddRectFilled(fmin, fmax, ip_fill, ip_r);
-                        sdraw->AddRect(fmin, fmax, ip_border, ip_r, 0, 1.0f);
-                        if (ip_focus)
-                            sdraw->AddRect(ImVec2(fmin.x - 2.0f, fmin.y - 2.0f),
-                                           ImVec2(fmax.x + 2.0f, fmax.y + 2.0f),
-                                           IM_COL32(173, 220, 255, 210), ip_r + 2.0f, 0, 1.2f);
-                        const float ip_fs = 12.5f * q;
-                        const ImVec2 ip_ts = aurora_text_size(ip_labels[ip_cur], ip_fs, true);
-                        aurora_text(sdraw,
-                            ImVec2(fmin.x + 12.0f * q,
-                                   std::floor(fmin.y + (fh - ip_ts.y) * 0.5f)),
-                            aurora::Ink(), ip_labels[ip_cur], ip_fs, true);
-                        aurora_glyph(sdraw, AuroraIcon::ChevronDown,
-                            ImVec2(fmax.x - 15.0f * q, fmin.y + fh * 0.5f),
-                            10.0f * q, ip_open ? aurora::Mint() : aurora::Ink3());
-                        {
-                            const float ip_row_h = 40.0f * q;
-                            const float ip_row_gap = 4.0f * q;
-                            AuroraDropdown idd;
-                            if (aurora_dropdown_begin(idd, "##ipver_popup", fmin, fmax,
-                                    190.0f * q, q, "Outbound IP version",
-                                    ip_row_h * 3.0f + ip_row_gap * 2.0f,
-                                    ip_row_h, ip_row_gap)) {
-                                for (int k = 0; k < 3; ++k) {
-                                    if (aurora_dropdown_row(idd, ip_labels[k], nullptr,
-                                            AuroraIcon::Globe, false, ip_cur == k,
-                                            ip_row_h, true)) {
-                                        if (g_app.ip_version != ip_vals[k]) {
-                                            g_app.ip_version = ip_vals[k];
-                                            save_config();
-                                        }
-                                        ImGui::CloseCurrentPopup();
-                                        ui_request_redraw();
-                                    }
-                                }
-                                aurora_dropdown_end(idd);
-                            }
-                        }
-                        y += rh;
-                    }
                     end_block(p, y - p.y);
                 }
                 ImGui::Text("Upstream Proxy");

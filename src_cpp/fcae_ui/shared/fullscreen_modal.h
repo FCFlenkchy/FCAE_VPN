@@ -38,6 +38,10 @@ struct AnimatedDialog {
     float dx = 0.0f;
     float dy = 0.0f;
     float alpha = 1.0f;
+    // Scale about the dialog's centre: a card grows from 96% to full size as
+    // it rises and fades in. Full-screen sheets keep 1.0.
+    float scale = 1.0f;
+    ImVec2 center{};
 };
 
 inline std::vector<AnimatedDialog>& animated_dialogs() {
@@ -53,7 +57,8 @@ inline void finish_frame() {
     ImGuiContext& g = *GImGui;
     for (const AnimatedDialog& d : animated_dialogs()) {
         if (!d.window) continue;
-        const bool full = d.alpha >= 0.999f && d.dx == 0.0f && d.dy == 0.0f;
+        const bool full = d.alpha >= 0.999f && d.dx == 0.0f && d.dy == 0.0f
+            && std::fabs(d.scale - 1.0f) < 0.0005f;
         if (full) continue;
         const ImU32 a255 = (ImU32)std::lround(std::clamp(d.alpha, 0.0f, 1.0f) * 255.0f);
         for (int wi = 0; wi < g.Windows.Size; ++wi) {
@@ -67,6 +72,10 @@ inline void finish_frame() {
             ImDrawList* dl = w->DrawList;
             for (int i = 0; i < dl->VtxBuffer.Size; ++i) {
                 ImDrawVert& v = dl->VtxBuffer[i];
+                if (d.scale != 1.0f) {
+                    v.pos.x = d.center.x + (v.pos.x - d.center.x) * d.scale;
+                    v.pos.y = d.center.y + (v.pos.y - d.center.y) * d.scale;
+                }
                 v.pos.x += d.dx;
                 v.pos.y += d.dy;
                 const ImU32 a = (v.col >> IM_COL32_A_SHIFT) & 0xFFu;
@@ -192,11 +201,13 @@ inline bool begin(const char* name, const ImVec2& preferred, bool* open,
                                   rounding + grow);
             }
         }
-        if (reveal < 0.999f) {
+        if (reveal < 0.999f && fcae_paint::AnimationsEnabled()) {
             AnimatedDialog anim;
             anim.window = ImGui::GetCurrentWindow();
             anim.dy = (1.0f - open_ease) * 16.0f * q;
             anim.alpha = open_ease;
+            anim.scale = full_screen ? 1.0f : (0.955f + 0.045f * open_ease);
+            anim.center = ImVec2(pos.x + size.x * 0.5f, pos.y + size.y * 0.5f);
             animated_dialogs().push_back(anim);
         }
     }

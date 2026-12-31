@@ -284,115 +284,461 @@ inline void PushComboArrowColors() {
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, hv);
     ImGui::PushStyleColor(ImGuiCol_ButtonActive, ac);
 }
-inline bool BeginCombo(const char* label, const char* preview_value, ImGuiComboFlags flags = 0) {
-    const UiText::FieldStyle field;
-    const detail::ComboArrow arrow = detail::CaptureComboArrow(label, preview_value, flags);
-    const detail::FrostedComboFill frost(arrow.frame, arrow.rounding);
+// ---- Unified Aurora dropdown ------------------------------------------------
+//
+// Every combo box in the app (saved-core backend pickers, transport, log level,
+// region, destination routing, Firefox settings...) draws the same Aurora
+// glass field and opens the same animated glass menu the Home pickers use:
+// the menu slides in below the field, the hovered row eases to a lighter
+// tint, and the selected row is the only one framed and ticked in mint. The
+// field carries a chevron that turns mint while the menu is open, so a closed
+// figure always reads as something you can open.
+//
+// ImGui still owns the hit box, focus, keyboard navigation, popup stacking
+// and closing; only the painting and the menu layout are ours.
+namespace detail {
 
-    // A combo menu opens directly below its field (left aligned, clamped to
-    // the work area, with a short downward settle) instead of floating in the
-    // middle of the screen. The reveal state lives in the window's storage;
-    // animations off snaps it open.
+inline float EaseFloat(ImGuiID id, float target, float speed = 18.0f) {
+    ImGuiStorage* storage = ImGui::GetStateStorage();
+    const float start = storage->GetFloat(id, target);
+    if (!fcae_paint::AnimationsEnabled()) {
+        storage->SetFloat(id, target);
+        return target;
+    }
+    const float dt = std::min(0.1f, std::max(0.0f, ImGui::GetIO().DeltaTime));
+    float v = start + (target - start) * (1.0f - std::exp(-dt * speed));
+    const bool settled = std::fabs(target - v) < 0.002f;
+    if (settled) v = target;
+    storage->SetFloat(id, v);
+    if (!settled) ui_request_redraw();
+    return v;
+}
+
+inline ImU32 FadeColor(ImU32 col, float alpha) {
+    const int a = (int)std::lround(((col >> IM_COL32_A_SHIFT) & 0xFF) * std::clamp(alpha, 0.0f, 1.0f));
+    return (col & ~IM_COL32_A_MASK) | ((ImU32)a << IM_COL32_A_SHIFT);
+}
+
+struct ActiveCombo {
+    bool open = false;
+    ImGuiID popup_id = 0;
+    float q = 1.0f;
+    float menu_pad = 0.0f;
+    float row_h = 0.0f;
+    float row_gap = 0.0f;
+    float row_w = 0.0f;
+    float reveal = 1.0f;
+    int index = 0;
+};
+inline ActiveCombo& CurrentCombo() { static ActiveCombo state; return state; }
+
+} // namespace detail
+
+inline bool BeginCombo(const char* label, const char* preview_value, ImGuiComboFlags flags = 0,
+                       int item_count = 0) {
+    ImGuiWindow* window = ImGui::GetCurrentWindow();
+    if (!window || window->SkipItems) return false;
     ImGuiContext& g = *GImGui;
-    ImGuiWindow* const host = ImGui::GetCurrentWindow();
-    const ImGuiID combo_id = host ? host->GetID(label) : 0;
-    const ImGuiID popup_id = ImHashStr("##ComboPopup", 0, combo_id);
-    const bool popup_open = popup_id && ImGui::IsPopupOpen(popup_id, ImGuiPopupFlags_AnyPopupLevel);
-    const float q = detail::MaxF(0.5f, ImGui::GetFontSize() / 22.0f);
-    ImGuiStorage* const storage = ImGui::GetStateStorage();
-    float reveal = 0.0f;
-    if (popup_open) {
-        if (fcae_paint::AnimationsEnabled()) {
-            const float dt = std::min(0.05f, std::max(0.0f, ImGui::GetIO().DeltaTime));
-            reveal = std::min(1.0f, storage->GetFloat(popup_id, 0.0f) + dt / 0.16f);
-            if (reveal < 1.0f) ui_request_redraw();
+    const ImGuiStyle& style = g.Style;
+    const ImGuiID id = window->GetID(label);
+    const char* label_end = ImGui::FindRenderedTextEnd(label);
+    const ImVec2 label_size = ImGui::CalcTextSize(label, label_end, false);
+    const float arrow_size = (flags & ImGuiComboFlags_NoArrowButton) ? 0.0f : ImGui::GetFrameHeight();
+    const float preview_width = ((flags & ImGuiComboFlags_WidthFitPreview) && preview_value)
+        ? ImGui::CalcTextSize(preview_value, nullptr, false).x : 0.0f;
+    const float w = (flags & ImGuiComboFlags_NoPreview) ? arrow_size
+        : ((flags & ImGuiComboFlags_WidthFitPreview)
+            ? (arrow_size + preview_width + style.FramePadding.x * 2.0f)
+            : ImGui::CalcItemWidth());
+    const ImVec2 pos = window->DC.CursorPos;
+    const ImRect bb(pos, ImVec2(pos.x + w, pos.y + label_size.y + style.FramePadding.y * 2.0f));
+    const ImRect total_bb(bb.Min, ImVec2(bb.Max.x + (label_size.x > 0.0f
+        ? style.ItemInnerSpacing.x + label_size.x : 0.0f), bb.Max.y));
+    ImGui::ItemSize(total_bb, style.FramePadding.y);
+    if (!ImGui::ItemAdd(total_bb, id, &bb)) return false;
+
+    bool hovered = false, held = false;
+    const bool pressed = ImGui::ButtonBehavior(bb, id, &hovered, &held);
+    const ImGuiID popup_id = ImHashStr("##ComboPopup", 0, id);
+    bool popup_open = ImGui::IsPopupOpen(popup_id, ImGuiPopupFlags_None);
+    if (pressed && !popup_open) {
+        ImGui::OpenPopupEx(popup_id, ImGuiPopupFlags_None);
+        popup_open = true;
+    }
+
+    const float q = std::max(0.5f, g.FontSize / 22.0f);
+    const float radius = style.FrameRounding > 0.0f
+        ? std::min(bb.GetHeight() * 0.5f, style.FrameRounding)
+        : std::min(bb.GetHeight() * 0.5f, 10.0f * q);
+    ImDrawList* const draw = window->DrawList;
+    const float hv = detail::EaseFloat(id ^ 0x27D4EB2Fu, (hovered || popup_open) ? 1.0f : 0.0f, 18.0f);
+    const ImU32 fill = fcae_paint::Mix(IM_COL32(255, 255, 255, 16),
+                                       IM_COL32(255, 255, 255, 26), hv);
+    const ImU32 border = fcae_paint::Mix(IM_COL32(255, 255, 255, 34),
+        popup_open ? IM_COL32(94, 234, 212, 150) : IM_COL32(255, 255, 255, 62),
+        std::max(hv, popup_open ? 1.0f : 0.0f));
+    draw->AddRectFilled(bb.Min, bb.Max, fill, radius);
+    draw->AddRect(bb.Min, bb.Max, border, radius, 0, 1.0f);
+    if (g.IO.NavVisible && ImGui::IsItemFocused())
+        draw->AddRect(ImVec2(bb.Min.x - 2.0f, bb.Min.y - 2.0f),
+                      ImVec2(bb.Max.x + 2.0f, bb.Max.y + 2.0f),
+                      IM_COL32(173, 220, 255, 210), radius + 2.0f, 0, 1.2f);
+
+    const float arrow_w = (flags & ImGuiComboFlags_NoArrowButton) ? 10.0f * q : 28.0f * q;
+    if (preview_value && !(flags & ImGuiComboFlags_NoPreview)) {
+        const float text_y = std::floor(bb.Min.y + (bb.GetHeight() - g.FontSize) * 0.5f);
+        draw->PushClipRect(ImVec2(bb.Min.x + 12.0f * q, bb.Min.y),
+                           ImVec2(std::max(bb.Min.x + 13.0f * q, bb.Max.x - arrow_w), bb.Max.y), true);
+        draw->AddText(g.Font, g.FontSize, ImVec2(bb.Min.x + 12.0f * q, text_y),
+                      IM_COL32(243, 248, 255, 255), preview_value, nullptr);
+        draw->PopClipRect();
+    }
+    if (!(flags & ImGuiComboFlags_NoArrowButton)) {
+        const ImVec2 c(bb.Max.x - 15.0f * q, bb.Min.y + bb.GetHeight() * 0.5f);
+        const float s = 4.0f * q;
+        const float t = std::max(1.3f, 1.5f * q);
+        const ImU32 col = popup_open ? IM_COL32(155, 248, 235, 255)
+            : (hv > 0.01f ? fcae_paint::Mix(IM_COL32(159, 178, 206, 255),
+                                            IM_COL32(243, 248, 255, 255), hv)
+                          : IM_COL32(159, 178, 206, 255));
+        if (popup_open) {
+            draw->AddLine(ImVec2(c.x - s, c.y + s * 0.45f), ImVec2(c.x, c.y - s * 0.65f), col, t);
+            draw->AddLine(ImVec2(c.x, c.y - s * 0.65f), ImVec2(c.x + s, c.y + s * 0.45f), col, t);
         } else {
-            reveal = 1.0f;
+            draw->AddLine(ImVec2(c.x - s, c.y - s * 0.45f), ImVec2(c.x, c.y + s * 0.65f), col, t);
+            draw->AddLine(ImVec2(c.x, c.y + s * 0.65f), ImVec2(c.x + s, c.y - s * 0.45f), col, t);
         }
-        storage->SetFloat(popup_id, reveal);
-    } else if (storage->GetFloat(popup_id, 0.0f) != 0.0f) {
-        storage->SetFloat(popup_id, 0.0f);
     }
-    const float settled = 1.0f - (1.0f - reveal) * (1.0f - reveal) * (1.0f - reveal);
-    const ImVec2 work_pos = ImGui::GetMainViewport()->WorkPos;
-    const ImVec2 work_size = ImGui::GetMainViewport()->WorkSize;
-    const bool have_frame = arrow.frame.GetWidth() > 0.0f && arrow.frame.GetHeight() > 0.0f;
-    if (have_frame) {
-        const float gap = 4.0f * q;
-        const float frame_w = arrow.frame.GetWidth();
-        float below_x = arrow.frame.Min.x;
-        if (below_x + frame_w > work_pos.x + work_size.x - 6.0f * q)
-            below_x = work_pos.x + work_size.x - 6.0f * q - frame_w;
-        below_x = std::max(work_pos.x + 6.0f * q, below_x);
-        const float below_y = arrow.frame.Max.y + gap;
-        ImGui::SetNextWindowPos(
-            ImVec2(below_x, below_y - (1.0f - settled) * 8.0f * q),
-            ImGuiCond_Always, ImVec2(0.0f, 0.0f));
-        // Keep the menu inside the work area: cap its height to the room
-        // below the field so a long list scrolls instead of running offscreen.
-        float max_h = std::max(72.0f * q, work_pos.y + work_size.y - below_y - 8.0f * q);
-        if (g.NextWindowData.HasFlags & ImGuiNextWindowDataFlags_HasSizeConstraint)
-            max_h = std::min(max_h, g.NextWindowData.SizeConstraintRect.Max.y);
-        else
-            max_h = std::min(max_h, (g.FontSize + g.Style.ItemSpacing.y) * 8.0f
-                                      + g.Style.WindowPadding.y * 2.0f);
-        ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), ImVec2(FLT_MAX, max_h));
+    if (label_size.x > 0.0f)
+        ImGui::RenderText(ImVec2(bb.Max.x + style.ItemInnerSpacing.x, bb.Min.y + style.FramePadding.y),
+                          label, label_end, false);
+    if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+
+    detail::ActiveCombo& ac = detail::CurrentCombo();
+    ac.open = false;
+    if (!popup_open) return false;
+
+    const int count = item_count > 0 ? item_count : 4;
+    const float menu_pad = 8.0f * q;
+    const float row_h = std::max(ImGui::GetFrameHeight(), 34.0f * q);
+    const float row_gap = 4.0f * q;
+    float menu_w = std::min(std::max(bb.GetWidth(), 190.0f * q),
+                            std::max(1.0f, ImGui::GetMainViewport()->WorkSize.x - 24.0f * q));
+    const float body_h = count * row_h + std::max(0, count - 1) * row_gap;
+    float menu_h = menu_pad * 2.0f + body_h;
+    const ImGuiViewport* const vp = ImGui::GetMainViewport();
+    const float work_x0 = vp->WorkPos.x + 8.0f * q;
+    const float work_x1 = vp->WorkPos.x + vp->WorkSize.x - menu_w - 8.0f * q;
+    const float menu_x = std::max(work_x0, std::min(bb.Min.x, std::max(work_x0, work_x1)));
+    const float below_y = bb.Max.y + 6.0f * q;
+    const float work_bottom = vp->WorkPos.y + vp->WorkSize.y - 8.0f * q;
+    const float room_below = work_bottom - below_y;
+    float menu_y = below_y;
+    if (menu_h > room_below) {
+        const float room_above = bb.Min.y - 6.0f * q - (vp->WorkPos.y + 8.0f * q);
+        if (room_above > room_below && room_above > row_h + menu_pad * 2.0f) {
+            menu_h = std::min(menu_h, room_above);
+            menu_y = bb.Min.y - 6.0f * q - menu_h;
+        } else {
+            menu_h = std::max(row_h + menu_pad * 2.0f, room_below);
+        }
     }
-    // BeginComboPopup() repositions its window itself when the popup window
-    // was active last frame. Hiding that flag for the call leaves the
-    // below-field NextWindowPos above in charge; nothing else changes upstream.
-    char popup_name[16];
-    ImFormatString(popup_name, IM_COUNTOF(popup_name), "##Combo_%02d", g.BeginComboDepth);
-    ImGuiWindow* const popup_window = ImGui::FindWindowByName(popup_name);
-    const bool was_active = popup_window && popup_window->WasActive;
-    if (have_frame && was_active) popup_window->WasActive = false;
-    if (!(flags & ImGuiComboFlags_NoArrowButton)) PushComboArrowColors();
-    const bool open = ImGui::BeginCombo(label, preview_value, flags);
-    if (!(flags & ImGuiComboFlags_NoArrowButton)) ImGui::PopStyleColor(3);
-    if (popup_window) popup_window->WasActive = was_active;
-    detail::FlipComboArrow(arrow);
-    return open;
-}inline bool Combo(const char* label, int* current_item, const char* const items[], int items_count,
+    const bool scrolling = menu_h + 0.5f < menu_pad * 2.0f + body_h;
+    const float scroll_reserve = scrolling ? style.ScrollbarSize : 0.0f;
+
+    ImGuiStorage* const storage = ImGui::GetStateStorage();
+    float reveal_t = storage->GetFloat(popup_id, 0.0f);
+    if (fcae_paint::AnimationsEnabled()) {
+        reveal_t = std::min(1.0f, reveal_t + std::min(0.05f, std::max(0.0f, g.IO.DeltaTime)) / 0.16f);
+        if (reveal_t < 1.0f) ui_request_redraw();
+    } else {
+        reveal_t = 1.0f;
+    }
+    storage->SetFloat(popup_id, reveal_t);
+    const float inv = 1.0f - reveal_t;
+    const float reveal = 1.0f - inv * inv * inv;
+
+    ImGui::SetNextWindowPos(ImVec2(menu_x, menu_y - (1.0f - reveal) * 8.0f * q),
+                            ImGuiCond_Always, ImVec2(0.0f, 0.0f));
+    ImGui::SetNextWindowSize(ImVec2(menu_w, menu_h), ImGuiCond_Always);
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 0.0f);
+    const bool visible = ImGui::BeginPopupEx(popup_id,
+        ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove);
+    if (!visible) {
+        ImGui::PopStyleVar(4);
+        ImGui::PopStyleColor(2);
+        return false;
+    }
+
+    ImDrawList* const mdraw = ImGui::GetWindowDrawList();
+    const ImVec2 pmin = ImGui::GetWindowPos();
+    const ImVec2 pmax(pmin.x + menu_w, pmin.y + menu_h);
+    const float menu_radius = 20.0f * q;
+    mdraw->PushClipRect(ImVec2(pmin.x - 40.0f * q, pmin.y - 40.0f * q),
+                        ImVec2(pmax.x + 40.0f * q, pmax.y + 40.0f * q), false);
+    for (int i = 3; i >= 1; --i) {
+        const float grow = (float)i * 5.0f * q;
+        mdraw->AddRectFilled(ImVec2(pmin.x - grow, pmin.y - grow + 6.0f * q),
+                             ImVec2(pmax.x + grow, pmax.y + grow + 8.0f * q),
+                             detail::FadeColor(IM_COL32(0, 0, 0, 34 - i * 7), reveal),
+                             menu_radius + grow);
+    }
+    mdraw->PopClipRect();
+    mdraw->AddRectFilled(pmin, pmax, detail::FadeColor(IM_COL32(12, 20, 36, 250), reveal), menu_radius);
+    mdraw->AddLine(ImVec2(pmin.x + menu_radius, pmin.y + 1.2f),
+                   ImVec2(pmax.x - menu_radius, pmin.y + 1.2f),
+                   detail::FadeColor(IM_COL32(255, 255, 255, 34), reveal), 1.0f);
+    mdraw->AddRect(pmin, pmax, detail::FadeColor(IM_COL32(255, 255, 255, 46), reveal),
+                   menu_radius, 0, 1.0f);
+
+    ac.open = true;
+    ac.popup_id = popup_id;
+    ac.q = q;
+    ac.menu_pad = menu_pad;
+    ac.row_h = row_h;
+    ac.row_gap = row_gap;
+    ac.row_w = std::max(1.0f, menu_w - menu_pad * 2.0f - scroll_reserve);
+    ac.reveal = reveal;
+    ac.index = 0;
+    return true;
+}
+
+// One option in an Aurora combo menu. Selected rows are mint-tinted, ringed
+// and ticked; every other row keeps a hollow ring so the list reads as a
+// single-choice menu, and the hovered row eases to a lighter glass.
+inline bool ComboItem(const char* label, bool selected, bool disabled_arg = false) {
+    detail::ActiveCombo& ac = detail::CurrentCombo();
+    if (!ac.open) return false;
+    if (!label) label = "";
+    const float q = ac.q;
+    const int idx = ac.index++;
+    const float y = ac.menu_pad + (float)idx * (ac.row_h + ac.row_gap);
+    ImGui::SetCursorPos(ImVec2(ac.menu_pad, y));
+    ImGui::PushID(idx);
+    const bool clicked = ImGui::InvisibleButton("##row",
+        ImVec2(ac.row_w, ac.row_h), ImGuiButtonFlags_EnableNav);
+    ImGuiContext& g = *GImGui;
+    const bool disabled = disabled_arg || (g.LastItemData.ItemFlags & ImGuiItemFlags_Disabled) != 0;
+    const ImVec2 rmin = ImGui::GetItemRectMin();
+    const ImVec2 rmax = ImGui::GetItemRectMax();
+    const float rh = ac.row_h;
+    const bool rhover = !disabled && ImGui::IsItemHovered();
+    const bool rfocus = !disabled && ImGui::IsItemFocused();
+    if (rhover) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    const float hv = detail::EaseFloat(ac.popup_id ^ (uint32_t)(0x9E3779B9u * (idx + 1)),
+                                       rhover ? 1.0f : 0.0f, 18.0f);
+    const float reveal = ac.reveal;
+    ImDrawList* const mdraw = ImGui::GetWindowDrawList();
+    const float row_radius = 14.0f * q;
+    ImU32 row_fill = selected
+        ? IM_COL32(94, 234, 212, 28 + (int)std::lround(22.0f * hv))
+        : IM_COL32(255, 255, 255, 10 + (int)std::lround(16.0f * hv));
+    if (disabled) row_fill = detail::FadeColor(row_fill, 0.45f);
+    mdraw->AddRectFilled(rmin, rmax, detail::FadeColor(row_fill, reveal), row_radius);
+    if (selected)
+        mdraw->AddRect(rmin, rmax, detail::FadeColor(IM_COL32(94, 234, 212, 110), reveal),
+                       row_radius, 0, 1.0f);
+    else if (rfocus && g.IO.NavVisible)
+        mdraw->AddRect(ImVec2(rmin.x - 2.0f, rmin.y - 2.0f),
+                       ImVec2(rmax.x + 2.0f, rmax.y + 2.0f),
+                       detail::FadeColor(IM_COL32(173, 220, 255, 210), reveal),
+                       row_radius + 2.0f, 0, 1.2f);
+
+    const float check_x = rmax.x - 22.0f * q;
+    const float text_x = rmin.x + 14.0f * q;
+    const ImU32 title_col = disabled ? IM_COL32(140, 156, 180, 220)
+        : (selected ? IM_COL32(236, 253, 248, 255)
+                    : fcae_paint::Mix(fcae_paint::col_ink(), IM_COL32(255, 255, 255, 255), hv));
+    mdraw->PushClipRect(ImVec2(text_x, rmin.y), ImVec2(std::max(text_x + 1.0f, check_x - 14.0f * q), rmax.y), true);
+    const float ty = std::floor(rmin.y + (rh - g.FontSize) * 0.5f);
+    mdraw->AddText(g.Font, g.FontSize, ImVec2(text_x, ty),
+                   detail::FadeColor(title_col, reveal), label, nullptr);
+    if (selected)
+        mdraw->AddText(g.Font, g.FontSize,
+                       ImVec2(text_x + std::max(0.4f, q * 0.5f), ty),
+                       detail::FadeColor(title_col, reveal), label, nullptr);
+    mdraw->PopClipRect();
+
+    const ImVec2 ck(check_x, rmin.y + rh * 0.5f);
+    if (selected) {
+        mdraw->AddCircleFilled(ck, 10.0f * q, detail::FadeColor(IM_COL32(94, 234, 212, 40), reveal), 24);
+        mdraw->AddCircle(ck, 10.0f * q, detail::FadeColor(IM_COL32(94, 234, 212, 180), reveal), 24, 1.2f);
+        const float ts = 6.2f * q;
+        const float tw = std::max(1.5f, 1.8f * q);
+        const ImU32 tick = detail::FadeColor(IM_COL32(190, 246, 235, 255), reveal);
+        mdraw->AddLine(ImVec2(ck.x - ts * 0.62f, ck.y + ts * 0.02f),
+                       ImVec2(ck.x - ts * 0.14f, ck.y + ts * 0.5f), tick, tw);
+        mdraw->AddLine(ImVec2(ck.x - ts * 0.14f, ck.y + ts * 0.5f),
+                       ImVec2(ck.x + ts * 0.68f, ck.y - ts * 0.5f), tick, tw);
+    } else {
+        mdraw->AddCircle(ck, 10.0f * q, detail::FadeColor(IM_COL32(255, 255, 255, 64), reveal), 24, 1.2f);
+    }
+    ImGui::PopID();
+    if (clicked && !disabled) ImGui::CloseCurrentPopup();
+    return clicked && !disabled;
+}
+
+inline void EndCombo() {
+    detail::ActiveCombo& ac = detail::CurrentCombo();
+    if (!ac.open) return;
+    const ImVec2 pmin = ImGui::GetWindowPos();
+    const ImVec2 size = ImGui::GetWindowSize();
+    ImGui::SetCursorScreenPos(ImVec2(pmin.x + size.x - 1.0f, pmin.y + size.y - 1.0f));
+    ImGui::Dummy(ImVec2(1.0f, 1.0f));
+    ImGui::EndPopup();
+    ImGui::PopStyleVar(4);
+    ImGui::PopStyleColor(2);
+    ac.open = false;
+}
+
+inline bool Combo(const char* label, int* current_item, const char* const items[], int items_count,
                   int popup_max_height_in_items = -1) {
     ImGuiContext& g = *GImGui;
     const char* preview = (*current_item >= 0 && *current_item < items_count)
         ? items[*current_item] : nullptr;
-    if (popup_max_height_in_items != -1
-            && !(g.NextWindowData.HasFlags & ImGuiNextWindowDataFlags_HasSizeConstraint))
-        ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f),
-            ImVec2(FLT_MAX, popup_max_height_in_items <= 0 ? FLT_MAX
-                : (g.FontSize + g.Style.ItemSpacing.y) * popup_max_height_in_items
-                    - g.Style.ItemSpacing.y + g.Style.WindowPadding.y * 2.0f));
-    if (!BeginCombo(label, preview, ImGuiComboFlags_None))
+    const int height_rows = (popup_max_height_in_items > 0)
+        ? std::min(items_count, popup_max_height_in_items) : items_count;
+    if (!BeginCombo(label, preview, ImGuiComboFlags_None, height_rows))
         return false;
     bool changed = false;
     for (int i = 0; i < items_count; ++i) {
         const char* item_text = items[i] ? items[i] : "*Unknown item*";
-        ImGui::PushID(i);
         const bool selected = (i == *current_item);
-        if (ImGui::Selectable(item_text, selected) && *current_item != i) {
+        if (ComboItem(item_text, selected) && *current_item != i) {
             changed = true;
             *current_item = i;
         }
         if (selected) ImGui::SetItemDefaultFocus();
-        ImGui::PopID();
     }
-    ImGui::EndCombo();
-    if (changed) ImGui::MarkItemEdited(g.LastItemData.ID);
+    EndCombo();
+    if (changed) ImGui::MarkItemEdited(ImGui::GetItemID());
     return changed;
 }
 
+// ---- Aurora selection controls ----------------------------------------------
+//
+// The checkbox and the radio button paint with fcae_paint's bodies: the
+// selected state is filled with the mint accent (radio: ring + dot, tick
+// square: filled square + tick) and the unselected state is a dim hollow
+// outline, so which option is chosen is visible at a glance and in colour.
+// Interaction, layout, navigation, logging and test-engine hooks stay ImGui's.
+
 inline bool Checkbox(const char* label, bool* v) {
-    const UiText::FieldStyle field;
-    return ImGui::Checkbox(label, v);
+    ImGuiWindow* window = ImGui::GetCurrentWindow();
+    if (!window || window->SkipItems) return false;
+    ImGuiContext& g = *GImGui;
+    const ImGuiStyle& style = g.Style;
+    const ImGuiID id = window->GetID(label);
+    const char* label_end = ImGui::FindRenderedTextEnd(label);
+    const ImVec2 label_size = ImGui::CalcTextSize(label, label_end, false);
+    const float square_sz = ImGui::GetFrameHeight();
+    const ImVec2 pos = window->DC.CursorPos;
+    const ImRect total_bb(pos, ImVec2(pos.x + square_sz + (label_size.x > 0.0f
+        ? style.ItemInnerSpacing.x + label_size.x : 0.0f),
+        pos.y + label_size.y + style.FramePadding.y * 2.0f));
+    ImGui::ItemSize(total_bb, style.FramePadding.y);
+    const bool is_visible = ImGui::ItemAdd(total_bb, id);
+    const bool is_multi_select = (g.LastItemData.ItemFlags & ImGuiItemFlags_IsMultiSelect) != 0;
+    if (!is_visible)
+        if (!is_multi_select || !g.BoxSelectState.UnclipMode
+                || !g.BoxSelectState.UnclipRect.Overlaps(total_bb)) {
+            IMGUI_TEST_ENGINE_ITEM_INFO(id, label,
+                g.LastItemData.StatusFlags | ImGuiItemStatusFlags_Checkable
+                    | (*v ? ImGuiItemStatusFlags_Checked : 0));
+            return false;
+        }
+
+    bool checked = *v;
+    if (is_multi_select) ImGui::MultiSelectItemHeader(id, &checked, nullptr);
+    bool hovered = false, held = false;
+    bool pressed = ImGui::ButtonBehavior(total_bb, id, &hovered, &held);
+    if (is_multi_select)
+        ImGui::MultiSelectItemFooter(id, &checked, &pressed, ImGuiMultiSelectFlags_CheckboxMode_);
+    else if (pressed)
+        checked = !checked;
+    if (*v != checked) {
+        *v = checked;
+        pressed = true;
+        ImGui::MarkItemEdited(id);
+    }
+
+    const ImRect check_bb(pos, ImVec2(pos.x + square_sz, pos.y + square_sz));
+    const bool mixed_value = (g.LastItemData.ItemFlags & ImGuiItemFlags_MixedValue) != 0;
+    if (is_visible) {
+        ImGui::RenderNavCursor(total_bb, id);
+        fcae_paint::Interaction s;
+        s.hovered = hovered;
+        s.held = held;
+        s.focused = ImGui::IsItemFocused();
+        s.disabled = (g.LastItemData.ItemFlags & ImGuiItemFlags_Disabled) != 0;
+        const ImGuiID hov_id = ImHashStr("ck_h", 0, id);
+        const ImGuiID held_id = ImHashStr("ck_d", 0, id);
+        s.hover_t = detail::EaseFloat(hov_id, hovered ? 1.0f : 0.0f, 20.0f);
+        s.held_t = detail::EaseFloat(held_id, held ? 1.0f : 0.0f, 24.0f);
+        fcae_paint::CheckBody(window->DrawList,
+            fcae_paint::Rect(check_bb.Min, check_bb.Max), *v, mixed_value, s);
+    }
+    const ImVec2 label_pos(check_bb.Max.x + style.ItemInnerSpacing.x,
+                           check_bb.Min.y + style.FramePadding.y);
+    if (g.LogEnabled)
+        ImGui::LogRenderedText(&label_pos, mixed_value ? "[~]" : *v ? "[x]" : "[ ]");
+    if (is_visible && label_size.x > 0.0f)
+        ImGui::RenderText(label_pos, label, label_end, false);
+
+    IMGUI_TEST_ENGINE_ITEM_INFO(id, label,
+        g.LastItemData.StatusFlags | ImGuiItemStatusFlags_Checkable
+            | (*v ? ImGuiItemStatusFlags_Checked : 0));
+    return pressed;
 }
+
 inline bool RadioButton(const char* label, bool active) {
-    const UiText::FieldStyle field;
-    return ImGui::RadioButton(label, active);
+    ImGuiWindow* window = ImGui::GetCurrentWindow();
+    if (!window || window->SkipItems) return false;
+    ImGuiContext& g = *GImGui;
+    const ImGuiStyle& style = g.Style;
+    const ImGuiID id = window->GetID(label);
+    const char* label_end = ImGui::FindRenderedTextEnd(label);
+    const ImVec2 label_size = ImGui::CalcTextSize(label, label_end, false);
+    const float square_sz = ImGui::GetFrameHeight();
+    const ImVec2 pos = window->DC.CursorPos;
+    const ImRect check_bb(pos, ImVec2(pos.x + square_sz, pos.y + square_sz));
+    const ImRect total_bb(pos, ImVec2(pos.x + square_sz + (label_size.x > 0.0f
+        ? style.ItemInnerSpacing.x + label_size.x : 0.0f),
+        pos.y + label_size.y + style.FramePadding.y * 2.0f));
+    ImGui::ItemSize(total_bb, style.FramePadding.y);
+    if (!ImGui::ItemAdd(total_bb, id)) return false;
+
+    bool hovered = false, held = false;
+    const bool pressed = ImGui::ButtonBehavior(total_bb, id, &hovered, &held);
+    if (pressed) ImGui::MarkItemEdited(id);
+    ImGui::RenderNavCursor(total_bb, id);
+    fcae_paint::Interaction s;
+    s.hovered = hovered;
+    s.held = held;
+    s.focused = ImGui::IsItemFocused();
+    s.disabled = (g.LastItemData.ItemFlags & ImGuiItemFlags_Disabled) != 0;
+    s.hover_t = detail::EaseFloat(ImHashStr("rb_h", 0, id), hovered ? 1.0f : 0.0f, 20.0f);
+    s.held_t = detail::EaseFloat(ImHashStr("rb_d", 0, id), held ? 1.0f : 0.0f, 24.0f);
+    const bool mixed_value = (g.LastItemData.ItemFlags & ImGuiItemFlags_MixedValue) != 0;
+    fcae_paint::RadioBody(window->DrawList,
+        fcae_paint::Rect(check_bb.Min, check_bb.Max), active && !mixed_value, s);
+
+    const ImVec2 label_pos(check_bb.Max.x + style.ItemInnerSpacing.x,
+                           check_bb.Min.y + style.FramePadding.y);
+    if (g.LogEnabled) ImGui::LogRenderedText(&label_pos, active ? "(x)" : "( )");
+    if (label_size.x > 0.0f) ImGui::RenderText(label_pos, label, label_end, false);
+    IMGUI_TEST_ENGINE_ITEM_INFO(id, label, g.LastItemData.StatusFlags);
+    return pressed;
 }
 inline bool RadioButton(const char* label, int* v, int v_button) {
-    const UiText::FieldStyle field;
-    return ImGui::RadioButton(label, v, v_button);
+    const bool pressed = RadioButton(label, *v == v_button);
+    if (pressed) *v = v_button;
+    return pressed;
 }
 /// A slider drawn the way the switches are: a recessed pill track, the accent
 /// filling it up to the thumb, and a round thumb that grows while it is held.

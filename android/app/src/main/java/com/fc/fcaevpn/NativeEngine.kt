@@ -273,7 +273,7 @@ object NativeEngine {
             mode = mode,
             lanSharing = session.getBooleanExtra("lanSharing", false),
             scanMode = session.getIntExtra("scanMode", 0),
-            ipVersion = session.getIntExtra("ipVersion", 4),
+            ipVersion = session.getIntExtra("ipVersion", 10),
             quickReconnect = session.getBooleanExtra("quickReconnect", false),
             noizeProfile = session.getStringExtra("noizeProfile").orEmpty().ifEmpty { "balanced" },
             fragmentEnabled = session.getBooleanExtra("fragmentEnabled", false),

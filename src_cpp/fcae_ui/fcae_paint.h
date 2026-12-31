@@ -385,16 +385,23 @@ namespace fcae_paint
     {
         const float round = radius::kHairline;
         const bool on = checked || mixed;
+        const float hv = s.Hover();
+        const float hd = s.Held();
         ImU32 fill;
         if (s.disabled)
             fill = on ? Mix(col_accent(), col_canvas(), 0.55f) : col_surface_lo();
         else if (on)
-            fill = s.held ? col_accent_lo() : (s.hovered ? Mix(col_accent(), col_accent_hi(), 0.5f) : col_accent());
+        {
+            fill = Mix(col_accent(), col_accent_hi(), hv * 0.55f);
+            fill = Mix(fill, col_accent_lo(), hd);
+        }
         else
-            fill = s.held ? col_surface_hi() : (s.hovered ? Mix(col_surface(), col_surface_hi(), 0.7f) : col_surface_lo());
+        {
+            fill = Mix(col_surface_lo(), col_surface_hi(), Max(hv * 0.7f, hd));
+        }
 
         Fill(dl, box, fill, round, true, on ? Mix(col_accent_hi(), IM_COL32(255, 255, 255, 46), 0.4f) : col_outline_strong());
-        if (on && !s.held)
+        if (on && hd < 0.5f)
         {
             const Rect inner(ImVec2(box.Min.x + 1.0f, box.Min.y + 1.0f), ImVec2(box.Max.x - 1.0f, box.Min.y + 2.0f));
             dl->AddRectFilled(inner.Min, inner.Max, col_highlight(), Max(round - 1.0f, 0.0f));
@@ -455,10 +462,17 @@ namespace fcae_paint
     {
         const ImVec2 c = box.GetCenter();
         const float r = Min(box.GetWidth(), box.GetHeight()) * 0.5f;
+        const float hv = s.Hover();
+        const float hd = s.Held();
         const ImU32 ring = s.disabled ? col_ink_faint()
-                                      : (active ? col_accent_hi() : (s.hovered ? col_outline_strong() : col_outline()));
-        if (active || s.hovered)
-            dl->AddCircleFilled(c, r, s.held ? col_accent_soft() : Mix(col_accent_soft(), IM_COL32(0, 0, 0, 0), 0.4f), 24);
+            : (active ? Mix(col_accent(), col_accent_hi(), hv)
+                      : Mix(col_outline(), col_outline_strong(), hv));
+        if (active || hv > 0.01f) {
+            const ImU32 halo = active
+                ? Mix(col_accent_soft(), col_accent_soft(), Max(hd, 0.6f))
+                : Mix(IM_COL32(0, 0, 0, 0), col_accent_soft(), hv * 0.6f);
+            dl->AddCircleFilled(c, r, halo, 24);
+        }
         dl->AddCircle(c, r - space::kHairline, ring, 24, space::kHairline + (active ? 0.5f : 0.0f));
         if (active)
             dl->AddCircleFilled(c, r * 0.52f, s.disabled ? col_ink_faint() : col_accent_hi(), 20);

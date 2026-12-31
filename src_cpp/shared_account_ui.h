@@ -47,24 +47,19 @@ static bool account_region_combo(const char* id, std::string& selected,
     ImGui::TextUnformatted("Region");
     ImGui::SetNextItemWidth(-FLT_MIN);
     bool changed = false;
-    const bool open = fcae::BeginCombo("##region", preview.c_str());
+    int region_rows = 1;
+    for (const auto& row : options) if (!row.first.empty()) ++region_rows;
+    const bool open = fcae::BeginCombo("##region", preview.c_str(), ImGuiComboFlags_None, region_rows);
     if (ImGui::IsItemHovered()) UiText::Tooltip("%s", preview.c_str());
     if (open) {
         auto choice = [&](const std::string& value, const std::string& label) {
-            ImGui::PushID(value.c_str());
-            const float width = std::max(40.0f, ImGui::GetContentRegionAvail().x);
-            const ImVec2 text = ImGui::CalcTextSize(label.c_str(), nullptr, false, width - 8);
-            if (ImGui::Selectable("##choice", selected == value, 0, ImVec2(0, text.y + 6))) {
+            if (fcae::ComboItem(label.c_str(), selected == value)) {
                 selected = value; changed = true;
             }
-            const ImVec2 min = ImGui::GetItemRectMin();
-            ImGui::GetWindowDrawList()->AddText(nullptr, 0, ImVec2(min.x + 4, min.y + 3),
-                ImGui::GetColorU32(ImGuiCol_Text), label.c_str(), nullptr, width - 8);
-            ImGui::PopID();
         };
         choice("", "Auto");
         for (const auto& row : options) if (!row.first.empty()) choice(row.first, UiText::rtl(RegionUi::display(row.first, row.second)));
-        ImGui::EndCombo();
+        fcae::EndCombo();
     }
     ImGui::PopID();
     return changed;

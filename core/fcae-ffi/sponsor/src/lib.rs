@@ -727,10 +727,17 @@ pub fn load_cached_manifest() {
     if let Some(campaigns) = campaigns {
         log::debug!("[sponsor] loaded cached manifest ({} active campaigns)", campaigns.len());
         apply_campaigns(campaigns);
-        // Rehydrate local media before publishing the first UI snapshot. This
-        // never downloads, so a restart shows the cached GIF/image immediately
-        // instead of briefly showing a text-only card.
-        refresh_cached_media_sync();
+        // Hydration of cached media runs on the media worker, never on the
+        // caller: this is the app-launch path on both clients, and reading a
+        // decoded sidecar can be tens of megabytes. The text card is published
+        // at once and the pixels follow on the next pass.
+        if SPONSOR_UI_ACTIVE.load(Ordering::Acquire) {
+            if CONNECTED.load(Ordering::Acquire) {
+                refresh_media_async();
+            } else {
+                refresh_cached_media_async();
+            }
+        }
     } else if json.is_some() {
         log::warn!("[sponsor] cached manifest is invalid; forcing a refresh");
     }
@@ -1164,7 +1171,7 @@ pub fn refresh_media_async() {
     refresh_media_async_inner(false);
 }
 
-fn merge_ready_media(previous: &[ReadyCampaign], ready: Vec<ReadyCampaign>) -> Vec<ReadyCampaign> {
+fn merge_ready_media(previous: Vec<ReadyCampaign>, ready: Vec<ReadyCampaign>) -> Vec<ReadyCampaign> {
     ready.into_iter().map(|mut candidate| {
         let Some(existing) = previous.iter().find(|ready| ready.campaign.id == candidate.campaign.id)
         else {
@@ -1201,8 +1208,8 @@ fn publish_media(campaigns: &[Campaign], ready: Vec<ReadyCampaign>) -> bool {
     if state.campaigns.as_slice() != campaigns {
         return false;
     }
-    let previous = state.ready.clone();
-    state.ready = merge_ready_media(&previous, ready);
+    let previous = std::mem::take(&mut state.ready);
+    state.ready = merge_ready_media(previous, ready);
     let ready_count = state.ready.len();
     state.current_campaign = if ready_count == 0 {
         0
@@ -1221,54 +1228,6 @@ fn publish_media(campaigns: &[Campaign], ready: Vec<ReadyCampaign>) -> bool {
     }
     GENERATION.fetch_add(1, Ordering::Relaxed);
     true
-}
-
-/// Publishes what the decoded cache already holds and decodes nothing itself.
-///
-/// Called from the app-launch path -- Android's `nativeSponsorInit` on the UI
-/// thread, the desktop's first sponsor poll on the render thread -- so a plane
-/// whose sidecar is missing or stale must not turn app start into an MP4/GIF
-/// decode of up to a few hundred frames. Those planes are left to the refresh
-/// worker, which decodes on its own thread.
-fn refresh_cached_media_sync() {
-    let Some(slot) = acquire_media_slot() else { return };
-    let (campaigns, cache_dir, previous, target_id) = {
-        let state = STATE.lock();
-        let target_id = state.campaigns.get(state.current_campaign)
-            .map(|campaign| campaign.id.clone());
-        (state.campaigns.clone(), state.cache_dir.clone(), state.ready.clone(), target_id)
-    };
-    let ready = prepare_media(
-        &campaigns,
-        &cache_dir,
-        &previous,
-        false,
-        false,
-        target_id.as_deref(),
-    );
-    let ready_count = ready.len();
-    let applied = publish_media(&campaigns, ready);
-    // Released before the follow-up pass is requested: the slot is what that
-    // request competes for.
-    drop(slot);
-    if applied {
-        log::debug!("[sponsor] published cached media ({} active campaigns)", ready_count);
-        // The worker owns the retry backoff, so clear the clock here so the
-        // decode of anything the sidecars did not cover starts now rather than
-        // on the next backoff expiry -- and start it for the card that is on
-        // screen, not for the preload: a launch must show its campaign first.
-        let current_missing = {
-            let mut state = STATE.lock();
-            state.media_retry_after = Instant::now();
-            let index = state.current_campaign;
-            ready_needs_media(&mut state, index)
-        };
-        if current_missing {
-            refresh_cached_media_async();
-        } else {
-            preload_next_media_async();
-        }
-    }
 }
 
 fn refresh_cached_media_async() {
@@ -2648,13 +2607,15 @@ fn load_payload(
     client: Option<&SponsorClient>,
 ) -> Option<MediaPayload> {
     let url = url?;
-    let _ = fs::create_dir_all(cache_dir);
-    let fallback = find_cached_payload(&path);
+    let _ = cache_dir;
     match fs::metadata(&path) {
         // Cached entries are handled by path: only the still-image decoder
-        // needs a buffer, and it asks for one when it runs.
+        // needs a buffer, and it asks for one when it runs. The directory is
+        // only scanned when there is no primary file: a cache hit is the
+        // common case and must cost one stat, not a readdir plus metadata
+        // calls for every sibling entry.
         Ok(metadata) if metadata.len() <= MAX_MEDIA_BYTES as u64 => {
-            return Some(MediaPayload { path, bytes: None, cached: true, fallback });
+            return Some(MediaPayload { path, bytes: None, cached: true, fallback: None });
         }
         Ok(metadata) => {
             log::warn!("[sponsor] ignoring oversized cached {} media: {} bytes", suffix, metadata.len());
@@ -2662,6 +2623,10 @@ fn load_payload(
         }
         Err(_) => {}
     }
+    // The directory is only scanned when the primary entry is absent: an old
+    // encoded file under another hash is the fallback for a missing or
+    // unreachable primary, not for a cache hit.
+    let fallback = find_cached_payload(&path);
     if CONNECTED.load(Ordering::Acquire) {
         if let Some(client) = client {
             if let Ok(bytes) = download_media(client, url) {

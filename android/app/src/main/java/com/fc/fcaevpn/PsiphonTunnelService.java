@@ -1401,14 +1401,26 @@ public class PsiphonTunnelService extends Service implements PsiphonTunnel.HostS
                 prevUp = up;
                 prevDown = down;
                 prevAt = now;
-                // One display measurement per connection; do not probe again
-                // if it fails. Traffic counters still refresh every second.
+                // A single failed probe is not a verdict on the tunnel: the
+                // exit can still be settling when the first request is sent.
+                // Keep retrying with backoff until one answer lands, and show
+                // the failed marker only after several misses so a slow
+                // Psiphon route no longer sits blank for the whole session.
+                // Traffic counters still refresh every second.
                 int port = httpPort.get();
-                if (lastRttMs == 0 && rttAttempts < 1 && port > 0 && now >= nextRttProbeAt) {
-                    rttAttempts++;
-                    nextRttProbeAt = now + (1L << Math.min(rttAttempts, 3)) * 1000L;
+                if (port > 0 && now >= nextRttProbeAt) {
                     Integer r = probeTunnelRtt(port);
-                    if (r != null) lastRttMs = r;
+                    if (r != null && r > 0) {
+                        lastRttMs = r;
+                        rttAttempts = 0;
+                        // Re-measure periodically so the latency stays current
+                        // and a tunnel that stops answering is noticed.
+                        nextRttProbeAt = now + 5000L;
+                    } else {
+                        rttAttempts++;
+                        if (rttAttempts >= 3) lastRttMs = -1;
+                        nextRttProbeAt = now + Math.min(15L, 1L << Math.min(rttAttempts, 4)) * 1000L;
+                    }
                 }
                 Intent i = new Intent(BROADCAST_STATS);
                 i.setPackage(getPackageName());
@@ -1432,26 +1444,33 @@ public class PsiphonTunnelService extends Service implements PsiphonTunnel.HostS
 
     /** One tunnel round trip through the local HTTP proxy, or null. */
     private Integer probeTunnelRtt(int port) {
-        java.net.Socket s = new java.net.Socket();
-        try {
-            s.connect(new java.net.InetSocketAddress("127.0.0.1", port), 1500);
-            s.setSoTimeout(1500);
-            long t0 = System.currentTimeMillis();
-            s.getOutputStream().write(("HEAD http://www.gstatic.com/generate_204"
-                    + " HTTP/1.1\r\nHost: www.gstatic.com\r\n"
-                    + "Connection: close\r\n\r\n").getBytes());
-            java.io.BufferedReader reader = new java.io.BufferedReader(
-                    new java.io.InputStreamReader(s.getInputStream(), java.nio.charset.StandardCharsets.US_ASCII));
-            String status = reader.readLine();
-            // Connectivity-check endpoints may answer 204, 200, or another
-            // successful 2xx response depending on the exit and cache path.
-            if (status == null || !status.matches("HTTP/1\\.[01] [23]\\d\\d(?: .*|)")) return null;
-            return (int) Math.max(1L, System.currentTimeMillis() - t0);
-        } catch (Exception e) {
-            return null;
-        } finally {
-            try { s.close(); } catch (Exception ignored) {}
+        // One host being blocked by an exit is not a dead tunnel: try the
+        // same generate-204 checks the engine's probe uses, in order, until
+        // one answers.
+        final String[] hosts = { "cp.cloudflare.com", "www.gstatic.com", "connectivitycheck.gstatic.com" };
+        for (String host : hosts) {
+            java.net.Socket s = new java.net.Socket();
+            try {
+                s.connect(new java.net.InetSocketAddress("127.0.0.1", port), 1500);
+                s.setSoTimeout(1500);
+                long t0 = System.currentTimeMillis();
+                s.getOutputStream().write(("HEAD http://" + host + "/generate_204"
+                        + " HTTP/1.1\r\nHost: " + host + "\r\n"
+                        + "Connection: close\r\nUser-Agent: fcae-probe\r\n\r\n")
+                        .getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+                java.io.BufferedReader reader = new java.io.BufferedReader(
+                        new java.io.InputStreamReader(s.getInputStream(), java.nio.charset.StandardCharsets.US_ASCII));
+                String status = reader.readLine();
+                // Connectivity-check endpoints may answer 204, 200, or another
+                // successful 2xx/3xx response depending on the exit and cache path.
+                if (status != null && status.matches("HTTP/1\\.[01] [23]\\d\\d(?: .*|)"))
+                    return (int) Math.max(1L, System.currentTimeMillis() - t0);
+            } catch (Exception ignored) {
+            } finally {
+                try { s.close(); } catch (Exception ignored) {}
+            }
         }
+        return null;
     }
 
     private void broadcastFailed(String msg) {

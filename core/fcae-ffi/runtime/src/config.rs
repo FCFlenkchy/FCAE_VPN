@@ -624,7 +624,7 @@ impl Default for SessionConfig {
             protocol: FcaeProtocol::Masque,
             mode: FcaeMode::Proxy,
             scan_mode: FcaeScanMode::Balanced,
-            ip_version: 4,
+            ip_version: 10,
             sys_profile: FcaeSysProfile::Auto,
             lan_sharing: false,
             quick_reconnect: true,

@@ -115,13 +115,12 @@ public:
         ImGui::SetNextItemWidth(-FLT_MIN);
         if (allowed_modes_ == 7u) {
             if (fcae::Combo("##split_tunnel_mode", &mode_, modes, 3)) save();
-        } else if (fcae::BeginCombo("##split_tunnel_mode", modes[mode_])) {
+        } else if (fcae::BeginCombo("##split_tunnel_mode", modes[mode_], ImGuiComboFlags_None, 3)) {
             for (int mode = 0; mode < 3; ++mode) {
-                ImGui::BeginDisabled((allowed_modes_ & (1u << mode)) == 0);
-                if (ImGui::Selectable(modes[mode], mode_ == mode)) { mode_ = mode; save(); }
-                ImGui::EndDisabled();
+                const bool blocked = (allowed_modes_ & (1u << mode)) == 0;
+                if (fcae::ComboItem(modes[mode], mode_ == mode, blocked) && !blocked) { mode_ = mode; save(); }
             }
-            ImGui::EndCombo();
+            fcae::EndCombo();
         }
         ImGui::EndDisabled();
         if (inventory_) {

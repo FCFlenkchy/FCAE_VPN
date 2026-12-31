@@ -80,14 +80,15 @@ object SessionState {
     private var controlEpoch = Long.MIN_VALUE
 
         /**
-         * Holds the first successful RTT for a session so every surface shows the same latency.
-         * Until one arrives the latest reading stands: 0 while nothing was measured, and -1
-         * while a measurement was tried and got no answer.
+         * Holds the latest determined RTT for a session so every surface shows the same latency.
+         * A positive answer replaces the held value, and a failure report (-1) does too, so a
+         * later measurement or a dead route is reflected instead of freezing the first number.
+         * Zero means nothing has been determined yet and leaves the held reading alone.
          */
     @JvmStatic
     @Synchronized
     fun holdRtt(sampleMs: Int): Int {
-        if (rttHeld <= 0) rttHeld = if (sampleMs < 0) -1 else sampleMs
+        if (sampleMs != 0) rttHeld = if (sampleMs < 0) -1 else sampleMs
         return rttHeld
     }
 

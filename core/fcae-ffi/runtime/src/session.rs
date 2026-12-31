@@ -1216,7 +1216,7 @@ async fn run_session(
         let chained = !config.chain.is_empty();
         let live = Arc::new(Mutex::new(LiveHops::new(&handles, &config).probing(&endpoints)));
         {
-            let live = live.lock();
+            let mut live = live.lock();
             if live.measures() {
                 sink.set_counters(live.counters());
             }
@@ -1815,6 +1815,13 @@ struct LiveHops {
     /// The hop that answers when the app's own probe could not start: the
     /// deepest one that measures a round trip of its own.
     rtt: Option<Arc<dyn BackendHandle>>,
+    /// The listener this session can be probed through, kept so a probe that
+    /// could not start (or a listener only published later) is retried instead
+    /// of leaving the latency blank for the whole session.
+    probe: Option<(std::net::SocketAddr, bool)>,
+    /// Whether a failed start has already been logged, so a listener that will
+    /// never accept a probe does not log every second.
+    probe_warned: bool,
     /// The session's own measurement, through its final listener. Dropping it
     /// -- when the hop set is rebuilt, or when the session ends -- stops the
     /// probe.
@@ -1826,6 +1833,8 @@ impl LiveHops {
         Self {
             hops: handles.to_vec(),
             rtt: rtt_handle(handles, config),
+            probe: None,
+            probe_warned: false,
             app: None,
         }
     }
@@ -1838,24 +1847,45 @@ impl LiveHops {
     /// latency of the leg the user is on and never a connect-time figure a
     /// core reported for itself.
     fn probing(mut self, endpoints: &Endpoints) -> Self {
-        let listener = endpoints
+        self.probe = endpoints
             .socks
             .map(|listener| (listener, true))
             .or_else(|| endpoints.http.map(|listener| (listener, false)))
             .and_then(|(listener, socks)| local_listener(listener).map(|listener| (listener, socks)));
-        if let Some((listener, socks)) = listener {
-            match crate::proxy_cores::AppRtt::start(listener, socks) {
-                Ok(probe) => self.app = Some(probe),
-                Err(error) => log::warn!("[session] no latency probe through {listener}: {error}"),
+        self.start_probe();
+        self
+    }
+
+    /// Start the probe once a usable listener is known. A session whose first
+    /// attempt could not start (no thread, transient resource shortage) or
+    /// whose listener only appears as the route settles retries here, so a
+    /// working tunnel cannot sit without a latency figure because of one failed
+    /// spawn.
+    fn start_probe(&mut self) {
+        if self.app.is_some() {
+            return;
+        }
+        let Some((listener, socks)) = self.probe else {
+            return;
+        };
+        match crate::proxy_cores::AppRtt::start(listener, socks) {
+            Ok(probe) => {
+                self.app = Some(probe);
+                self.probe_warned = false;
+            }
+            Err(error) => {
+                if !self.probe_warned {
+                    self.probe_warned = true;
+                    log::warn!("[session] could not start a latency probe through {listener}: {error}");
+                }
             }
         }
-        self
     }
 
     /// Whether the session has a round trip to publish before it carries any
     /// traffic at all.
     fn measures(&self) -> bool {
-        self.rtt.is_some() || self.app.is_some()
+        self.rtt.is_some() || self.app.is_some() || self.probe.is_some()
     }
 
     /// The session's counters.
@@ -1866,7 +1896,10 @@ impl LiveHops {
     /// directly, so a hop above it that reports nothing -- an unused listener, a
     /// backend with no counters -- is passed over instead of blanking the
     /// session's numbers.
-    fn counters(&self) -> Counters {
+    fn counters(&mut self) -> Counters {
+        // Retry a probe that never started: the listener is known and the
+        // tunnel is up, so one failed spawn must not leave the ping blank.
+        self.start_probe();
         let mut sampled: Option<(&Arc<dyn BackendHandle>, Counters)> = None;
         for handle in self.hops.iter().rev() {
             let counters = handle.counters();
@@ -1881,7 +1914,8 @@ impl LiveHops {
         let Some((source, counters)) = sampled else {
             return Counters::default();
         };
-        self.latency(source, counters)
+        let source = source.clone();
+        self.latency(&source, counters)
     }
 
     /// The carrier's outer endpoint, which the TUN's route exclusions were
@@ -1906,6 +1940,11 @@ impl LiveHops {
     /// own leg first, and the first number published is the one the session
     /// keeps.
     fn latency(&self, source: &Arc<dyn BackendHandle>, mut counters: Counters) -> Counters {
+        // The app's own probe answers for the session whenever it could start:
+        // zero until its request comes back, the failure marker while it has
+        // not, and the round trip once it has -- never a hop's connect-time
+        // figure for a different leg, which the first-measured rule would then
+        // keep for the whole session.
         if let Some(app) = self.app.as_ref() {
             counters.rtt_ms = app.latency();
             return counters;
@@ -2844,7 +2883,7 @@ mod tests {
             socks: Some(answering_socks_listener(2)), http: None,
             peer_ip: None, udp: false, psiphon_dns: false,
         };
-        let live = LiveHops::new(&hops, &cfg).probing(&endpoints);
+        let mut live = LiveHops::new(&hops, &cfg).probing(&endpoints);
         let mut counters = Counters::default();
         for _ in 0..200 {
             counters = live.counters();
@@ -2857,20 +2896,26 @@ mod tests {
     }
 
     #[test]
-    fn a_connection_that_carries_one_request_only_is_not_a_ping() {
-        // The first request through a tunnel carries its dial. A listener that
-        // answers once and hangs up has no round trip to report, and the
-        // session must show no number rather than that first request's time.
+    fn a_connection_that_carries_one_request_only_still_measures_a_fresh_request() {
+        // An exit that closes the connection behind every answer (an HTTP
+        // filter sending `Connection: close`, a proxy that hangs up) still
+        // carries real traffic. The round trip is timed on a fresh connection
+        // through the now-open tunnel instead of reporting nothing forever.
         let cfg = SessionConfig::default();
         let hops = [hop(0, 0, 0)];
         let endpoints = Endpoints {
             socks: Some(answering_socks_listener(1)), http: None,
             peer_ip: None, udp: false, psiphon_dns: false,
         };
-        let live = LiveHops::new(&hops, &cfg).probing(&endpoints);
-        std::thread::sleep(Duration::from_millis(1_500));
-        let counters = live.counters();
-        assert!(!crate::backend::rtt_measured(counters.rtt_ms), "a connect-time figure was published as a ping: {}", counters.rtt_ms);
+        let mut live = LiveHops::new(&hops, &cfg).probing(&endpoints);
+        let mut counters = Counters::default();
+        for _ in 0..200 {
+            counters = live.counters();
+            if counters.rtt_ms != 0 { break; }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(crate::backend::rtt_measured(counters.rtt_ms), "a one-request exit was left without a ping: {}", counters.rtt_ms);
+        let _ = live;
     }
 
     #[test]
