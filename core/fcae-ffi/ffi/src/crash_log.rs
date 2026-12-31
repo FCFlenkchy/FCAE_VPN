@@ -184,6 +184,7 @@ pub fn path() -> Option<PathBuf> {
         }
     }
     fcae_runtime::deps::dir()
+        .map(Path::to_path_buf)
         .or_else(fallback_dir)
         .map(|dir| dir.join("logs.txt"))
 }
@@ -230,7 +231,7 @@ pub(crate) fn record_log_at(message: &str, ts_ms: u64) {
     let mut line = Vec::with_capacity(needed);
     line.extend_from_slice(&stamp);
     line.push(b' ');
-    line.extend_from_slice(&message[..end]);
+    line.extend_from_slice(&message.as_bytes()[..end]);
     line.extend_from_slice(suffix.as_bytes());
     if log.writer().write_all(&line).is_ok() { log.bytes += line.len(); }
 }
