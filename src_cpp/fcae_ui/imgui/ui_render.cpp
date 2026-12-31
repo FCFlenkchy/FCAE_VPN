@@ -428,7 +428,7 @@ static int s_log_filter = 0;
 static int s_log_filter_seen = -1;
 
 static void aurora_log_time(uint64_t ts_ms, char* out, size_t cap) {
-    if (ts_ms == 0) { snprintf(out, cap, "--:--:--.---"); return; }
+    if (ts_ms == 0) { snprintf(out, cap, "--:--:--"); return; }
     const time_t secs = (time_t)(ts_ms / 1000);
     std::tm tmv{};
 #if defined(_WIN32)
@@ -436,8 +436,8 @@ static void aurora_log_time(uint64_t ts_ms, char* out, size_t cap) {
 #else
     localtime_r(&secs, &tmv);
 #endif
-    snprintf(out, cap, "%02d:%02d:%02d.%03d", tmv.tm_hour, tmv.tm_min, tmv.tm_sec,
-             (int)(ts_ms % 1000ULL));
+    // 24-hour local time, HH:MM:SS; the milliseconds made every row noisy.
+    snprintf(out, cap, "%02d:%02d:%02d", tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
 }
 
 // Text selection in the log, so the reader can take a line and keep it.
@@ -2426,6 +2426,17 @@ static ImTextureID aurora_icon_texture(AuroraIcon icon) {
 // control visible rather than leaving a blank spot.
 static void aurora_glyph(ImDrawList* draw, AuroraIcon glyph, const ImVec2& center, float size, ImU32 tint) {
     if (!draw || size <= 0.0f) return;
+    if (glyph == AuroraIcon::Stop) {
+        // The design's stop mark is a filled rounded square (12 units in a
+        // 24-unit box, radius 2.5); the baked sheet only has an outlined
+        // square, which read as broken at pill size. Draw it directly.
+        const float side = size * 0.5f;
+        const float half = side * 0.5f;
+        draw->AddRectFilled(ImVec2(std::floor(center.x - half), std::floor(center.y - half)),
+                            ImVec2(std::floor(center.x - half) + side, std::floor(center.y - half) + side),
+                            tint, side * (2.5f / 12.0f));
+        return;
+    }
     const ImTextureID tex = aurora_icon_texture(glyph);
     if (tex) {
         const float half = size * 0.5f;
@@ -8968,19 +8979,46 @@ static void render_home_summary(const ImVec2& sponsor_origin, float sponsor_widt
     const float audio_x = card_max.x - 9.0f * q - header_icon;
     const float refresh_x = audio_x - 5.0f * q - header_icon;
     const float header_icon_y = std::floor(card_min.y + (header_h - header_icon) * 0.5f);
-    if (!sponsor_has_content) {
-        // The invitation to sponsor sits in the heading band beside the label;
-        // the whole card stays the tap target.
-        const float link_size = 11.5f * q;
-        const ImVec2 link_box = aurora_text_size("Become a sponsor", link_size, true);
-        const float link_x = sdot.x + dot_r + 9.0f * q + sponsor_label_sz.x + 14.0f * q;
-        if (link_x + link_box.x <= refresh_x - 8.0f * q) {
-            const ImU32 lc = IM_COL32(140, 203, 255, (int)std::lround(196.0f + 54.0f * sponsor_hover));
+    {
+        // The invitation sits centred in the heading band, always visible
+        // (the core serves the built-in demo card when no campaign is live),
+        // and opens the sponsor policy. Its hit area spans the band height
+        // so it is a comfortable touch target.
+        const char* const link_label = "Become a sponsor";
+        const float link_area_left = sdot.x + dot_r + 9.0f * q + sponsor_label_sz.x + 10.0f * q;
+        const float link_area_right = refresh_x - 8.0f * q;
+        const float link_area_w = std::max(1.0f, link_area_right - link_area_left);
+        float link_size = 11.5f * q;
+        ImVec2 link_box = aurora_text_size(link_label, link_size, true);
+        while (link_size > 8.5f * q && link_box.x > link_area_w) {
+            link_size -= 0.25f * q;
+            link_box = aurora_text_size(link_label, link_size, true);
+        }
+        if (link_box.x <= link_area_w) {
+            const float band_cx = std::floor(header_min.x + (header_max.x - header_min.x) * 0.5f);
+            const float link_x = std::clamp(std::floor(band_cx - link_box.x * 0.5f),
+                                            link_area_left, link_area_right - link_box.x);
+            ImGui::SetCursorScreenPos(ImVec2(std::floor(link_x - 8.0f * q), header_min.y));
+            const bool link_clicked = ImGui::InvisibleButton("##sponsor_become",
+                ImVec2(link_box.x + 16.0f * q, header_h), ImGuiButtonFlags_EnableNav);
+            const bool link_hovered = ImGui::IsItemHovered();
+            const bool link_focused = ImGui::IsItemFocused() && ImGui::GetIO().NavVisible;
+            if (link_hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            UiText::ItemTooltip("Read the sponsor policy and become a sponsor");
+            const float link_h = aurora_ease(ImGui::GetID("##sponsor_become") ^ 0x5F3A9C21u,
+                                             link_hovered ? 1.0f : 0.0f, 18.0f);
+            const ImU32 lc = IM_COL32(140, 203, 255, (int)std::lround(196.0f + 59.0f * link_h));
             const float ly = std::floor(header_mid_y - link_box.y * 0.5f);
-            aurora_text(draw, ImVec2(link_x, ly), lc, "Become a sponsor", link_size, true);
-            draw->AddRectFilled(ImVec2(link_x, ly + link_box.y - 0.5f * q),
-                                ImVec2(link_x + link_box.x, ly + link_box.y - 0.5f * q + std::max(1.0f, 1.2f * q)),
-                                aurora::Alpha(lc, (int)std::lround(120.0f + 100.0f * sponsor_hover)));
+            aurora_text(draw, ImVec2(link_x, ly), lc, link_label, link_size, true);
+            const float ul_y = ly + link_box.y - 0.5f * q;
+            draw->AddRectFilled(ImVec2(link_x, ul_y),
+                                ImVec2(link_x + link_box.x, ul_y + std::max(1.0f, 1.2f * q)),
+                                aurora::Alpha(lc, (int)std::lround(120.0f + 100.0f * link_h)));
+            if (link_focused)
+                draw->AddRect(ImVec2(link_x - 4.0f * q, header_min.y + 2.0f * q),
+                              ImVec2(link_x + link_box.x + 4.0f * q, header_max.y - 2.0f * q),
+                              IM_COL32(173, 220, 255, 210), 6.0f * q, 0, 1.2f);
+            if (link_clicked) open_link(sponsor_policy);
         }
     }
     ImGui::SetCursorScreenPos(ImVec2(refresh_x, header_icon_y));
@@ -9748,7 +9786,7 @@ static float render_aurora_hero(const ImVec2& top_center, float q, const AuroraH
         const char* stop_label = st.tun_paused ? "Start tunnel" : "Stop tunnel";
         const float pill_h = 40.0f * q;
         const float stop_size = 14.0f * q;
-        const float stop_icon = 15.0f * q;
+        const float stop_icon = 14.0f * q;
         const float stop_pad = 22.0f * q;
         const float stop_gap = 8.0f * q;
         const ImVec2 stop_text = aurora_text_size(stop_label, stop_size, true);
@@ -10933,25 +10971,6 @@ static void settings_section_title(const char* title, ImU32 dot_col = aurora::Mi
 
 // Page heading: a bold title with a quiet caption beside it (the current
 // section on Settings, the live line count on Logs).
-static void aurora_title_row(const char* title, const char* sub, float x, float width, float q) {
-    const ImVec2 pos = ImGui::GetCursorScreenPos();
-    ImDrawList* const draw = ImGui::GetWindowDrawList();
-    const float tsize = 23.0f * q;
-    const float ssize = 10.5f * q;
-    const ImVec2 tb = aurora_text_size(title, tsize, true);
-    aurora_text(draw, ImVec2(x, pos.y), aurora::Ink(), title, tsize, true);
-    if (sub && *sub) {
-        const ImVec2 sb = aurora_text_size(sub, ssize);
-        const float sx = x + tb.x + 8.0f * q;
-        if (sx + sb.x <= x + width)
-            aurora_text(draw, ImVec2(sx, std::floor(pos.y + tb.y - sb.y - 1.0f * q)),
-                        aurora::Ink2(), sub, ssize);
-    }
-    const float h = std::ceil(tb.y) + 9.0f * q;
-    ImGui::SetCursorScreenPos(ImVec2(pos.x, pos.y + h));
-    ImGui::Dummy(ImVec2(0, 0));
-}
-
 // A horizontal rail of pill chips (Settings sections, Logs levels). The labels
 // shrink slightly when the rail is narrower than the row so every chip stays
 // on screen without scrolling.
@@ -11637,7 +11656,6 @@ void render_ui() {
             const float set_pane_x = set_col_origin.x + (set_col_avail - set_pane_w) * 0.5f;
             if (settings_page_cat < 0 || settings_page_cat >= IM_ARRAYSIZE(settings_page_cats))
                 settings_page_cat = 0;
-            aurora_title_row("Settings", nullptr, set_pane_x, set_pane_w, q);
             ImGui::SetCursorScreenPos(ImVec2(set_pane_x, ImGui::GetCursorScreenPos().y));
             aurora_chip_rail(settings_page_cats, IM_ARRAYSIZE(settings_page_cats),
                              &settings_page_cat, set_pane_x, set_pane_w, q);
@@ -12369,7 +12387,6 @@ void render_ui() {
                 }
                 const ImVec2 lcol = ImGui::GetCursorScreenPos();
                 const float lavail = std::max(1.0f, ImGui::GetContentRegionAvail().x);
-                aurora_title_row("Logs", nullptr, lcol.x, lavail, q);
                 ImGui::SetCursorScreenPos(ImVec2(lcol.x, ImGui::GetCursorScreenPos().y));
                 static const char* const log_filter_names[] = { "All", "Info", "Warn", "Error", "Debug" };
                 aurora_chip_rail(log_filter_names, 5, &s_log_filter, lcol.x, lavail, q, fcount);
