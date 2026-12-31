@@ -4572,8 +4572,6 @@ static ImVec2 dialog_width_for(const char* const* widest_lines, int count, float
     return ImVec2(content_w, 0.0f);
 }
 
-static void constrain_modal();
-
 static void render_firefox_captcha_popup() {
     const char* name = "Firefox account CAPTCHA";
     const bool open = ImGui::IsPopupOpen(name);
@@ -4581,13 +4579,10 @@ static void render_firefox_captcha_popup() {
         !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) {
         ImGui::OpenPopup(name);
     }
-    ImGui::SetNextWindowPos(viewport_center(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     // This dialog is prose: its body is TextWrapped(), so it is meant to wrap.
     // The width only has to be a readable measure, not the length of the
     // longest sentence -- sizing to prose here produced a 885 px window.
-    ImGui::SetNextWindowSize(ImVec2(480, 0), ImGuiCond_Appearing);
-    constrain_modal();
-    if (!fcae_fullscreen_modal(name, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+    if (!fcae_dialog(name, ImVec2(480.0f, 0.0f))) return;
     if (!g_app.firefox_captcha_id) {
         ImGui::CloseCurrentPopup();
     } else {
@@ -5224,10 +5219,6 @@ static ImVec2 modal_size(float width, float height) {
     const ImVec2 work = ImGui::GetMainViewport()->WorkSize;
     return ImVec2(std::max(1.0f, std::min(width, work.x - 24.0f)),
                   std::max(1.0f, std::min(height, work.y - 24.0f)));
-}
-
-static void constrain_modal() {
-    ImGui::SetNextWindowSizeConstraints(ImVec2(1, 1), modal_size(10000.0f, 10000.0f));
 }
 
 /// Which subscription groups a list shows opened, keyed by their identity
@@ -6810,9 +6801,7 @@ static void render_core_editor() {
         ImGui::OpenPopup(kTitle);
         s_core_editor_open = false;
     }
-    ImGui::SetNextWindowPos(viewport_center(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(modal_size(680.0f, 620.0f), ImGuiCond_Always);
-    if (!fcae_fullscreen_modal(kTitle, nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_HorizontalScrollbar)) return;
+    if (!fcae_dialog(kTitle, ImVec2(680.0f, 620.0f), nullptr, ImGuiWindowFlags_HorizontalScrollbar)) return;
 
     ImGui::TextColored(ImVec4(0.38f, 0.65f, 0.98f, 1.0f),
                        s_core_editor_row < 0 ? "Add config" : "Edit config");
@@ -7392,16 +7381,11 @@ static void render_core_configs() {
         s_core_configs_popup_open = false;
         opened = true;
     }
-    ImGui::SetNextWindowPos(viewport_center(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(modal_size(760.0f, 720.0f), ImGuiCond_Always);
     // A dialog must remain readable over the page at any surface-opacity
     // setting; the saved-config list contains important controls and text.
-    ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(17.0f/255, 22.0f/255, 33.0f/255, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_TitleBgActive, ImVec4(0.04f, 0.07f, 0.11f, 1.0f));
-    if (!fcae_fullscreen_modal(kTitle, nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_HorizontalScrollbar)) {
-        ImGui::PopStyleColor(2);
-        return;
-    }
+    // fcae_dialog keeps the surface opaque and presents a card on desktop or
+    // the full work area on a phone.
+    if (!fcae_dialog(kTitle, ImVec2(760.0f, 720.0f), nullptr, ImGuiWindowFlags_HorizontalScrollbar)) return;
 
     // Before the list is drawn, so the frame the clipboard arrives on already
     // shows what was pasted.
@@ -7455,7 +7439,6 @@ static void render_core_configs() {
     render_core_subscription_import();
     if (fcae::Button("Close")) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
-    ImGui::PopStyleColor(2);
 }
 
 static void render_protocol_editor() {
@@ -7467,9 +7450,7 @@ static void render_protocol_editor() {
     // session is made of: the route on top, the chain of extra exits below it.
     // Mode stays on the card: it is the one setting that is flipped while a
     // session starts, and a dialog is a poor place for a two-value switch.
-    ImGui::SetNextWindowPos(viewport_center(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(modal_size(560.0f, 470.0f), ImGuiCond_Always);
-    if (!fcae_fullscreen_modal("Protocol##protocol-editor", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_HorizontalScrollbar)) return;
+    if (!fcae_dialog("Protocol##protocol-editor", ImVec2(560.0f, 470.0f), nullptr, ImGuiWindowFlags_HorizontalScrollbar)) return;
 
     bool changed = false;
     const float footer_width = ImGui::CalcTextSize("+ Add exit").x + ImGui::CalcTextSize("Test All").x + ImGui::CalcTextSize("Close").x
@@ -7905,9 +7886,7 @@ static void render_firefox_settings() {
         ImGui::OpenPopup("Firefox IP Protection settings");
         s_firefox_settings_popup_open = false;
     }
-    ImGui::SetNextWindowPos(viewport_center(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(modal_size(680.0f, 620.0f), ImGuiCond_Always);
-    if (!fcae_fullscreen_modal("Firefox IP Protection settings", nullptr, ImGuiWindowFlags_NoResize)) {
+    if (!fcae_dialog("Firefox IP Protection settings", ImVec2(680.0f, 620.0f))) {
         s_firefox_settings_visible = false;
         return;
     }
@@ -9631,6 +9610,10 @@ static float render_aurora_hero(const ImVec2& top_center, float q, const AuroraH
     const float cx = top_center.x;
     float y = top_center.y;
     const bool anim = fcae_paint::AnimationsEnabled();
+    const double hero_now = ImGui::GetTime();
+    // One slow breath drives the connected dial's halo, rim and glyph so they
+    // move together; fixed at mid-travel when motion is off.
+    const float calm_breath = anim ? (0.5f + 0.5f * sinf((float)hero_now * 1.7f)) : 0.5f;
 
     // --- status chip: centred above the disc -------------------------------
     const char* label = st.errored ? "Connection failed"
@@ -9717,7 +9700,6 @@ static float render_aurora_hero(const ImVec2& top_center, float q, const AuroraH
     static int s_hero_prev_state = -1;
     static double s_hero_ripple_t = -1.0;
     static ImU32 s_hero_ripple_col = 0;
-    const double hero_now = ImGui::GetTime();
     if (s_hero_prev_state != state_code) {
         if (s_hero_prev_state != -1 && anim) {
             s_hero_ripple_t = hero_now;
@@ -9790,10 +9772,21 @@ static float render_aurora_hero(const ImVec2& top_center, float q, const AuroraH
                       (int)std::lround(34.0f * lit_t));
         // A slow breathing halo while the tunnel is up.
         if (anim && lit_t > 0.02f) {
-            const float breath = 0.5f + 0.5f * sinf((float)hero_now * 1.7f);
-            draw->AddCircle(dc, ring_r + (5.0f + 3.0f * breath) * q,
-                            aurora::Alpha(aurora::Mint(), (int)std::lround((8.0f + 10.0f * breath) * lit_t)),
+            draw->AddCircle(dc, ring_r + (5.0f + 3.0f * calm_breath) * q,
+                            aurora::Alpha(aurora::Mint(), (int)std::lround((8.0f + 14.0f * calm_breath) * lit_t)),
                             48, 1.6f * q);
+            // A faint glint eases back and forth along the lit arc, so the
+            // ring reads as alive without the busy state's spinning comet.
+            const float span = 0.5f;
+            const float travel = sweep - span;
+            if (travel > 0.05f) {
+                const float glide = 0.5f - 0.5f * cosf((float)hero_now * 0.62f);
+                const float g0 = arc_start + travel * glide;
+                draw_ring_arc(g0, g0 + span, ring_w * 0.85f,
+                              aurora::Alpha(IM_COL32(235, 250, 255, 255),
+                                            (int)std::lround(58.0f * lit_t)),
+                              0.0f, 0);
+            }
             ui_request_redraw();
         }
     }
@@ -9832,15 +9825,24 @@ static float render_aurora_hero(const ImVec2& top_center, float q, const AuroraH
     if (dark_t > 0.005f) {
         // Connected / connecting / failed disc: dark glass with a lit rim.
         const ImU32 rim = st.errored ? aurora::Rose() : (st.busy ? aurora::Sky() : aurora::Mint());
-        draw->AddCircleFilled(dc, cr + 5.0f * q, aurora::Alpha(rim, (int)std::lround(26.0f * dark_t)), 40);
+        // While a session is simply up, the rim, its outer bloom and the
+        // glyph halo breathe slowly; busy and failed keep a steady glow so
+        // the motion reads as "calm and alive" only when connected.
+        const float calm = connected_calm ? lit_t : 0.0f;
+        draw->AddCircleFilled(dc, cr + (5.0f + 2.5f * calm_breath * calm) * q,
+                              aurora::Alpha(rim,
+                                  (int)std::lround((26.0f + 18.0f * calm_breath * calm) * dark_t)), 48);
         draw->AddCircleFilled(dc, cr, IM_COL32(10, 20, 36, (int)std::lround(236.0f * dark_t)), 48);
         draw->AddCircleFilled(ImVec2(dc.x - cr * 0.26f, dc.y - cr * 0.32f), cr * 0.60f,
-                              IM_COL32(125, 211, 252, (int)std::lround(16.0f * dark_t)), 36);
+                              IM_COL32(125, 211, 252, (int)std::lround((16.0f + 5.0f * calm_breath * calm) * dark_t)), 36);
         draw->AddCircleFilled(ImVec2(dc.x - cr * 0.34f, dc.y - cr * 0.40f), cr * 0.30f,
-                              IM_COL32(125, 211, 252, (int)std::lround(10.0f * dark_t)), 32);
-        draw->AddCircle(dc, cr - 0.8f * q, aurora::Alpha(rim, (int)std::lround(112.0f * dark_t)), 48, 1.8f * q);
+                              IM_COL32(125, 211, 252, (int)std::lround((10.0f + 4.0f * calm_breath * calm) * dark_t)), 32);
+        draw->AddCircle(dc, cr - 0.8f * q,
+                        aurora::Alpha(rim, (int)std::lround((112.0f + 32.0f * calm_breath * calm) * dark_t)),
+                        48, 1.8f * q);
         draw->PathArcTo(dc, cr - 4.0f * q, -2.55f, -0.78f, 24);
-        draw->PathStroke(IM_COL32(255, 255, 255, (int)std::lround(52.0f * dark_t)), 0, 1.5f * q);
+        draw->PathStroke(IM_COL32(255, 255, 255,
+                                  (int)std::lround((52.0f + 18.0f * calm_breath * calm) * dark_t)), 0, 1.5f * q);
     }
     if (hover > 0.01f && !st.disabled)
         draw->AddCircleFilled(dc, cr, IM_COL32(255, 255, 255, (int)std::lround(22.0f * hover)), 48);
@@ -9858,11 +9860,13 @@ static float render_aurora_hero(const ImVec2& top_center, float q, const AuroraH
     if (dark_core && !st.disabled)
         draw->AddCircleFilled(dc, 32.0f * q,
             aurora::Alpha(st.errored ? aurora::Rose() : (st.busy ? aurora::Sky() : aurora::Mint()),
-                          (int)std::lround(22.0f * dark_t)), 40);
+                          (int)std::lround((22.0f + (connected_calm ? 14.0f * calm_breath * lit_t : 0.0f)) * dark_t)), 40);
     // Busy keeps the power glyph, with a slow pulse so the dial reads as alive
-    // even before the ring spin is noticed.
+    // even before the ring spin is noticed. A connected session gets a gentler
+    // one, a barely-there swell in time with the rim.
     const float busy_pulse = st.busy && anim ? (0.94f + 0.06f * (0.5f + 0.5f * sinf((float)hero_now * 4.2f))) : 1.0f;
-    aurora_glyph(draw, AuroraIcon::Power, dc, hs * (44.0f / 124.0f) * busy_pulse, glyph_col);
+    const float calm_pulse = (connected_calm && anim) ? (1.0f + 0.022f * (calm_breath - 0.5f)) : 1.0f;
+    aurora_glyph(draw, AuroraIcon::Power, dc, hs * (44.0f / 124.0f) * busy_pulse * calm_pulse, glyph_col);
 
     // Ripple: one expanding ring per press or state change.
     if (anim && s_hero_ripple_t > 0.0) {
@@ -11284,10 +11288,8 @@ void render_ui() {
                 ImGui::OpenPopup("##update_popup");
                 s_update_popup_open = false;
             }
-            ImGui::SetNextWindowPos(viewport_center(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-            constrain_modal();
-            if (fcae_fullscreen_modal("##update_popup", nullptr,
-                    ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_HorizontalScrollbar)) {
+            if (fcae_dialog_sheet("##update_popup", ImVec2(520.0f, 0.0f), nullptr,
+                    ImGuiWindowFlags_HorizontalScrollbar)) {
                 ImGui::Text("Update Available");
                 ImGui::Spacing();
                 ImGui::Text("Current: %s  (%s)", fcae_display_version(),
@@ -11334,14 +11336,11 @@ void render_ui() {
                 ImGui::OpenPopup("##update_decode_popup");
                 s_update_decode_popup_open = false;
             }
-            ImGui::SetNextWindowPos(viewport_center(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
             // Prose dialog: the release notes wrap, so a fixed readable width
-            // is right here. 560 was sized for the old font and is still a good
-            // measure at this one.
-            ImGui::SetNextWindowSize(ImVec2(560, 0), ImGuiCond_Appearing);
-            constrain_modal();
-            if (fcae_fullscreen_modal("##update_decode_popup", nullptr,
-                    ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_HorizontalScrollbar)) {
+            // is right here. 600 leaves the raw-response box the room 560 gave
+            // it under the old outer padding.
+            if (fcae_dialog("##update_decode_popup", ImVec2(600.0f, 0.0f), nullptr,
+                    ImGuiWindowFlags_HorizontalScrollbar)) {
                 ImGui::TextColored(ImVec4(0.95f, 0.3f, 0.3f, 1.0f), "JSON DECODING FAILED");
                 ImGui::Spacing();
                 ImGui::TextWrapped("The update manifest could not be decoded, so no version could be compared.");
@@ -11353,7 +11352,7 @@ void render_ui() {
                 ImGui::Text("Raw response:");
                 if (s_update_raw_body[0]) {
                     UiText::InputTextMultiline("##update_raw_body", s_update_raw_body,
-                        sizeof(s_update_raw_body), ImVec2(540, 220), ImGuiInputTextFlags_ReadOnly);
+                        sizeof(s_update_raw_body), ImVec2(-FLT_MIN, 220), ImGuiInputTextFlags_ReadOnly);
                 } else {
                     ImGui::TextDisabled("(empty body)");
                 }
@@ -11370,12 +11369,9 @@ void render_ui() {
                 ImGui::OpenPopup("##update_error_popup");
                 s_update_error_popup_open = false;
             }
-            ImGui::SetNextWindowPos(viewport_center(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
             // Prose dialog: see above.
-            ImGui::SetNextWindowSize(ImVec2(440, 0), ImGuiCond_Appearing);
-            constrain_modal();
-            if (fcae_fullscreen_modal("##update_error_popup", nullptr,
-                    ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_HorizontalScrollbar)) {
+            if (fcae_dialog_sheet("##update_error_popup", ImVec2(460.0f, 0.0f), nullptr,
+                    ImGuiWindowFlags_HorizontalScrollbar)) {
                 ImGui::TextColored(ImVec4(0.95f, 0.3f, 0.3f, 1.0f), "Update Check Failed");
                 ImGui::Spacing();
                 UiText::TextWrapped("%s", s_update_status[0]
@@ -11404,14 +11400,12 @@ void render_ui() {
         // Connection errors remain visible until acknowledged, on every page.
         if (ui_connection_error_pending() && !ImGui::IsPopupOpen("##connection_error"))
             ImGui::OpenPopup("##connection_error");
-        ImGui::SetNextWindowPos(viewport_center(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-        ImGui::SetNextWindowSize(ImVec2(modal_size(460.0f, 10000.0f).x, 0), ImGuiCond_Appearing);
-        constrain_modal();
+        // The rose-tinted surface and border colour a failed connection has
+        // always had; fcae_dialog shapes it into a card on desktop and a
+        // full-screen sheet on a phone.
         ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(0.075f, 0.065f, 0.09f, 1.0f));
         ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.63f, 0.29f, 0.33f, 1.0f));
-        ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 12.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 1.0f);
-        if (fcae_fullscreen_modal("##connection_error", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        if (fcae_dialog_sheet("##connection_error", ImVec2(460.0f, 0.0f))) {
             // The other frontend may have acknowledged it while ImGui was idle.
             if (!ui_connection_error_pending()) ImGui::CloseCurrentPopup();
             ImGui::TextColored(ImVec4(1.0f, 0.42f, 0.42f, 1.0f), "Connection error");
@@ -11439,7 +11433,6 @@ void render_ui() {
             ImGui::PopStyleColor(3);
             ImGui::EndPopup();
         }
-        ImGui::PopStyleVar(2);
         ImGui::PopStyleColor(2);
 
 
@@ -11454,14 +11447,9 @@ void render_ui() {
                 s_about_popup_open = false;
                 gram_copied = false;
             }
-            ImGui::SetNextWindowPos(viewport_center(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-            ImGui::SetNextWindowSize(modal_size(680.0f, ImGui::GetTextLineHeightWithSpacing() * 21.0f),
-                                     ImGuiCond_Always);
-            constrain_modal();
-            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(24.0f, 16.0f));
-            ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 12.0f);
-            if (fcae_fullscreen_modal("##about_popup", nullptr,
-                    ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoScrollbar)) {
+            if (fcae_dialog("##about_popup",
+                    ImVec2(680.0f, ImGui::GetTextLineHeightWithSpacing() * 21.0f), nullptr,
+                    ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoScrollbar)) {
                 const float footer_height = ImGui::GetFrameHeightWithSpacing();
                 ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(14.0f, 7.0f));
                 ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
@@ -11538,7 +11526,6 @@ void render_ui() {
                 if (fcae::Button("Close")) ImGui::CloseCurrentPopup();
                 ImGui::EndPopup();
             }
-            ImGui::PopStyleVar(2);
         }
 
         ImGui::PopStyleVar(2);
@@ -11548,10 +11535,10 @@ void render_ui() {
         ImGui::OpenPopup("##connection_info_popup");
         s_connection_info_popup_open = false;
     }
-    ImGui::SetNextWindowPos(viewport_center(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     // Sized to the widest line this dialog can show rather than to a fixed 480.
     // Both shapes are represented: the live-core line ("SOCKS5 127.0.0.1:1819 |
     // LAN: 192.168.100.100:1819", the longest case) and the settings fallback.
+    float connection_info_w = 480.0f;
     {
         static const char* const kWidest[] = {
             // The live listener lines, which are the structural content of this
@@ -11562,13 +11549,11 @@ void render_ui() {
             // The settings fallback, one endpoint per line.
             "sing-box local: SOCKS5 127.0.0.1:65535",
         };
-        ImGui::SetNextWindowSize(
-            dialog_width_for(kWidest, (int)(sizeof(kWidest) / sizeof(kWidest[0])), 480.0f),
-            ImGuiCond_Always);
+        connection_info_w = dialog_width_for(kWidest,
+            (int)(sizeof(kWidest) / sizeof(kWidest[0])), 480.0f).x;
     }
-    constrain_modal();
-    if (fcae_fullscreen_modal("##connection_info_popup", nullptr,
-            ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_HorizontalScrollbar)) {
+    if (fcae_dialog_sheet("##connection_info_popup", ImVec2(connection_info_w, 0.0f), nullptr,
+            ImGuiWindowFlags_HorizontalScrollbar)) {
         // What the live cores are listening on, asked of the cores themselves.
         // The settings hold one port for a session that may run several
         // instances (a chained hop, a native config with more than one

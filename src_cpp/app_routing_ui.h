@@ -148,14 +148,9 @@ public:
             command_("appsLoad", "");
             ImGui::OpenPopup(title);
         }
-        const ImGuiViewport* viewport = ImGui::GetMainViewport();
-        const ImVec2 room(std::max(1.0f, viewport->WorkSize.x - 24), std::max(1.0f, viewport->WorkSize.y - 24));
-        ImGui::SetNextWindowPos(viewport->GetWorkCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-        ImGui::SetNextWindowSize(ImVec2(std::min(560.0f, room.x), std::min(640.0f, room.y)), ImGuiCond_Always);
-        ImGui::SetNextWindowSizeConstraints(ImVec2(1, 1), room);
         // No close box in the title bar: like every other dialog, this one is
         // left by its Close button.
-        if (!fcae_fullscreen_modal(title, nullptr, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize)) return;
+        if (!fcae_dialog(title, ImVec2(560.0f, 640.0f), nullptr, 0)) return;
         if (inventory_stale_) {
             inventory_stale_ = false;
             loading_apps_ = true;

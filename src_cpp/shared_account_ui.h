@@ -4,11 +4,9 @@
 
 // Shared by the Firefox and URnetwork account/settings dialogs on every host.
 static bool begin_account_dialog(const char* title, float width) {
-    const auto* viewport = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(viewport->GetWorkCenter(), ImGuiCond_Always, ImVec2(.5f, .5f));
-    ImGui::SetNextWindowSize(ImVec2(std::min(width, viewport->WorkSize.x - 24.0f), 0), ImGuiCond_Appearing);
-    ImGui::SetNextWindowSizeConstraints(ImVec2(1, 1), ImVec2(viewport->WorkSize.x - 24.0f, viewport->WorkSize.y - 24.0f));
-    return fcae_fullscreen_modal(title, nullptr, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize);
+    // Desktop: a centred card `width` wide whose height follows the form.
+    // Phone: full-screen sheet (fcae_dialog chooses from the work area).
+    return fcae_dialog(title, ImVec2(width, 0.0f), nullptr, 0);
 }
 /// A dialog's quieter action (Cancel, Close, Later): the shape of the primary
 /// button without competing with it for the eye.

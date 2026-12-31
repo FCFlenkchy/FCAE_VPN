@@ -199,9 +199,7 @@ static void render_urnetwork_settings() {
         s_ur_status.clear();
         ui_request_redraw();
     }
-    ImGui::SetNextWindowPos(viewport_center(), ImGuiCond_Always, ImVec2(.5f, .5f));
-    ImGui::SetNextWindowSize(modal_size(640, 560), ImGuiCond_Always);
-    if (!fcae_fullscreen_modal("URnetwork settings", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) {
+    if (!fcae_dialog("URnetwork settings", ImVec2(640.0f, 560.0f))) {
         s_ur_visible = false;
         s_ur_code_visible = false;
         return;

@@ -7,14 +7,9 @@
 inline void destination_routing_ui() {
     constexpr const char* title="Destinations##destination_picker";
     if(fcae::Button("Add destination"))ImGui::OpenPopup(title);
-    auto* viewport=ImGui::GetMainViewport();
-    const ImVec2 room(std::max(1.0f,viewport->WorkSize.x-24),std::max(1.0f,viewport->WorkSize.y-24));
-    ImGui::SetNextWindowPos(viewport->GetWorkCenter(),ImGuiCond_Always,ImVec2(0.5f,0.5f));
-    ImGui::SetNextWindowSize(ImVec2(std::min(640.0f,room.x),std::min(620.0f,room.y)),ImGuiCond_Always);
-    ImGui::SetNextWindowSizeConstraints(ImVec2(1,1),room);
     // No close box in the title bar: like every other dialog, this one is
     // left by its Close button.
-    if(!fcae_fullscreen_modal(title,nullptr,ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoResize))return;
+    if(!fcae_dialog(title,ImVec2(640.0f,620.0f),nullptr,0))return;
     static char target[1025]={},ports[1025]={},error[1024]={};
     static int kind=0,protocol=0,editing=-1;
     static std::string editing_row;
