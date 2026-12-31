@@ -81,7 +81,7 @@ internal class ImGuiFrameScheduler(private val driver: Driver) {
             immediatePending = false
             request()
         } else if (!posted) {
-            // Idle sleep: 33 ms while animating, 500 ms for a caret, 1000 ms
+            // Idle sleep: 16 ms while animating, 500 ms for a caret, 1000 ms
             // when nothing moves. A native/worker requestFrame() or an input
             // event cancels this wake and posts a frame immediately.
             driver.cancelWake()

@@ -1,6 +1,12 @@
 #pragma once
 #include "imgui.h"
+#include "imgui_internal.h"
+#include "fcae_paint.h"
 #include <algorithm>
+#include <cmath>
+#include <vector>
+
+void ui_request_redraw();
 
 // Aurora dialogs, shared by every modal on every host.
 //
@@ -24,6 +30,54 @@
 // wallpaper.
 namespace fcae_dialog_detail {
 
+// Opening animation: every dialog fades in, rises a few pixels and brings its
+// scrim up together. The popup window's draw list (and its child lists) are
+// transformed once the caller has finished building the dialog for this frame.
+struct AnimatedDialog {
+    ImGuiWindow* window = nullptr;
+    float dx = 0.0f;
+    float dy = 0.0f;
+    float alpha = 1.0f;
+};
+
+inline std::vector<AnimatedDialog>& animated_dialogs() {
+    static std::vector<AnimatedDialog> list;
+    return list;
+}
+
+inline void begin_frame() {
+    animated_dialogs().clear();
+}
+
+inline void finish_frame() {
+    ImGuiContext& g = *GImGui;
+    for (const AnimatedDialog& d : animated_dialogs()) {
+        if (!d.window) continue;
+        const bool full = d.alpha >= 0.999f && d.dx == 0.0f && d.dy == 0.0f;
+        if (full) continue;
+        const ImU32 a255 = (ImU32)std::lround(std::clamp(d.alpha, 0.0f, 1.0f) * 255.0f);
+        for (int wi = 0; wi < g.Windows.Size; ++wi) {
+            ImGuiWindow* w = g.Windows[wi];
+            if (!w || !w->Active || !w->DrawList) continue;
+            bool mine = false;
+            for (ImGuiWindow* p = w; p; p = p->ParentWindow) {
+                if (p == d.window) { mine = true; break; }
+            }
+            if (!mine) continue;
+            ImDrawList* dl = w->DrawList;
+            for (int i = 0; i < dl->VtxBuffer.Size; ++i) {
+                ImDrawVert& v = dl->VtxBuffer[i];
+                v.pos.x += d.dx;
+                v.pos.y += d.dy;
+                const ImU32 a = (v.col >> IM_COL32_A_SHIFT) & 0xFFu;
+                const ImU32 na = (a * a255 + 127u) / 255u;
+                v.col = (v.col & ~IM_COL32_A_MASK) | (na << IM_COL32_A_SHIFT);
+            }
+        }
+    }
+    animated_dialogs().clear();
+}
+
 inline bool begin(const char* name, const ImVec2& preferred, bool* open,
                   ImGuiWindowFlags flags, bool phone_sheet) {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
@@ -39,6 +93,28 @@ inline bool begin(const char* name, const ImVec2& preferred, bool* open,
     const float room_w = std::max(1.0f, work.x - margin * 2.0f);
     const float room_h = std::max(1.0f, work.y - margin * 2.0f);
     const ImVec2 center(vp->WorkPos.x + work.x * 0.5f, vp->WorkPos.y + work.y * 0.5f);
+    // Reveal progress for the opening transition. Stored per dialog in the
+    // host window's state; animations off snaps to fully open.
+    const ImGuiID dialog_id = ImGui::GetID(name);
+    const ImGuiID reveal_key = dialog_id ^ 0x4B1D7E29u;
+    const bool requested = (open && *open)
+        || ImGui::IsPopupOpen(dialog_id, ImGuiPopupFlags_AnyPopupLevel);
+    ImGuiStorage* const anim_store = ImGui::GetStateStorage();
+    float reveal = 0.0f;
+    if (requested) {
+        if (fcae_paint::AnimationsEnabled()) {
+            const float dt = std::clamp(ImGui::GetIO().DeltaTime, 0.0f, 0.05f);
+            reveal = std::min(1.0f, anim_store->GetFloat(reveal_key, 0.0f) + dt / 0.20f);
+            if (reveal < 1.0f) ui_request_redraw();
+        } else {
+            reveal = 1.0f;
+        }
+        anim_store->SetFloat(reveal_key, reveal);
+    } else if (anim_store->GetFloat(reveal_key, 0.0f) != 0.0f) {
+        anim_store->SetFloat(reveal_key, 0.0f);
+    }
+    const float inv = 1.0f - reveal;
+    const float open_ease = 1.0f - inv * inv * inv;
     const bool auto_height = sheet || preferred.y <= 0.0f;
     float card_w = preferred.x > 0.0f ? preferred.x : 480.0f * q;
     card_w = std::clamp(card_w, std::min(room_w, 280.0f * q), room_w);
@@ -97,20 +173,31 @@ inline bool begin(const char* name, const ImVec2& preferred, bool* open,
     ImGui::PopStyleVar(4);
     ImGui::PopStyleColor(4);
 
-    if (visible && !full_screen) {
+    if (visible) {
         const ImVec2 pos = ImGui::GetWindowPos();
         const ImVec2 size = ImGui::GetWindowSize();
         ImDrawList* const bg = ImGui::GetBackgroundDrawList();
-        // A soft scrim so the page steps back behind the card or sheet.
-        bg->AddRectFilled(vp->WorkPos, ImVec2(vp->WorkPos.x + work.x, vp->WorkPos.y + work.y),
-                          IM_COL32(6, 9, 16, sheet ? 110 : 82));
-        // Soft shadow close under the card. Three passes keep it cheap and
-        // stay on the background list, behind every window.
-        for (int i = 3; i >= 1; --i) {
-            const float grow = (float)i * 4.0f * q;
-            bg->AddRectFilled(ImVec2(pos.x - grow, pos.y - grow + 6.0f * q),
-                              ImVec2(pos.x + size.x + grow, pos.y + size.y + grow + 8.0f * q),
-                              IM_COL32(0, 0, 0, 26 - i * 5), rounding + grow);
+        if (!full_screen) {
+            // A soft scrim so the page steps back behind the card or sheet.
+            const int scrim_a = (int)std::lround((sheet ? 110.0f : 82.0f) * open_ease);
+            bg->AddRectFilled(vp->WorkPos, ImVec2(vp->WorkPos.x + work.x, vp->WorkPos.y + work.y),
+                              IM_COL32(6, 9, 16, scrim_a));
+            // Soft shadow close under the card. Three passes keep it cheap and
+            // stay on the background list, behind every window.
+            for (int i = 3; i >= 1; --i) {
+                const float grow = (float)i * 4.0f * q;
+                bg->AddRectFilled(ImVec2(pos.x - grow, pos.y - grow + 6.0f * q),
+                                  ImVec2(pos.x + size.x + grow, pos.y + size.y + grow + 8.0f * q),
+                                  IM_COL32(0, 0, 0, (int)std::lround((26 - i * 5) * open_ease)),
+                                  rounding + grow);
+            }
+        }
+        if (reveal < 0.999f) {
+            AnimatedDialog anim;
+            anim.window = ImGui::GetCurrentWindow();
+            anim.dy = (1.0f - open_ease) * 16.0f * q;
+            anim.alpha = open_ease;
+            animated_dialogs().push_back(anim);
         }
     }
     return visible;

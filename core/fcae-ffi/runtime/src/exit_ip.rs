@@ -200,30 +200,59 @@ where
     .await
 }
 
-/// Build the card from whatever has arrived: the family echoes own their row,
-/// and the trace address fills whichever family it belongs to if that echo has
-/// not answered (or failed).
-fn assemble(trace: &Option<(String, String)>, v4: &str, v6: &str) -> ExitIp {
-    let country = trace.as_ref().map(|(_, c)| c.clone()).unwrap_or_default();
-    let (trace_ip, trace_is_v6) = match trace.as_ref().map(|(ip, _)| ip) {
-        Some(primary) => (primary.clone(), looks_v6(primary)),
-        None => (String::new(), false),
-    };
-    let ip4 = if !v4.is_empty() {
-        v4.to_string()
-    } else if !trace_is_v6 {
-        trace_ip.clone()
-    } else {
-        String::new()
-    };
-    let ip6 = if !v6.is_empty() {
-        v6.to_string()
-    } else if trace_is_v6 {
-        trace_ip
-    } else {
-        String::new()
-    };
-    ExitIp { ip4, ip6, country }
+/// Outcome of one lookup, kept stable across partial updates: each address
+/// family is chosen once (first valid answer wins) and never swapped for a
+/// different provider's address mid-lookup, so the card cannot show one IP and
+/// then flinch to another while the remaining requests finish.
+struct Chosen {
+    ip4: String,
+    ip6: String,
+    country: String,
+}
+
+impl Chosen {
+    fn new() -> Self {
+        Self {
+            ip4: String::new(),
+            ip6: String::new(),
+            country: String::new(),
+        }
+    }
+
+    fn apply_trace(&mut self, ip: &str, country: &str) {
+        if self.country.is_empty() {
+            self.country = country.to_string();
+        }
+        if looks_v6(ip) {
+            if self.ip6.is_empty() {
+                self.ip6 = ip.to_string();
+            }
+        } else {
+            if self.ip4.is_empty() {
+                self.ip4 = ip.to_string();
+            }
+        }
+    }
+
+    fn apply_v4(&mut self, ip4: String) {
+        if self.ip4.is_empty() && !ip4.is_empty() {
+            self.ip4 = ip4;
+        }
+    }
+
+    fn apply_v6(&mut self, ip6: String) {
+        if self.ip6.is_empty() && !ip6.is_empty() {
+            self.ip6 = ip6;
+        }
+    }
+
+    fn info(&self) -> ExitIp {
+        ExitIp {
+            ip4: self.ip4.clone(),
+            ip6: self.ip6.clone(),
+            country: self.country.clone(),
+        }
+    }
 }
 
 async fn collect_lookup<T, V4, V6, F>(
@@ -243,16 +272,15 @@ where
     let mut trace_done = false;
     let mut v4_done = false;
     let mut v6_done = false;
-    let mut trace: Option<(String, String)> = None;
-    let mut v4 = String::new();
-    let mut v6 = String::new();
+    let mut chosen = Chosen::new();
     let mut last_published: Option<ExitIp> = None;
     let mut settle_at: Option<Instant> = None;
 
     loop {
         // Publish each improvement as it lands so an unavailable family never
-        // delays the first paint.
-        let info = assemble(&trace, &v4, &v6);
+        // delays the first paint, but never revise a family that already has
+        // an address during this lookup.
+        let info = chosen.info();
         if last_published.as_ref() != Some(&info) {
             publish(&info);
             last_published = Some(info.clone());
@@ -271,46 +299,49 @@ where
         // only a short grace period for a still-pending family. On a
         // single-stack network the missing family would otherwise keep the
         // spinner running until its full timeout expires.
-        if settle_at.is_none() && trace_done && (!info.ip4.is_empty() || !info.ip6.is_empty()) {
+        if settle_at.is_none()
+            && trace_done
+            && (!chosen.ip4.is_empty() || !chosen.ip6.is_empty())
+        {
             settle_at = Some(Instant::now() + PARTIAL_GRACE);
         }
         if let Some(at) = settle_at {
             let now = Instant::now();
             if now >= at {
-                return Ok(assemble(&trace, &v4, &v6));
+                return Ok(chosen.info());
             }
             let sleep = tokio::time::sleep(at - now);
             tokio::pin!(sleep);
             tokio::select! {
                 result = &mut trace_future, if !trace_done => {
                     trace_done = true;
-                    trace = result.ok();
+                    if let Ok((ip, country)) = result { chosen.apply_trace(&ip, &country); }
                 }
                 result = &mut v4_future, if !v4_done => {
                     v4_done = true;
-                    if !result.is_empty() { v4 = result; }
+                    chosen.apply_v4(result);
                 }
                 result = &mut v6_future, if !v6_done => {
                     v6_done = true;
-                    if !result.is_empty() { v6 = result; }
+                    chosen.apply_v6(result);
                 }
                 _ = &mut sleep => {
-                    return Ok(assemble(&trace, &v4, &v6));
+                    return Ok(chosen.info());
                 }
             }
         } else {
             tokio::select! {
                 result = &mut trace_future, if !trace_done => {
                     trace_done = true;
-                    trace = result.ok();
+                    if let Ok((ip, country)) = result { chosen.apply_trace(&ip, &country); }
                 }
                 result = &mut v4_future, if !v4_done => {
                     v4_done = true;
-                    if !result.is_empty() { v4 = result; }
+                    chosen.apply_v4(result);
                 }
                 result = &mut v6_future, if !v6_done => {
                     v6_done = true;
-                    if !result.is_empty() { v6 = result; }
+                    chosen.apply_v6(result);
                 }
             }
         }
@@ -678,7 +709,22 @@ impl Cache {
         {
             return;
         }
-        state.info = info.clone();
+        // Partial progress must not blank a row that already had an answer for
+        // this exact route: a refresh keeps showing the previous IPv4/IPv6 and
+        // flag until each new value actually arrives. `finish()` writes the
+        // final answer in full, including a family the network no longer has.
+        let same_route = state.result_key.as_ref() == Some(&request.key);
+        let previous = &state.info;
+        let merged = ExitIp {
+            ip4: if info.ip4.is_empty() && same_route { previous.ip4.clone() } else { info.ip4.clone() },
+            ip6: if info.ip6.is_empty() && same_route { previous.ip6.clone() } else { info.ip6.clone() },
+            country: if info.country.is_empty() && same_route {
+                previous.country.clone()
+            } else {
+                info.country.clone()
+            },
+        };
+        state.info = merged;
         state.result_key = Some(request.key.clone());
     }
 

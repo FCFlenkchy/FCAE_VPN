@@ -3,7 +3,9 @@
 
 namespace UiFrame {
 constexpr double interaction_interval = 1.0 / 60.0;
-constexpr double animation_interval = 1.0 / 30.0;
+// Animations run at the same 60 FPS cadence as interaction on every desktop
+// host. Idle windows are woken by events or the poll timer, not by this.
+constexpr double animation_interval = 1.0 / 60.0;
 // Wait only for the *remaining* frame budget. Waiting a full interval after
 // drawing/presenting adds CPU/GPU work and a second VSYNC to the input latency.
 inline double wait_seconds(double now, double last_start, double interval,

@@ -789,7 +789,10 @@ static constexpr unsigned kUiFrameIntervalMs = 16;
 static constexpr unsigned kUiAnimFrameMs = 16;
 static constexpr unsigned kUiIdleSleepMs = 1000;
 static constexpr unsigned kUiCaretSleepMs = 500;
-static constexpr double kUiAnimFrameInterval = 1.0 / 60.0;
+// The platform loop already paces frames to 60 FPS. Keep this acceptance
+// threshold inside that budget (8 ms) so timer jitter at a 60 Hz tick never
+// rejects a legitimate animation frame and turns it into a 30 FPS stutter.
+static constexpr double kUiAnimFrameInterval = 1.0 / 120.0;
 
 // UI state that keeps needing frames on its own.
 static bool s_busy_anim = false;      // connect/scan spinner is on screen
@@ -1394,6 +1397,13 @@ bool ui_should_render(bool interacting) {
         return true;
     }
 
+    // The exit-IP spinner runs at the animation cadence, including while a
+    // text field has focus (a keyboard must not freeze the lookup spinner).
+    if (s_live_exit_loading && fcae_paint::AnimationsEnabled()) {
+        if (since_paint < kUiAnimFrameInterval) return false;
+        return true;
+    }
+
     // A focused text field still needs the caret blink while nothing else
     // changes; twice a second is enough to toggle it and costs no frames.
     if (s_text_input_active) {
@@ -1408,10 +1418,6 @@ bool ui_should_render(bool interacting) {
     // telemetry, logs, sponsor metadata/frames, Firefox state, config edits or
     // update state. A worker request still wakes the loop directly.
     const uint64_t signature = ui_live_state_signature();
-    if (s_live_exit_loading && fcae_paint::AnimationsEnabled()) {
-        if (since_paint < kUiAnimFrameInterval) return false;
-        return true;
-    }
     if (!s_idle_signature_valid || signature != s_idle_signature) {
         s_idle_signature = signature;
         s_idle_signature_valid = true;
@@ -1447,8 +1453,10 @@ static unsigned ui_poll_interval_ms() {
 }
 
 unsigned ui_sleep_ms() {
-    if (s_text_input_active) return kUiCaretSleepMs;
+    // Animation pacing wins over the caret blink: an active transition, modal
+    // reveal or exit-IP spinner must keep 60 FPS even with a keyboard open.
     if (ui_animating()) return kUiAnimFrameMs;
+    if (s_text_input_active) return kUiCaretSleepMs;
     return ui_poll_interval_ms();
 }
 
@@ -8497,6 +8505,242 @@ static ImU32 ui_fade_color(ImU32 col, float alpha) {
     return (col & ~IM_COL32_A_MASK) | ((ImU32)a << IM_COL32_A_SHIFT);
 }
 
+// ---------------------------------------------------------------------------
+// Unified Aurora dropdown. Every dropdown in the app (connection mode,
+// background picker, outbound IP version) opens this same glass menu directly
+// below its control, with the same slide/fade reveal and row anatomy.
+// ---------------------------------------------------------------------------
+struct AuroraDropdown {
+    ImDrawList* draw = nullptr;
+    ImVec2 pmin{};
+    ImVec2 pmax{};
+    float q = 1.0f;
+    float reveal = 1.0f;
+    float menu_w = 0.0f;
+    float menu_pad = 0.0f;
+    float row_h = 0.0f;
+    float row_gap = 0.0f;
+    float cursor_y = 0.0f;
+    ImGuiID popup_id = 0;
+    int index = 0;
+    bool visible = false;
+};
+
+static bool aurora_dropdown_begin(AuroraDropdown& dd, const char* popup_name,
+                                  const ImVec2& anchor_min, const ImVec2& anchor_max,
+                                  float menu_w, float q, const char* header,
+                                  float body_h, float row_h, float row_gap) {
+    if (!popup_name || !ImGui::IsPopupOpen(popup_name)) return false;
+    const ImGuiID popup_id = ImGui::GetID(popup_name);
+    const float reveal_t = ui_popup_reveal(popup_id ^ 0x51ED270Bu, true);
+    const float reveal = ui_reveal_ease(reveal_t);
+    const ImGuiViewport* const vp = ImGui::GetMainViewport();
+    menu_w = std::min(menu_w, std::max(1.0f, vp->WorkSize.x - 24.0f * q));
+    const float menu_pad = 8.0f * q;
+    const float header_h = (header && *header) ? 30.0f * q : 0.0f;
+    const ImVec2 menu_size(menu_w, menu_pad * 2.0f + header_h + body_h);
+    const float work_x0 = vp->WorkPos.x + 8.0f * q;
+    const float work_x1 = vp->WorkPos.x + vp->WorkSize.x - menu_w - 8.0f * q;
+    const float menu_x = std::max(work_x0, std::min(anchor_min.x, std::max(work_x0, work_x1)));
+    float menu_y = anchor_max.y + 6.0f * q;
+    if (menu_y + menu_size.y > vp->WorkPos.y + vp->WorkSize.y - 8.0f * q)
+        menu_y = std::max(vp->WorkPos.y + 8.0f * q,
+                          vp->WorkPos.y + vp->WorkSize.y - 8.0f * q - menu_size.y);
+    ImGui::SetNextWindowPos(
+        ImVec2(menu_x, menu_y - (1.0f - reveal) * 8.0f * q),
+        ImGuiCond_Always, ImVec2(0.0f, 0.0f));
+    ImGui::SetNextWindowSize(menu_size, ImGuiCond_Always);
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 0.0f);
+    const bool visible = ImGui::BeginPopup(popup_name,
+        ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::PopStyleVar(4);
+    ImGui::PopStyleColor(2);
+    if (!visible) return false;
+
+    ImDrawList* const mdraw = ImGui::GetWindowDrawList();
+    const ImVec2 pmin = ImGui::GetWindowPos();
+    const ImVec2 pmax(pmin.x + menu_size.x, pmin.y + menu_size.y);
+    const float radius = 20.0f * q;
+    // Soft shadow in the same list, clipped to the panel plus its spread so a
+    // tear never leaves a stray band on the page.
+    mdraw->PushClipRect(
+        ImVec2(pmin.x - 40.0f * q, pmin.y - 40.0f * q),
+        ImVec2(pmax.x + 40.0f * q, pmax.y + 40.0f * q), false);
+    for (int i = 3; i >= 1; --i) {
+        const float grow = (float)i * 5.0f * q;
+        mdraw->AddRectFilled(
+            ImVec2(pmin.x - grow, pmin.y - grow + 6.0f * q),
+            ImVec2(pmax.x + grow, pmax.y + grow + 8.0f * q),
+            ui_fade_color(IM_COL32(0, 0, 0, 34 - i * 7), reveal),
+            radius + grow);
+    }
+    mdraw->PopClipRect();
+    mdraw->AddRectFilled(pmin, pmax,
+        ui_fade_color(IM_COL32(12, 20, 36, 250), reveal), radius);
+    mdraw->AddLine(
+        ImVec2(pmin.x + radius, pmin.y + 1.2f),
+        ImVec2(pmax.x - radius, pmin.y + 1.2f),
+        ui_fade_color(IM_COL32(255, 255, 255, 34), reveal), 1.0f);
+    mdraw->AddRect(pmin, pmax,
+        ui_fade_color(IM_COL32(255, 255, 255, 46), reveal), radius, 0, 1.0f);
+    if (header_h > 0.0f) {
+        aurora_text(mdraw,
+            ImVec2(pmin.x + menu_pad + 12.0f * q, pmin.y + menu_pad + 4.0f * q),
+            ui_fade_color(IM_COL32(160, 184, 214, 235), reveal),
+            header, 12.5f * q, true);
+    }
+
+    dd.draw = mdraw;
+    dd.pmin = pmin;
+    dd.pmax = pmax;
+    dd.q = q;
+    dd.reveal = reveal;
+    dd.menu_w = menu_w;
+    dd.menu_pad = menu_pad;
+    dd.row_h = row_h;
+    dd.row_gap = row_gap;
+    dd.cursor_y = pmin.y + menu_pad + header_h;
+    dd.popup_id = popup_id;
+    dd.index = 0;
+    dd.visible = true;
+    return true;
+}
+
+// One option in a unified dropdown. Rich rows (with an icon and a hint) match
+// the connection-mode picker; plain rows are the compact list form. A trailing
+// delete control lets the background list remove its own pictures without a
+// second row implementation.
+static bool aurora_dropdown_row(AuroraDropdown& dd, const char* label, const char* hint,
+                                AuroraIcon icon, bool show_icon, bool selected,
+                                float row_h = 0.0f, bool radio_style = false,
+                                bool trailing_delete = false, bool* delete_clicked = nullptr) {
+    if (!dd.visible || !dd.draw) return false;
+    const float q = dd.q;
+    const float rh = row_h > 0.0f ? row_h : dd.row_h;
+    const ImVec2 rmin(dd.pmin.x + dd.menu_pad, dd.cursor_y);
+    const ImVec2 rmax(dd.pmax.x - dd.menu_pad, rmin.y + rh);
+    dd.cursor_y += rh + dd.row_gap;
+    const int idx = dd.index++;
+    ImDrawList* const mdraw = dd.draw;
+    const float reveal = dd.reveal;
+    const bool has_hint = hint && *hint;
+
+    ImGui::SetCursorScreenPos(rmin);
+    ImGui::PushID(idx);
+    const bool clicked = ImGui::InvisibleButton("##dd_row",
+        ImVec2(std::max(1.0f, rmax.x - rmin.x), std::max(1.0f, rh)),
+        ImGuiButtonFlags_EnableNav);
+    const bool rhover = ImGui::IsItemHovered();
+    const bool rfocus = ImGui::IsItemFocused();
+    const float del_r = 12.0f * q;
+    const ImVec2 del_c(rmax.x - 20.0f * q, rmin.y + rh * 0.5f);
+    const bool del_hover = trailing_delete
+        && ImGui::IsMouseHoveringRect(ImVec2(del_c.x - del_r, del_c.y - del_r),
+                                      ImVec2(del_c.x + del_r, del_c.y + del_r));
+    if (rhover || del_hover) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    bool removed = false;
+    if (clicked && trailing_delete && del_hover) {
+        removed = true;
+        if (delete_clicked) *delete_clicked = true;
+    }
+    const bool row_hot = rhover && !del_hover;
+    const float hv = aurora_ease(dd.popup_id ^ (uint32_t)(0x9E3779B9u * (idx + 1)),
+                                 row_hot ? 1.0f : 0.0f, 18.0f);
+    const float del_hv = trailing_delete
+        ? aurora_ease(dd.popup_id ^ (uint32_t)(0x85EBCA6Bu * (idx + 3)),
+                      del_hover ? 1.0f : 0.0f, 18.0f)
+        : 0.0f;
+
+    const float row_radius = 14.0f * q;
+    const ImU32 row_fill = selected
+        ? IM_COL32(94, 234, 212, 28 + (int)std::lround(22.0f * hv))
+        : IM_COL32(255, 255, 255, 10 + (int)std::lround(16.0f * hv));
+    mdraw->AddRectFilled(rmin, rmax, ui_fade_color(row_fill, reveal), row_radius);
+    if (selected)
+        mdraw->AddRect(rmin, rmax,
+            ui_fade_color(IM_COL32(94, 234, 212, 110), reveal), row_radius, 0, 1.0f);
+    else if (rfocus && ImGui::GetIO().NavVisible)
+        mdraw->AddRect(ImVec2(rmin.x - 2.0f, rmin.y - 2.0f),
+            ImVec2(rmax.x + 2.0f, rmax.y + 2.0f),
+            ui_fade_color(IM_COL32(173, 220, 255, 210), reveal),
+            row_radius + 2.0f, 0, 1.2f);
+
+    const float text_x = rmin.x + (show_icon ? 56.0f * q : 14.0f * q);
+    if (show_icon) {
+        const ImVec2 ic(rmin.x + 28.0f * q, rmin.y + rh * 0.5f);
+        const float icr = 17.0f * q;
+        mdraw->AddCircleFilled(ic, icr,
+            ui_fade_color(selected ? IM_COL32(94, 234, 212, 56)
+                                   : IM_COL32(255, 255, 255, 20), reveal), 32);
+        if (selected)
+            mdraw->AddCircle(ic, icr,
+                ui_fade_color(IM_COL32(94, 234, 212, 150), reveal), 32, 1.0f);
+        const ImU32 glyph_col = selected ? IM_COL32(190, 246, 235, 255) : aurora::Ink2();
+        aurora_glyph(mdraw, icon, ic, 18.0f * q, ui_fade_color(glyph_col, reveal));
+    }
+    const ImU32 title_col = selected ? IM_COL32(236, 253, 248, 255) : aurora::Ink();
+    if (has_hint) {
+        aurora_text(mdraw, ImVec2(text_x, rmin.y + 13.0f * q),
+            ui_fade_color(title_col, reveal), label, 16.0f * q, true);
+        aurora_text(mdraw, ImVec2(text_x, rmin.y + 34.0f * q),
+            ui_fade_color(IM_COL32(154, 176, 206, 235), reveal), hint, 11.5f * q);
+    } else {
+        const float fs = 14.5f * q;
+        const ImVec2 ts = aurora_text_size(label, fs, selected);
+        aurora_text(mdraw,
+            ImVec2(text_x, std::floor(rmin.y + (rh - ts.y) * 0.5f)),
+            ui_fade_color(selected ? title_col : aurora::Mix(aurora::Ink(), title_col, hv),
+                          reveal),
+            label, fs, selected);
+    }
+
+    const float check_x = rmax.x - (trailing_delete ? 52.0f * q : 26.0f * q);
+    if (selected && !trailing_delete) {
+        const ImVec2 ck(check_x, rmin.y + rh * 0.5f);
+        mdraw->AddCircleFilled(ck, 10.0f * q,
+            ui_fade_color(IM_COL32(94, 234, 212, 40), reveal), 24);
+        mdraw->AddCircle(ck, 10.0f * q,
+            ui_fade_color(IM_COL32(94, 234, 212, 180), reveal), 24, 1.2f);
+        aurora_glyph(mdraw, AuroraIcon::Check, ck, 12.0f * q,
+            ui_fade_color(IM_COL32(190, 246, 235, 255), reveal));
+    } else if (radio_style && !trailing_delete) {
+        mdraw->AddCircle(ImVec2(check_x, rmin.y + rh * 0.5f), 10.0f * q,
+            ui_fade_color(IM_COL32(255, 255, 255, 64), reveal), 24, 1.2f);
+    }
+    if (trailing_delete) {
+        mdraw->AddCircleFilled(del_c, del_r,
+            ui_fade_color(aurora::Mix(IM_COL32(255, 255, 255, 16),
+                                      IM_COL32(251, 113, 133, 72), del_hv), reveal), 24);
+        if (del_hv > 0.01f)
+            mdraw->AddCircle(del_c, del_r,
+                ui_fade_color(IM_COL32(251, 113, 133, 150), reveal), 24, 1.0f);
+        const float xr = 4.6f * q;
+        const ImU32 xc = ui_fade_color(
+            aurora::Mix(IM_COL32(196, 212, 234, 235), IM_COL32(255, 228, 232, 255), del_hv),
+            reveal);
+        const float xt = std::max(1.2f, 1.5f * q);
+        mdraw->AddLine(ImVec2(del_c.x - xr, del_c.y - xr),
+                       ImVec2(del_c.x + xr, del_c.y + xr), xc, xt);
+        mdraw->AddLine(ImVec2(del_c.x + xr, del_c.y - xr),
+                       ImVec2(del_c.x - xr, del_c.y + xr), xc, xt);
+    }
+    ImGui::PopID();
+    return clicked && !removed;
+}
+
+static void aurora_dropdown_end(AuroraDropdown& dd) {
+    if (!dd.visible) return;
+    ImGui::SetCursorScreenPos(ImVec2(dd.pmax.x - 1.0f, dd.pmax.y - 1.0f));
+    ImGui::Dummy(ImVec2(1.0f, 1.0f));
+    ImGui::EndPopup();
+    dd.visible = false;
+}
+
 static void aurora_draw_switch(ImDrawList* draw, const ImVec2& center_right, bool on, float anim,
                                float hover, float q) {
     const float w = 50.0f * q;
@@ -10791,73 +11035,14 @@ static float render_home_transport_row(const ImVec2& pos, float width, float q) 
         draw->AddRect(ImVec2(p4.x - 2.0f, p4.y - 2.0f), ImVec2(p5.x + 2.0f, p5.y + 2.0f),
                       IM_COL32(173, 220, 255, 210), radius + 2.0f, 0, 1.2f);
     if (mode_click) ImGui::OpenPopup("##home_mode_popup");
-    const ImGuiID mode_popup_id = ImGui::GetID("##home_mode_popup");
-    const bool mode_open = ImGui::IsPopupOpen("##home_mode_popup");
-    const float mode_reveal = ui_popup_reveal(mode_popup_id ^ 0x51ED270Bu, mode_open);
-    if (mode_open) {
-        const ImGuiViewport* const vp = ImGui::GetMainViewport();
-        const float menu_w = std::min(300.0f * q,
-            std::max(1.0f, vp->WorkSize.x - 24.0f * q));
-        const float menu_pad = 8.0f * q;
-        const float menu_head = 30.0f * q;
+    {
+        const float menu_w = 300.0f * q;
         const float menu_row = 62.0f * q;
         const float menu_gap = 4.0f * q;
-        const ImVec2 menu_size(menu_w,
-            menu_pad * 2.0f + menu_head + menu_row * 2.0f + menu_gap);
-        const float reveal = ui_reveal_ease(mode_reveal);
-        // Dropdown: directly below the TUN/PROXY pill, kept inside the window.
-        const float work_x0 = vp->WorkPos.x + 8.0f * q;
-        const float work_x1 = vp->WorkPos.x + vp->WorkSize.x - menu_w - 8.0f * q;
-        const float menu_x = std::max(work_x0, std::min(p4.x, std::max(work_x0, work_x1)));
-        float menu_y = p5.y + 6.0f * q;
-        if (menu_y + menu_size.y > vp->WorkPos.y + vp->WorkSize.y - 8.0f * q)
-            menu_y = std::max(vp->WorkPos.y + 8.0f * q,
-                              vp->WorkPos.y + vp->WorkSize.y - 8.0f * q - menu_size.y);
-        ImGui::SetNextWindowPos(
-            ImVec2(menu_x, menu_y - (1.0f - reveal) * 8.0f * q),
-            ImGuiCond_Always, ImVec2(0.0f, 0.0f));
-        ImGui::SetNextWindowSize(menu_size, ImGuiCond_Always);
-        ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(0, 0, 0, 0));
-        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 0.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 0.0f);
-        const bool menu_visible = ImGui::BeginPopup("##home_mode_popup",
-            ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-        ImGui::PopStyleVar(4);
-        ImGui::PopStyleColor(2);
-        if (menu_visible) {
-            ImDrawList* const mdraw = ImGui::GetWindowDrawList();
-            const ImVec2 pmin = ImGui::GetWindowPos();
-            const ImVec2 pmax(pmin.x + menu_size.x, pmin.y + menu_size.y);
-            const float radius = 20.0f * q;
-            // Soft shadow in the same list, clipped to the work area so a tear
-            // never leaves a stray band on the page.
-            mdraw->PushClipRect(
-                ImVec2(pmin.x - 40.0f * q, pmin.y - 40.0f * q),
-                ImVec2(pmax.x + 40.0f * q, pmax.y + 40.0f * q), false);
-            for (int i = 3; i >= 1; --i) {
-                const float grow = (float)i * 5.0f * q;
-                mdraw->AddRectFilled(
-                    ImVec2(pmin.x - grow, pmin.y - grow + 6.0f * q),
-                    ImVec2(pmax.x + grow, pmax.y + grow + 8.0f * q),
-                    ui_fade_color(IM_COL32(0, 0, 0, 34 - i * 7), reveal),
-                    radius + grow);
-            }
-            mdraw->PopClipRect();
-            mdraw->AddRectFilled(pmin, pmax,
-                ui_fade_color(IM_COL32(12, 20, 36, 250), reveal), radius);
-            mdraw->AddLine(
-                ImVec2(pmin.x + radius, pmin.y + 1.2f),
-                ImVec2(pmax.x - radius, pmin.y + 1.2f),
-                ui_fade_color(IM_COL32(255, 255, 255, 34), reveal), 1.0f);
-            mdraw->AddRect(pmin, pmax,
-                ui_fade_color(IM_COL32(255, 255, 255, 46), reveal), radius, 0, 1.0f);
-            aurora_text(mdraw,
-                ImVec2(pmin.x + menu_pad + 12.0f * q, pmin.y + menu_pad + 4.0f * q),
-                ui_fade_color(IM_COL32(160, 184, 214, 235), reveal),
-                "Connection mode", 12.5f * q, true);
+        AuroraDropdown mdd;
+        if (aurora_dropdown_begin(mdd, "##home_mode_popup", p4, p5, menu_w, q,
+                                  "Connection mode", menu_row * 2.0f + menu_gap,
+                                  menu_row, menu_gap)) {
             const int order[2] = { 1, 0 }; // TUN first, then PROXY
             for (int i = 0; i < 2; ++i) {
                 const int opt = order[i];
@@ -10866,63 +11051,9 @@ static float render_home_transport_row(const ImVec2& pos, float width, float q) 
                 const char* const hint = opt == 1
                     ? "System-wide tunnel for all traffic"
                     : "Local proxy for apps that use one";
-                const ImVec2 rmin(pmin.x + menu_pad,
-                    pmin.y + menu_pad + menu_head + (menu_row + menu_gap) * (float)i);
-                const ImVec2 rmax(rmin.x + menu_w - menu_pad * 2.0f, rmin.y + menu_row);
-                ImGui::SetCursorScreenPos(rmin);
-                ImGui::PushID(opt);
-                const bool clicked = ImGui::InvisibleButton("##mode_choice",
-                    ImVec2(rmax.x - rmin.x, menu_row), ImGuiButtonFlags_EnableNav);
-                const bool rhover = ImGui::IsItemHovered();
-                const bool rfocus = ImGui::IsItemFocused();
-                const float hv = aurora_ease(mode_popup_id ^ (uint32_t)(0x9E3779B9u * (i + 1)),
-                                             rhover ? 1.0f : 0.0f, 18.0f);
-                if (rhover) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                const float row_radius = 14.0f * q;
-                const ImU32 row_fill = selected
-                    ? IM_COL32(94, 234, 212, 28 + (int)std::lround(22.0f * hv))
-                    : IM_COL32(255, 255, 255, 10 + (int)std::lround(16.0f * hv));
-                mdraw->AddRectFilled(rmin, rmax, ui_fade_color(row_fill, reveal), row_radius);
-                if (selected)
-                    mdraw->AddRect(rmin, rmax,
-                        ui_fade_color(IM_COL32(94, 234, 212, 110), reveal),
-                        row_radius, 0, 1.0f);
-                else if (rfocus && ImGui::GetIO().NavVisible)
-                    mdraw->AddRect(ImVec2(rmin.x - 2.0f, rmin.y - 2.0f),
-                        ImVec2(rmax.x + 2.0f, rmax.y + 2.0f),
-                        ui_fade_color(IM_COL32(173, 220, 255, 210), reveal),
-                        row_radius + 2.0f, 0, 1.2f);
-                const ImVec2 ic(rmin.x + 28.0f * q, rmin.y + menu_row * 0.5f);
-                const float icr = 17.0f * q;
-                mdraw->AddCircleFilled(ic, icr,
-                    ui_fade_color(selected ? IM_COL32(94, 234, 212, 56)
-                                           : IM_COL32(255, 255, 255, 20), reveal), 32);
-                if (selected)
-                    mdraw->AddCircle(ic, icr,
-                        ui_fade_color(IM_COL32(94, 234, 212, 150), reveal), 32, 1.0f);
-                const ImU32 glyph_col = selected ? IM_COL32(190, 246, 235, 255)
-                                                 : aurora::Ink2();
-                aurora_glyph(mdraw, opt == 1 ? AuroraIcon::Shield : AuroraIcon::Globe,
-                    ic, 18.0f * q, ui_fade_color(glyph_col, reveal));
-                const ImU32 title_col = selected ? IM_COL32(236, 253, 248, 255)
-                                                 : aurora::Ink();
-                aurora_text(mdraw, ImVec2(rmin.x + 56.0f * q, rmin.y + 13.0f * q),
-                    ui_fade_color(title_col, reveal), title, 16.0f * q, true);
-                aurora_text(mdraw, ImVec2(rmin.x + 56.0f * q, rmin.y + 34.0f * q),
-                    ui_fade_color(IM_COL32(154, 176, 206, 235), reveal), hint, 11.5f * q);
-                const ImVec2 ck(rmax.x - 26.0f * q, rmin.y + menu_row * 0.5f);
-                if (selected) {
-                    mdraw->AddCircleFilled(ck, 10.0f * q,
-                        ui_fade_color(IM_COL32(94, 234, 212, 40), reveal), 24);
-                    mdraw->AddCircle(ck, 10.0f * q,
-                        ui_fade_color(IM_COL32(94, 234, 212, 180), reveal), 24, 1.2f);
-                    aurora_glyph(mdraw, AuroraIcon::Check, ck, 12.0f * q,
-                        ui_fade_color(IM_COL32(190, 246, 235, 255), reveal));
-                } else {
-                    mdraw->AddCircle(ck, 10.0f * q,
-                        ui_fade_color(IM_COL32(255, 255, 255, 64), reveal), 24, 1.2f);
-                }
-                if (clicked) {
+                if (aurora_dropdown_row(mdd, title, hint,
+                        opt == 1 ? AuroraIcon::Shield : AuroraIcon::Globe, true,
+                        selected, menu_row, true)) {
                     if (!selected) {
                         g_app.mode = opt;
                         ui_save_config();
@@ -10930,12 +11061,8 @@ static float render_home_transport_row(const ImVec2& pos, float width, float q) 
                     ImGui::CloseCurrentPopup();
                     ui_request_redraw();
                 }
-                ImGui::PopID();
             }
-            ImGui::SetCursorScreenPos(ImVec2(pmin.x + menu_size.x - 1.0f,
-                                             pmax.y - 1.0f));
-            ImGui::Dummy(ImVec2(1.0f, 1.0f));
-            ImGui::EndPopup();
+            aurora_dropdown_end(mdd);
         }
     }
     return h;
@@ -11600,6 +11727,36 @@ static void settings_section_title(const char* title, ImU32 dot_col = aurora::Mi
     ImGui::Dummy(ImVec2(0, 0));
 }
 
+// Apply a translation and alpha to every draw list in a window subtree once
+// the page has been built for this frame. Child scroll views have draw lists
+// of their own, so the whole tree is walked: the incoming page can genuinely
+// slide and fade instead of being covered by a dark veil.
+static void aurora_transform_window_tree(ImGuiWindow* root, float dx, float dy, float alpha) {
+    if (!root) return;
+    ImGuiContext& g = *GImGui;
+    for (int wi = 0; wi < g.Windows.Size; ++wi) {
+        ImGuiWindow* w = g.Windows[wi];
+        if (!w || !w->Active || !w->DrawList) continue;
+        bool mine = false;
+        for (ImGuiWindow* p = w; p; p = p->ParentWindow) {
+            if (p == root) { mine = true; break; }
+        }
+        if (!mine) continue;
+        ImDrawList* dl = w->DrawList;
+        const int n = dl->VtxBuffer.Size;
+        if (n <= 0) continue;
+        const ImU32 a255 = (ImU32)std::lround(std::clamp(alpha, 0.0f, 1.0f) * 255.0f);
+        for (int i = 0; i < n; ++i) {
+            ImDrawVert& v = dl->VtxBuffer[i];
+            v.pos.x += dx;
+            v.pos.y += dy;
+            const ImU32 a = (v.col >> IM_COL32_A_SHIFT) & 0xFFu;
+            const ImU32 na = (a * a255 + 127u) / 255u;
+            v.col = (v.col & ~IM_COL32_A_MASK) | (na << IM_COL32_A_SHIFT);
+        }
+    }
+}
+
 // Page heading: a bold title with a quiet caption beside it (the current
 // section on Settings, the live line count on Logs).
 // A horizontal rail of pill chips (Settings sections, Logs levels). The labels
@@ -11609,7 +11766,9 @@ static bool aurora_chip_rail(const char* const* items, int count, int* selected,
                              float x, float width, float q, const int* counts = nullptr) {
     // Larger, easier-to-hit row switcher: 34-unit chips with a 13-unit bold
     // label and generous padding. On a narrow rail the label, padding and gap
-    // step down together so every chip still fits without scrolling.
+    // step down together so every chip still fits without scrolling. One mint
+    // indicator slides between chips with a fixed-duration ease; nothing else
+    // changes size or position, so the row never flinches on a switch.
     const float h = 34.0f * q;
     const float fs_base = 13.0f * q;
     const float pad_base = 15.0f * q;
@@ -11642,57 +11801,144 @@ static bool aurora_chip_rail(const char* const* items, int count, int* selected,
         const float corrected_w = measure_all(fs, pad, gap);
         if (corrected_w > width) fs = fs * width / corrected_w;
     }
-    float xcur = base.x;
+    float rect_x[8] = {}, rect_w[8] = {};
+    ImVec2 text_sz[8];
+    {
+        float xcur = base.x;
+        for (int i = 0; i < count; ++i) {
+            const ImVec2 ts = aurora_text_size(shown[i], fs, true);
+            text_sz[i] = ts;
+            rect_x[i] = xcur;
+            rect_w[i] = ts.x + pad * 2.0f;
+            xcur += rect_w[i] + gap;
+        }
+    }
+    // The rail ID comes from the selected-state address: Settings and Logs each
+    // own one static variable, so their indicators animate independently.
+    const ImGuiID rail_id = ImGui::GetID((const void*)selected);
+    ImGuiStorage* const store = ImGui::GetStateStorage();
+    const ImGuiID kFromX = rail_id ^ 0x3C6EF372u;
+    const ImGuiID kFromW = rail_id ^ 0xA54FF53Au;
+    const ImGuiID kToX   = rail_id ^ 0x510E527Fu;
+    const ImGuiID kToW   = rail_id ^ 0x9B05688Cu;
+    const ImGuiID kT     = rail_id ^ 0x1F83D9ABu;
+    const ImGuiID kSel   = rail_id ^ 0x5BE0CD19u;
+
+    bool hovered_i[8] = {}, held_i[8] = {}, focused_i[8] = {};
+    float hv[8] = {};
+    int clicked = -1;
     for (int i = 0; i < count; ++i) {
-        const ImVec2 ts = aurora_text_size(shown[i], fs, true);
-        const float w = ts.x + pad * 2.0f;
-        const ImVec2 pmin(xcur, base.y), pmax(xcur + w, base.y + h);
-        ImGui::SetCursorScreenPos(pmin);
+        ImGui::SetCursorScreenPos(ImVec2(rect_x[i], base.y));
         ImGui::PushID(i);
         const ImGuiID seed = ImGui::GetID("##chip");
-        const bool pressed = ImGui::InvisibleButton("##chip_btn", ImVec2(w, h), ImGuiButtonFlags_EnableNav);
-        const bool hovered = ImGui::IsItemHovered();
-        const bool held = ImGui::IsItemActive();
-        const bool focused = ImGui::IsItemFocused() && ImGui::GetIO().NavVisible;
-        if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        const bool pressed = ImGui::InvisibleButton("##chip_btn", ImVec2(rect_w[i], h), ImGuiButtonFlags_EnableNav);
+        hovered_i[i] = ImGui::IsItemHovered();
+        held_i[i] = ImGui::IsItemActive();
+        focused_i[i] = ImGui::IsItemFocused() && ImGui::GetIO().NavVisible;
+        if (pressed && selected && *selected != i) clicked = i;
+        if (hovered_i[i]) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
         ImGui::PopID();
-        const bool active = selected && *selected == i;
-        const float hv = aurora_ease(seed ^ 0x6C8E9CF5u, (hovered || held) ? 1.0f : 0.0f, 17.0f);
-        const float av = aurora_ease(seed ^ 0xA511E9B3u, active ? 1.0f : 0.0f, 18.0f);
-        const float r = h * 0.5f;
-        // Inactive glass chip and the mint active wash cross-fade instead of
-        // snapping, which keeps the selection change smooth.
-        const int idle_a = (int)std::lround(14.0f + 16.0f * hv + (held ? 6.0f : 0.0f));
-        if (av < 0.999f)
-            draw->AddRectFilled(pmin, pmax, IM_COL32(255, 255, 255, (int)std::lround(idle_a * (1.0f - av))), r);
-        if (av > 0.001f) {
-            draw->AddRectFilled(pmin, pmax, IM_COL32(94, 234, 212,
-                (int)std::lround((42.0f + 10.0f * hv) * av)), r);
-            draw->AddRectFilled(pmin, ImVec2(pmax.x, pmin.y + h * 0.55f),
-                IM_COL32(125, 211, 252, (int)std::lround(28.0f * av)), r, ImDrawFlags_RoundCornersTop);
-        }
-        const ImU32 edge = aurora::Mix(
-            IM_COL32(255, 255, 255, (int)std::lround(26.0f + 22.0f * hv)),
-            IM_COL32(94, 234, 212, (int)std::lround(100.0f + 25.0f * hv)), av);
-        draw->AddRect(pmin, pmax, edge, r, 0, 1.0f);
-        if (focused)
+        hv[i] = aurora_ease(seed ^ 0x6C8E9CF5u, (hovered_i[i] || held_i[i]) ? 1.0f : 0.0f, 17.0f);
+    }
+    if (clicked >= 0) *selected = clicked;
+    const int sel = selected ? std::clamp(*selected, 0, std::max(0, count - 1)) : 0;
+    // Indicator state: interpolate from the previous pill rect to the new
+    // chip's rect. A click mid-slide retargets from the currently drawn rect,
+    // avoiding jumps; animations off snaps straight to the target.
+    float from_x = store->GetFloat(kFromX, rect_x[sel]);
+    float from_w = store->GetFloat(kFromW, rect_w[sel]);
+    float to_x = store->GetFloat(kToX, rect_x[sel]);
+    float to_w = store->GetFloat(kToW, rect_w[sel]);
+    float t = store->GetFloat(kT, 1.0f);
+    int stored_sel = (int)std::lround(store->GetFloat(kSel, (float)sel));
+    auto ease_at = [](float u) {
+        const float c = std::clamp(u, 0.0f, 1.0f);
+        return c * c * (3.0f - 2.0f * c);
+    };
+    // The current drawn rect is the hand-off point for a new move. A chip's
+    // rect can also change without a selection change (log counts change the
+    // label widths), so a settled indicator retargets smoothly instead of
+    // sitting at the old width or jumping to the new one.
+    const float prev_e = ease_at(t);
+    const float drawn_x = from_x + (to_x - from_x) * prev_e;
+    const float drawn_w = from_w + (to_w - from_w) * prev_e;
+    const bool target_moved = std::fabs(rect_x[sel] - to_x) > 0.5f
+        || std::fabs(rect_w[sel] - to_w) > 0.5f;
+    if (!fcae_paint::AnimationsEnabled()) {
+        from_x = to_x = rect_x[sel];
+        from_w = to_w = rect_w[sel];
+        t = 1.0f;
+        stored_sel = sel;
+    } else if (stored_sel != sel || (t >= 1.0f && target_moved)) {
+        from_x = drawn_x;
+        from_w = drawn_w;
+        to_x = rect_x[sel];
+        to_w = rect_w[sel];
+        t = 0.0f;
+        stored_sel = sel;
+        ui_request_redraw();
+    } else if (t < 1.0f) {
+        // Mid-flight target change (a count ticked while moving): keep the
+        // current from-rect and progress, only update the destination.
+        const float dt = std::clamp(ImGui::GetIO().DeltaTime, 0.0f, 0.1f);
+        to_x = rect_x[sel];
+        to_w = rect_w[sel];
+        t = std::min(1.0f, t + dt / 0.22f);
+        ui_request_redraw();
+    }
+    const float e = ease_at(t);
+    const float cur_x = from_x + (to_x - from_x) * e;
+    const float cur_w = from_w + (to_w - from_w) * e;
+    store->SetFloat(kFromX, from_x);
+    store->SetFloat(kFromW, from_w);
+    store->SetFloat(kToX, to_x);
+    store->SetFloat(kToW, to_w);
+    store->SetFloat(kT, t);
+    store->SetFloat(kSel, (float)sel);
+
+    // Inactive chips first, then the sliding mint pill, then all labels.
+    const float r = h * 0.5f;
+    for (int i = 0; i < count; ++i) {
+        const ImVec2 pmin(rect_x[i], base.y), pmax(rect_x[i] + rect_w[i], base.y + h);
+        const int idle_a = (int)std::lround(14.0f + 16.0f * hv[i] + (held_i[i] ? 6.0f : 0.0f));
+        draw->AddRectFilled(pmin, pmax, IM_COL32(255, 255, 255, idle_a), r);
+        draw->AddRect(pmin, pmax,
+                      IM_COL32(255, 255, 255, (int)std::lround(26.0f + 22.0f * hv[i])), r, 0, 1.0f);
+    }
+    const ImVec2 ip_min(cur_x, base.y), ip_max(cur_x + cur_w, base.y + h);
+    draw->AddRectFilled(ImVec2(ip_min.x + 2.0f * q, ip_min.y + 2.0f * q),
+                        ImVec2(ip_max.x - 2.0f * q, ip_max.y + 2.0f * q),
+                        IM_COL32(94, 234, 212, 22), r);
+    draw->AddRectFilled(ip_min, ip_max, IM_COL32(94, 234, 212, 44), r);
+    draw->AddRectFilled(ip_min, ImVec2(ip_max.x, ip_min.y + h * 0.55f),
+                        IM_COL32(125, 211, 252, 28), r, ImDrawFlags_RoundCornersTop);
+    draw->AddRect(ip_min, ip_max, IM_COL32(94, 234, 212, 112), r, 0, 1.0f);
+    if (ip_max.x - ip_min.x > 24.0f)
+        draw->AddRectFilled(ImVec2(ip_min.x + r, ip_min.y + 1.2f * q),
+                            ImVec2(ip_max.x - r, ip_min.y + 2.0f * q),
+                            IM_COL32(255, 255, 255, 70));
+    for (int i = 0; i < count; ++i) {
+        const ImVec2 pmin(rect_x[i], base.y), pmax(rect_x[i] + rect_w[i], base.y + h);
+        const float ov = std::max(0.0f, std::min(pmax.x, ip_max.x) - std::max(pmin.x, ip_min.x));
+        const float cover = rect_w[i] > 0.0f ? std::clamp(ov / rect_w[i], 0.0f, 1.0f) : 0.0f;
+        const ImU32 ink = aurora::Mix(
+            aurora::Mix(aurora::Ink2(), aurora::Ink(), hv[i]),
+            IM_COL32(239, 255, 251, 255), cover);
+        aurora_text(draw, ImVec2(std::floor(rect_x[i] + (rect_w[i] - text_sz[i].x) * 0.5f),
+                                 std::floor(base.y + (h - text_sz[i].y) * 0.5f)),
+                    ink, shown[i], fs, true);
+        if (focused_i[i])
             draw->AddRect(ImVec2(pmin.x - 2.0f, pmin.y - 2.0f), ImVec2(pmax.x + 2.0f, pmax.y + 2.0f),
                           IM_COL32(173, 220, 255, 210), r + 2.0f, 0, 1.2f);
-        const ImU32 ink = aurora::Mix(
-            aurora::Mix(aurora::Ink2(), aurora::Ink(), hv),
-            IM_COL32(239, 255, 251, 255), av);
-        aurora_text(draw, ImVec2(std::floor(xcur + (w - ts.x) * 0.5f),
-                                 std::floor(base.y + (h - ts.y) * 0.5f)),
-                    ink, shown[i], fs, true);
-        if (pressed && selected && *selected != i) { *selected = i; ui_request_redraw(); }
-        xcur += w + gap;
     }
+    if (clicked >= 0) ui_request_redraw();
     ImGui::SetCursorScreenPos(ImVec2(base.x, base.y + h + 9.0f * q));
     ImGui::Dummy(ImVec2(0, 0));
     return h + 9.0f * q;
 }
 
 void render_ui() {
+    fcae_dialog_detail::begin_frame();
     if (ui_runtime_ready()) ui_sync_core_test_results();
     const ImGuiIO& io = ImGui::GetIO();
     const float q = ImGui::GetFontSize() / 22.0f;
@@ -12263,19 +12509,21 @@ void render_ui() {
     const float page_width = std::max(1.0f, ImGui::GetContentRegionAvail().x);
     ImGui::BeginChild("##main_page_content", ImVec2(0, page_height), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGuiWindow* const page_content_window = ImGui::GetCurrentWindow();
 
-    // Switching pages fades the new page in from a soft dark veil. The timer
-    // restarts only when the page really changes; with motion off it stays at
-    // the end, so the overlay is never drawn.
+    // Switching pages slides and fades the incoming content in the direction
+    // of the tab change. The timer restarts only when the page really changes;
+    // motion off leaves the page at rest with no transform at all.
     static int s_page_shown = -1;
     static float s_page_fade = 1.0f;
+    static float s_page_dir = 0.0f;
     if (s_page_shown != main_page) {
+        s_page_dir = (s_page_shown >= 0 && main_page < s_page_shown) ? -1.0f : 1.0f;
         s_page_shown = main_page;
         s_page_fade = animations ? 0.0f : 1.0f;
     }
     if (animations && s_page_fade < 1.0f) {
-        s_page_fade = std::min(1.0f, s_page_fade + std::clamp(ImGui::GetIO().DeltaTime, 0.0f, 0.1f) / 0.26f);
-        ui_request_redraw();
+        s_page_fade = std::min(1.0f, s_page_fade + std::clamp(ImGui::GetIO().DeltaTime, 0.0f, 0.1f) / 0.24f);
     }
 
     if (main_page == 1) {
@@ -12427,63 +12675,82 @@ void render_ui() {
                                     hov ? aurora::Ink() : aurora::Ink2(), vp, val_size, true);
                         aurora_glyph(sdraw, AuroraIcon::ChevronDown, ImVec2(cx + chev * 0.5f, y + rh * 0.5f),
                                      chev, aurora::Ink3());
-                        ImGui::SetNextWindowSizeConstraints(ImVec2(bg_list_w, 0.0f), ImVec2(FLT_MAX, FLT_MAX));
-                        const ImGuiID bg_popup_id = ImGui::GetID("##bg_row_popup");
-                        const bool bg_popup_open = ImGui::IsPopupOpen("##bg_row_popup");
-                        const float bg_reveal = ui_popup_reveal(bg_popup_id ^ 0x2F1B4C7Du, bg_popup_open);
-                        if (bg_popup_open) {
-                            const ImGuiViewport* const bvp = ImGui::GetMainViewport();
-                            const float bq = ImGui::GetFontSize() / 22.0f;
-                            const float bs = ui_reveal_ease(bg_reveal);
-                            // Dropdown anchored to the background row it belongs to.
-                            const float bx0 = bvp->WorkPos.x + 8.0f * bq;
-                            const float bx1 = bvp->WorkPos.x + bvp->WorkSize.x - bg_list_w - 8.0f * bq;
-                            const float bx = std::max(bx0, std::min(p.x, std::max(bx0, bx1)));
-                            ImGui::SetNextWindowPos(
-                                ImVec2(bx, y + rh + 4.0f * bq - (1.0f - bs) * 8.0f * bq),
-                                ImGuiCond_Always, ImVec2(0.0f, 0.0f));
-                            ImGui::PushStyleVar(ImGuiStyleVar_Alpha, bs);
-                        }
-                        const bool bg_popup_visible = ImGui::BeginPopup("##bg_row_popup");
-                        if (bg_popup_visible) {
-                            if (ImGui::Selectable("Mountain", !bg_custom && !bg_none)) bg_choose("mountain", {});
-                            if (ImGui::Selectable("None", bg_none)) bg_choose("none", {});
-                            for (size_t bi = 0; bi < g_app.background_images.size(); ++bi) {
-                                const std::string name = g_app.background_images[bi];
-                                ImGui::PushID((int)bi);
-                                const float rw = ImGui::GetContentRegionAvail().x;
-                                if (ImGui::Selectable(UiText::rtl(name), bg_custom && name == g_app.background_image,
-                                        ImGuiSelectableFlags_None,
-                                        ImVec2(std::max(1.0f, rw - bg_delete_w - bg_style.ItemSpacing.x), 0.0f)))
-                                    bg_choose("image", name);
-                                ImGui::SameLine();
-                                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.62f, 0.16f, 0.16f, 1.0f));
-                                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.82f, 0.22f, 0.22f, 1.0f));
-                                ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.92f, 0.28f, 0.28f, 1.0f));
-                                if (fcae::SmallButton("X")) bg_delete = (int)bi;
-                                ImGui::PopStyleColor(3);
-                                if (ImGui::IsItemHovered()) UiText::Tooltip("Delete this picture");
-                                ImGui::PopID();
-                            }
-                            ImGui::Separator();
 #if defined(FCAE_IOS)
-                            if (ImGui::Selectable("+ Add from Photos...")) {
+                        const int bg_add_count = 2;
+#else
+                        const int bg_add_count = 1;
+#endif
+                        const int bg_img_count = (int)g_app.background_images.size();
+                        const int bg_row_count = 2 + bg_img_count + bg_add_count;
+                        const float bg_row_h = 40.0f * q;
+                        const float bg_row_gap = 4.0f * q;
+                        const float bg_sep_h = 10.0f * q;
+                        const float bg_body_h = (float)bg_row_count * bg_row_h
+                            + (float)(bg_row_count - 1) * bg_row_gap + bg_sep_h;
+                        AuroraDropdown bdd;
+                        if (aurora_dropdown_begin(bdd, "##bg_row_popup",
+                                ImVec2(p.x, y), ImVec2(p.x + row_w, y + rh),
+                                bg_list_w, q, "Background image", bg_body_h,
+                                bg_row_h, bg_row_gap)) {
+                            if (aurora_dropdown_row(bdd, "Mountain", nullptr,
+                                    AuroraIcon::Route, false, !bg_custom && !bg_none)) {
+                                bg_choose("mountain", {});
+                                ImGui::CloseCurrentPopup();
+                                ui_request_redraw();
+                            }
+                            if (aurora_dropdown_row(bdd, "None", nullptr,
+                                    AuroraIcon::Route, false, bg_none)) {
+                                bg_choose("none", {});
+                                ImGui::CloseCurrentPopup();
+                                ui_request_redraw();
+                            }
+                            for (int bi = 0; bi < bg_img_count; ++bi) {
+                                const std::string& name = g_app.background_images[(size_t)bi];
+                                const std::string rtl_name = UiText::rtl(name);
+                                bool del = false;
+                                if (aurora_dropdown_row(bdd, rtl_name.c_str(), nullptr,
+                                        AuroraIcon::Route, false,
+                                        bg_custom && name == g_app.background_image,
+                                        bg_row_h, false, true, &del)) {
+                                    bg_choose("image", name);
+                                    ImGui::CloseCurrentPopup();
+                                    ui_request_redraw();
+                                }
+                                if (del) bg_delete = bi;
+                            }
+                            bdd.draw->AddRectFilled(
+                                ImVec2(bdd.pmin.x + bdd.menu_pad + 10.0f * q,
+                                       bdd.cursor_y + 2.0f * q),
+                                ImVec2(bdd.pmax.x - bdd.menu_pad - 10.0f * q,
+                                       bdd.cursor_y + 3.0f * q),
+                                ui_fade_color(IM_COL32(255, 255, 255, 22), bdd.reveal));
+                            bdd.cursor_y += bg_sep_h;
+#if defined(FCAE_IOS)
+                            if (aurora_dropdown_row(bdd, "+ Add from Photos...", nullptr,
+                                    AuroraIcon::Download, false, false)) {
                                 s_background_note.clear();
                                 background_pick_request(false);
+                                ImGui::CloseCurrentPopup();
+                                ui_request_redraw();
                             }
-                            if (ImGui::Selectable("+ Add from Files...")) {
+                            if (aurora_dropdown_row(bdd, "+ Add from Files...", nullptr,
+                                    AuroraIcon::Download, false, false)) {
                                 s_background_note.clear();
                                 background_pick_request(true);
+                                ImGui::CloseCurrentPopup();
+                                ui_request_redraw();
                             }
 #else
-                            if (ImGui::Selectable("+ Add image...")) {
+                            if (aurora_dropdown_row(bdd, "+ Add image...", nullptr,
+                                    AuroraIcon::Download, false, false)) {
                                 s_background_note.clear();
                                 background_pick_request();
+                                ImGui::CloseCurrentPopup();
+                                ui_request_redraw();
                             }
 #endif
-                            ImGui::EndPopup();
+                            aurora_dropdown_end(bdd);
                         }
-                        if (bg_popup_open) ImGui::PopStyleVar();
                         y += rh;
                     }
                     if (bg_delete >= 0) background_remove_image((size_t)bg_delete);
@@ -12633,26 +12900,71 @@ void render_ui() {
                                     aurora::Ink(), "Outbound IP version", label_size);
                         static const char* const ip_labels[3] = { "IPv4", "IPv6", "Dual-Stack" };
                         static const int ip_vals[3] = { 4, 6, 10 };
-                        const float ph = 25.0f * q;
-                        const float gap_p = 4.0f * q;
-                        float widths[3];
-                        float sum_w = gap_p * 2.0f;
-                        for (int k = 0; k < 3; ++k) {
-                            widths[k] = aurora_text_size(ip_labels[k], 10.5f * q, true).x + 18.0f * q;
-                            sum_w += widths[k];
-                        }
-                        float px = p.x + row_w - row_pad - sum_w;
-                        for (int k = 0; k < 3; ++k) {
-                            char pid[24];
-                            snprintf(pid, sizeof(pid), "##ipv_%d", k);
-                            if (aurora_pill_button(pid, ip_labels[k],
-                                                   ImVec2(px, std::floor(y + (rh - ph) * 0.5f)),
-                                                   ImVec2(widths[k], ph), q,
-                                                   g_app.ip_version == ip_vals[k] ? AuroraPillKind::Mint : AuroraPillKind::Neutral)) {
-                                g_app.ip_version = ip_vals[k];
-                                save_config();
+                        int ip_cur = 0;
+                        for (int k = 0; k < 3; ++k)
+                            if (g_app.ip_version == ip_vals[k]) ip_cur = k;
+                        // Outbound IP version: a single animated dropdown that
+                        // matches the other Aurora dropdowns instead of a row
+                        // of three competing pills.
+                        const float fw = std::min(150.0f * q,
+                            std::max(96.0f * q, row_w * 0.42f));
+                        const float fh = 30.0f * q;
+                        const ImVec2 fmin(p.x + row_w - row_pad - fw,
+                                          std::floor(y + (rh - fh) * 0.5f));
+                        const ImVec2 fmax(fmin.x + fw, fmin.y + fh);
+                        ImGui::SetCursorScreenPos(fmin);
+                        const bool ip_click = ImGui::InvisibleButton("##ipver_field",
+                            ImVec2(fw, fh), ImGuiButtonFlags_EnableNav);
+                        const bool ip_hover = ImGui::IsItemHovered();
+                        const bool ip_focus = ImGui::IsItemFocused() && ImGui::GetIO().NavVisible;
+                        if (ip_hover) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                        if (ip_click) ImGui::OpenPopup("##ipver_popup");
+                        const bool ip_open = ImGui::IsPopupOpen("##ipver_popup");
+                        const float ip_hv = aurora_ease(ImGui::GetID("##ipver_field") ^ 0x27D4EB2Fu,
+                                                        (ip_hover || ip_open) ? 1.0f : 0.0f, 18.0f);
+                        const float ip_r = 10.0f * q;
+                        const ImU32 ip_fill = aurora::Mix(IM_COL32(255, 255, 255, 16),
+                                                          IM_COL32(255, 255, 255, 26), ip_hv);
+                        const ImU32 ip_border = aurora::Mix(IM_COL32(255, 255, 255, 34),
+                            ip_open ? IM_COL32(94, 234, 212, 150) : IM_COL32(255, 255, 255, 62),
+                            std::max(ip_hv, ip_open ? 1.0f : 0.0f));
+                        sdraw->AddRectFilled(fmin, fmax, ip_fill, ip_r);
+                        sdraw->AddRect(fmin, fmax, ip_border, ip_r, 0, 1.0f);
+                        if (ip_focus)
+                            sdraw->AddRect(ImVec2(fmin.x - 2.0f, fmin.y - 2.0f),
+                                           ImVec2(fmax.x + 2.0f, fmax.y + 2.0f),
+                                           IM_COL32(173, 220, 255, 210), ip_r + 2.0f, 0, 1.2f);
+                        const float ip_fs = 12.5f * q;
+                        const ImVec2 ip_ts = aurora_text_size(ip_labels[ip_cur], ip_fs, true);
+                        aurora_text(sdraw,
+                            ImVec2(fmin.x + 12.0f * q,
+                                   std::floor(fmin.y + (fh - ip_ts.y) * 0.5f)),
+                            aurora::Ink(), ip_labels[ip_cur], ip_fs, true);
+                        aurora_glyph(sdraw, AuroraIcon::ChevronDown,
+                            ImVec2(fmax.x - 15.0f * q, fmin.y + fh * 0.5f),
+                            10.0f * q, ip_open ? aurora::Mint() : aurora::Ink3());
+                        {
+                            const float ip_row_h = 40.0f * q;
+                            const float ip_row_gap = 4.0f * q;
+                            AuroraDropdown idd;
+                            if (aurora_dropdown_begin(idd, "##ipver_popup", fmin, fmax,
+                                    190.0f * q, q, "Outbound IP version",
+                                    ip_row_h * 3.0f + ip_row_gap * 2.0f,
+                                    ip_row_h, ip_row_gap)) {
+                                for (int k = 0; k < 3; ++k) {
+                                    if (aurora_dropdown_row(idd, ip_labels[k], nullptr,
+                                            AuroraIcon::Globe, false, ip_cur == k,
+                                            ip_row_h, true)) {
+                                        if (g_app.ip_version != ip_vals[k]) {
+                                            g_app.ip_version = ip_vals[k];
+                                            save_config();
+                                        }
+                                        ImGui::CloseCurrentPopup();
+                                        ui_request_redraw();
+                                    }
+                                }
+                                aurora_dropdown_end(idd);
                             }
-                            px += widths[k] + gap_p;
                         }
                         y += rh;
                     }
@@ -13586,21 +13898,15 @@ void render_ui() {
             ImGui::Dummy(ImVec2(0.0f, 0.0f));
         }
 
-    ImGui::EndChild();
-
-    // Page-switch veil: eases from a soft navy wash to clear over the content
-    // pane. Drawn in the parent window so it covers every custom-painted panel.
     if (animations && s_page_fade < 1.0f) {
-        const float t = std::clamp(s_page_fade, 0.0f, 1.0f);
-        // Smoothstep fade-out: both ends ease, so the new page settles without
-        // a hard pop at the start or the end.
-        const float eased = t * t * (3.0f - 2.0f * t);
-        const int veil = (int)std::lround(120.0f * (1.0f - eased));
-        if (veil > 0)
-            ImGui::GetWindowDrawList()->AddRectFilled(page_origin,
-                ImVec2(page_origin.x + page_width, page_origin.y + page_height),
-                IM_COL32(7, 16, 32, veil));
+        const float u = std::clamp(s_page_fade, 0.0f, 1.0f);
+        const float eased = u * u * (3.0f - 2.0f * u);
+        const float dx = (1.0f - eased) * 24.0f * q * s_page_dir;
+        const float dy = (1.0f - eased) * 5.0f * q;
+        aurora_transform_window_tree(page_content_window, dx, dy, 0.30f + 0.70f * eased);
+        if (s_page_fade < 1.0f) ui_request_redraw();
     }
+    ImGui::EndChild();
 
     // The content pane ends above the fixed bottom navigation row, so each
     // page gets the full remaining width and height without the nav covering it.
@@ -13745,6 +14051,7 @@ void render_ui() {
     render_firefox_add_account();
     render_firefox_code_prompt();
     render_firefox_captcha_popup();
+    fcae_dialog_detail::finish_frame();
 
     ImGui::PopStyleVar(2);
     ImGui::End();

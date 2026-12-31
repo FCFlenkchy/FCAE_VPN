@@ -659,7 +659,7 @@ Java_com_fc_fcaevpn_ImGuiBridge_nativeFrame(JNIEnv*, jclass) {
     glClear(GL_COLOR_BUFFER_BIT);
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
     // 0 means the next display VSYNC (60 FPS while interacting); otherwise the
-    // scheduler sleeps for this many milliseconds (33 animating, 500 caret,
+    // scheduler sleeps for this many milliseconds (16 animating, 500 caret,
     // 1000 idle) while worker/product redraw requests still wake it at once.
     const unsigned delay = interacting ? 0u : ui_sleep_ms();
     return static_cast<jint>(delay & 0xFFFFu) | result_flags();
