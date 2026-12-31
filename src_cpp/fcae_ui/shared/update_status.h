@@ -75,12 +75,12 @@ inline std::string result_signature(State state, const FcaeUpdateInfo& info)
 inline const char* pill_label(State state)
 {
     switch (state) {
-    case State::Busy: return "CHECKING";
-    case State::Available: return "UPDATE!";
-    case State::Failed: return "FAILED";
-    case State::Latest: return "LATEST";
+    case State::Busy: return "Checking";
+    case State::Available: return "Update available";
+    case State::Failed: return "Check failed";
+    case State::Latest: return "Up to date";
     case State::Idle:
-    default: return "CHECK";
+    default: return "Update";
     }
 }
 

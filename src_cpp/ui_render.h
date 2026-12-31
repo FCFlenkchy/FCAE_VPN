@@ -567,14 +567,18 @@ struct AppState {
     /// Refresh `out` only when the log changed since `revision`.
     /// The pair shape is kept for callers that predate LogLine (the Dear ImGui
     /// page and its tests): they see exactly the same level and text as before.
-    void sync_logs(uint64_t& revision, std::vector<std::pair<int, std::string>>& out) const {
+    void sync_logs(uint64_t& revision, std::vector<std::pair<int, std::string>>& out,
+                   std::vector<uint64_t>* out_ts = nullptr) const {
         std::lock_guard<std::mutex> lock(logs_mutex);
         if (revision == logs_revision) return;
         revision = logs_revision;
         out.clear();
         out.reserve(logs.size());
-        for (const auto& e : logs)
+        if (out_ts) { out_ts->clear(); out_ts->reserve(logs.size()); }
+        for (const auto& e : logs) {
             out.emplace_back(e.level, e.text);
+            if (out_ts) out_ts->push_back(e.ts_ms);
+        }
     }
 
     /// Build a session config.
@@ -1167,14 +1171,30 @@ bool ui_core_test_group(int group);
 
 // Implemented by each desktop renderer (OpenGL or DX11).
 // Shared backend texture slots: sponsor foreground/background, CAPTCHA,
-// backdrop, the shared About, refresh and sound glyphs, and the blurred copy of
-// the backdrop the ImGui glass panels sample. Hosts release all slots.
+// backdrop, the shared About, refresh and sound glyphs, the blurred copy of
+// the backdrop the ImGui glass panels sample, and the Aurora control glyphs.
+// Hosts release all slots.
 constexpr int kUiSoundOnIconSlot = 6;
 constexpr int kUiSoundOffIconSlot = 7;
 constexpr int kUiBlurredBackdropSlot = 8;
-constexpr int kUiTextureSlotCount = 9;
 constexpr int kUiAboutIconSlot = 4;
 constexpr int kUiRefreshIconSlot = 5;
+constexpr int kUiPowerIconSlot = 9;
+constexpr int kUiStopIconSlot = 10;
+constexpr int kUiDownloadIconSlot = 11;
+constexpr int kUiUploadIconSlot = 12;
+constexpr int kUiPingIconSlot = 13;
+constexpr int kUiClockIconSlot = 14;
+constexpr int kUiNavHomeIconSlot = 15;
+constexpr int kUiNavSettingsIconSlot = 16;
+constexpr int kUiNavLogsIconSlot = 17;
+constexpr int kUiChevronDownIconSlot = 18;
+constexpr int kUiChevronRightIconSlot = 19;
+constexpr int kUiCheckIconSlot = 20;
+constexpr int kUiRouteIconSlot = 21;
+constexpr int kUiGlobeIconSlot = 22;
+constexpr int kUiShieldIconSlot = 23;
+constexpr int kUiTextureSlotCount = 24;
 ImTextureID sponsor_texture_update(const uint8_t* rgba, int width, int height, uint64_t generation, int slot);
 
 /// The app's own mark, uploaded once and drawn in the header beside the name.

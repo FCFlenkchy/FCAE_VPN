@@ -70,13 +70,13 @@ namespace fcae_paint
     // raised navy surfaces, one bright blue accent.
     inline ImU32 Cv(int r, int g, int b, int a = 255) { return IM_COL32(r, g, b, a); }
 
-    inline ImU32 col_canvas()        { return Cv(10, 14, 26); }
-    inline ImU32 col_surface()       { return Cv(19, 26, 42); }
-    inline ImU32 col_surface_hi()    { return Cv(27, 36, 56); }
-    inline ImU32 col_surface_lo()    { return Cv(14, 20, 33); }
-    inline ImU32 col_outline()       { return Cv(255, 255, 255, 20); }
-    inline ImU32 col_outline_soft()  { return Cv(255, 255, 255, 12); }
-    inline ImU32 col_outline_strong() { return Cv(255, 255, 255, 34); }
+    inline ImU32 col_canvas()        { return Cv(6, 16, 28); }
+    inline ImU32 col_surface()       { return Cv(19, 29, 48); }
+    inline ImU32 col_surface_hi()    { return Cv(28, 42, 66); }
+    inline ImU32 col_surface_lo()    { return Cv(12, 21, 37); }
+    inline ImU32 col_outline()       { return Cv(255, 255, 255, 26); }
+    inline ImU32 col_outline_soft()  { return Cv(255, 255, 255, 14); }
+    inline ImU32 col_outline_strong() { return Cv(255, 255, 255, 42); }
 
     // The body of a field: a text input, a combo box, a check box, a radio
     // button, a slider, a number box. It has to be findable on every surface a
@@ -84,23 +84,24 @@ namespace fcae_paint
     // of them -- so it is a clear step above that dialog rather than a tone
     // that only reads against the canvas, and it carries the same hairline a
     // button does. A control that cannot be found cannot be used.
-    inline ImU32 col_field()        { return Cv(32, 44, 66); }
-    inline ImU32 col_field_hover()  { return Cv(42, 57, 83); }
-    inline ImU32 col_field_active() { return Cv(50, 68, 98); }
-    inline ImU32 col_field_edge()   { return Cv(135, 174, 211, 155); }
-    inline ImU32 col_highlight()     { return Cv(255, 255, 255, 26); }
-    inline ImU32 col_shadow()        { return Cv(0, 0, 0, 90); }
+    inline ImU32 col_field()        { return Cv(24, 38, 62); }
+    inline ImU32 col_field_hover()  { return Cv(34, 52, 82); }
+    inline ImU32 col_field_active() { return Cv(42, 64, 98); }
+    inline ImU32 col_field_edge()   { return Cv(125, 160, 196, 150); }
+    inline ImU32 col_highlight()     { return Cv(255, 255, 255, 28); }
+    inline ImU32 col_shadow()        { return Cv(0, 0, 0, 96); }
 
-    inline ImU32 col_accent()        { return Cv(46, 125, 209); }
-    inline ImU32 col_accent_hi()     { return Cv(76, 160, 240); }
-    inline ImU32 col_accent_lo()     { return Cv(34, 100, 176); }
-    inline ImU32 col_accent_soft()   { return Cv(46, 125, 209, 60); }
-    inline ImU32 col_accent_rail()   { return Cv(90, 175, 250); }
+    // Aurora Glass accent: mint, with sky/violet as the supporting aurora hues.
+    inline ImU32 col_accent()        { return Cv(94, 234, 212); }
+    inline ImU32 col_accent_hi()     { return Cv(155, 248, 235); }
+    inline ImU32 col_accent_lo()     { return Cv(45, 212, 191); }
+    inline ImU32 col_accent_soft()   { return Cv(94, 234, 212, 56); }
+    inline ImU32 col_accent_rail()   { return Cv(125, 211, 252); }
 
-    inline ImU32 col_ink()           { return Cv(230, 236, 247); }
-    inline ImU32 col_ink_muted()     { return Cv(150, 163, 186); }
-    inline ImU32 col_ink_faint()     { return Cv(116, 128, 150); }
-    inline ImU32 col_ink_on_accent() { return Cv(255, 255, 255); }
+    inline ImU32 col_ink()           { return Cv(243, 248, 255); }
+    inline ImU32 col_ink_muted()     { return Cv(159, 178, 206); }
+    inline ImU32 col_ink_faint()     { return Cv(112, 134, 166); }
+    inline ImU32 col_ink_on_accent() { return Cv(5, 24, 36); }
 
     inline int& SurfaceOpacity() { static int opacity = 40; return opacity; }
     inline void SetSurfaceOpacity(int opacity) { SurfaceOpacity() = opacity < 0 ? 0 : (opacity > 100 ? 100 : opacity); }

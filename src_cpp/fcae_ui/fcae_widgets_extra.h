@@ -43,21 +43,21 @@ inline float MaxF(float a, float b) { return a > b ? a : b; }
 // page next to a restyled one without a seam. Kept here as plain constants so
 // this header does not depend on the paint layer.
 inline ImU32 Rgb(int r, int g, int b, int a = 255) { return IM_COL32(r, g, b, a); }
-inline ImU32 Track() { return Rgb(22, 36, 60, 205); }
-inline ImU32 TrackHover() { return Rgb(38, 58, 90, 224); }
-inline ImU32 Accent() { return Rgb(40, 132, 226); }
-inline ImU32 AccentHover() { return Rgb(56, 150, 242); }
-inline ImU32 AccentLow() { return Rgb(27, 103, 188); }
-inline ImU32 AccentEdge() { return Rgb(150, 205, 255); }
-inline ImU32 AccentRim() { return Rgb(190, 224, 255); }
-inline ImU32 Outline() { return Rgb(255, 255, 255, 44); }
-inline ImU32 InkOnAccent() { return Rgb(255, 255, 255); }
-inline ImU32 InkMuted() { return Rgb(158, 171, 194); }
-inline ImU32 KnobOff() { return Rgb(238, 245, 255); }
-inline ImU32 InkFaint() { return Rgb(116, 128, 150); }
-inline ImU32 Good() { return Rgb(53, 208, 127); }
-inline ImU32 Warn() { return Rgb(240, 164, 74); }
-inline ImU32 Bad() { return Rgb(242, 86, 75); }
+inline ImU32 Track() { return Rgb(255, 255, 255, 30); }
+inline ImU32 TrackHover() { return Rgb(255, 255, 255, 48); }
+inline ImU32 Accent() { return Rgb(94, 234, 212); }
+inline ImU32 AccentHover() { return Rgb(125, 240, 225); }
+inline ImU32 AccentLow() { return Rgb(45, 212, 191); }
+inline ImU32 AccentEdge() { return Rgb(155, 248, 235); }
+inline ImU32 AccentRim() { return Rgb(125, 211, 252); }
+inline ImU32 Outline() { return Rgb(255, 255, 255, 30); }
+inline ImU32 InkOnAccent() { return Rgb(246, 255, 253); }
+inline ImU32 InkMuted() { return Rgb(159, 178, 206); }
+inline ImU32 KnobOff() { return Rgb(221, 232, 248); }
+inline ImU32 InkFaint() { return Rgb(112, 134, 166); }
+inline ImU32 Good() { return Rgb(94, 234, 212); }
+inline ImU32 Warn() { return Rgb(251, 191, 36); }
+inline ImU32 Bad() { return Rgb(251, 113, 133); }
 
 } // namespace detail
 
@@ -434,15 +434,18 @@ inline bool SliderInt(const char* label, int* v, int v_min, int v_max, const cha
                             active ? detail::AccentLow() : (hovered ? detail::AccentHover() : detail::Accent()),
                             track_h * 0.5f);
     const float thumb_r = frame_bb.GetHeight() * (active ? thumb_active_scale : thumb_rest_scale);
+    if (!disabled)
+        draw->AddCircleFilled(ImVec2(grab_x, center_y), thumb_r + 3.0f,
+                              detail::Rgb(94, 234, 212, active || hovered ? 56 : 34), 32);
     draw->AddCircleFilled(ImVec2(grab_x, center_y), thumb_r,
-                          disabled ? detail::InkFaint() : detail::KnobOff(), 32);
+                          disabled ? detail::InkFaint() : detail::Rgb(244, 250, 255), 32);
     draw->AddCircle(ImVec2(grab_x, center_y), thumb_r,
                     (disabled || (!active && !hovered)) ? detail::Outline() : detail::AccentEdge(), 32, 1.5f);
 
     if (g.LogEnabled)
         ImGui::LogSetNextTextDecoration("{", "}");
     if (readout) {
-        const ImU32 ink = disabled ? detail::InkFaint() : (active || hovered ? detail::KnobOff() : detail::InkMuted());
+        const ImU32 ink = disabled ? detail::InkFaint() : (active || hovered ? detail::AccentEdge() : detail::Accent());
         ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(ink));
         ImGui::RenderTextClipped(ImVec2(frame_bb.Max.x - readout_column, frame_bb.Min.y), frame_bb.Max,
                                  value_buf, value_buf_end, nullptr, ImVec2(1.0f, 0.5f));
@@ -539,10 +542,17 @@ inline bool Switch(const char* label, bool* v, float scale = 1.0f)
         ImVec2(track_bb.Min.x + radius, track_bb.Min.y + 1.0f),
         ImVec2(track_bb.Max.x - radius, track_bb.Min.y + 1.6f),
         detail::Rgb(255, 255, 255, (int)(38.0f + 22.0f * anim)));
-    if (anim > 0.01f)
+    if (anim > 0.01f) {
+        // Aurora glow around an on switch.
+        const float g = 2.5f;
+        window->DrawList->AddRectFilled(
+            ImVec2(track_bb.Min.x - g, track_bb.Min.y - g),
+            ImVec2(track_bb.Max.x + g, track_bb.Max.y + g),
+            detail::Rgb(94, 234, 212, (int)(26.0f * anim)), radius + g);
         window->DrawList->AddRect(track_bb.Min, track_bb.Max,
                                   fcae_paint::Mix(IM_COL32(0, 0, 0, 0), detail::AccentRim(), anim * 0.55f),
                                   radius, 0, 1.2f);
+    }
 
     // Knob. White when on, muted when off: the position is the primitive signal
     // and the colour only reinforces it, so the control survives a colour-blind

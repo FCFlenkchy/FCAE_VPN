@@ -108,8 +108,8 @@ inline void ui_apply_style(float base_font_size) {
     // scrollbar that was not rounded. The theme leaves the track transparent
     // for the same reason.
     colors[ImGuiCol_ScrollbarBg]          = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
-    colors[ImGuiCol_ScrollbarGrab]        = c(fcae_paint::Cv(255, 255, 255, 72));
-    colors[ImGuiCol_ScrollbarGrabHovered] = c(fcae_paint::Cv(255, 255, 255, 120));
+    colors[ImGuiCol_ScrollbarGrab]        = c(fcae_paint::Cv(255, 255, 255, 54));
+    colors[ImGuiCol_ScrollbarGrabHovered] = c(fcae_paint::Cv(255, 255, 255, 96));
     colors[ImGuiCol_ScrollbarGrabActive]  = c(fcae_paint::col_accent());
 
     // Separators, grips, tables.
