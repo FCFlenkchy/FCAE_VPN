@@ -907,7 +907,12 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
         if (!resize_target()) { g_device_lost = true; return; }
         if (frame_now - last_frame_time < min_frame_interval) return;
         const bool active = g_live_resize || (frame_now - last_input_time) < interaction_tail;
-        if (!ui_should_render(active)) return;
+        if (!ui_should_render(active)) {
+            // A skipped check still occupies this cadence slot; otherwise the
+            // stale last_frame_time would make wait_seconds() return zero.
+            last_frame_time = frame_now;
+            return;
+        }
 
         {
         ImGui_ImplDX11_NewFrame();
@@ -971,9 +976,13 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
         else {
             const double idle = (double)ui_sleep_ms() / 1000.0;
             const double since_start = std::chrono::duration<double>(loop_now - last_frame_time).count();
-            const double cadence = UiFrame::interaction_interval;
-            const double wait = UiFrame::wait_seconds(since_start, 0.0, cadence, idle,
-                true);
+            const bool interacting = g_live_resize
+                || (loop_now - last_input_time) < interaction_tail;
+            const bool active = interacting || ui_animating() || g_app.redraw_requested.load();
+            const double interval = interacting ? UiFrame::interaction_interval
+                                                : UiFrame::animation_interval;
+            const double wait = UiFrame::wait_seconds(since_start, 0.0, interval, idle,
+                active);
             timeout = (DWORD)std::ceil(wait * 1000.0);
         }
 

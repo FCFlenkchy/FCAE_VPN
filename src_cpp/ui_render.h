@@ -1153,6 +1153,7 @@ bool ui_connection_error_pending();
 const char* ui_connection_error_message();
 void ui_dismiss_connection_error();
 bool ui_should_render(bool interacting);
+bool ui_animating();
 void ui_autosave_tick();
 
 void ui_update_channel_changed();

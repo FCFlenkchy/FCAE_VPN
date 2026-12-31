@@ -490,8 +490,10 @@ int main(int argc, char** argv) {
         bool interacting = (t_before - last_event_time) < interaction_tail;
 
         const double idle = (double)ui_sleep_ms() / 1000.0;
+        const bool active = interacting || ui_animating() || g_app.redraw_requested.load();
+        const double interval = interacting ? min_frame_interval : UiFrame::animation_interval;
         const double timeout = hidden ? 1.0 : UiFrame::wait_seconds(t_before, last_frame_time,
-            min_frame_interval, idle, true);
+            interval, idle, active);
         if (timeout > 0.0) glfwWaitEventsTimeout(timeout);
         else glfwPollEvents();
 
@@ -501,9 +503,10 @@ int main(int argc, char** argv) {
 #endif
 
         const double t = glfwGetTime();
-        // An early wake indicates input or a window event.
-        if ((timeout > 0.0 && t - t_before < timeout - 0.001) || GImGui->InputEventsQueue.Size != 0)
-            last_event_time = t;
+        // Only real input events earn the 60 FPS interaction tail. A worker
+        // thread waking the loop with glfwPostEmptyEvent() must paint its one
+        // changed frame and go straight back to sleep.
+        if (GImGui->InputEventsQueue.Size != 0) last_event_time = t;
         interacting = (t - last_event_time) < interaction_tail;
 
         hidden = window_hidden(window);
@@ -527,7 +530,12 @@ int main(int argc, char** argv) {
             continue;
         }
 
-        if (!ui_should_render(interacting)) continue;
+        if (!ui_should_render(interacting)) {
+            // Count the skipped check as this cadence slot so the next wait is
+            // a normal frame budget instead of a zero-timeout spin.
+            last_frame_time = now;
+            continue;
+        }
 
         last_frame_time = now;
 

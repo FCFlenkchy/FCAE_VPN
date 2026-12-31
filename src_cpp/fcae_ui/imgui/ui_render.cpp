@@ -389,6 +389,38 @@ static bool sponsor_foreground_changed(uint64_t current, uint64_t previous) {
 static bool sponsor_background_changed(uint64_t current, uint64_t previous) {
     return ((current ^ previous) & ~kSponsorForegroundFrameMask) != 0;
 }
+
+// A picture uploaded once stays on the GPU: its CPU frame is released after
+// the upload and fetched or decoded again only if the view is recreated.
+struct UiImageTexture {
+    ImTextureID id = 0;
+    uint64_t key = 0;
+    int w = 0;
+    int h = 0;
+};
+static UiImageTexture s_sponsor_fg_image;
+static UiImageTexture s_sponsor_bg_image;
+
+static ImTextureID ui_cached_image_texture(UiImageTexture& cache, std::vector<uint8_t>& pixels,
+        int w, int h, uint64_t key, int slot, bool release_cpu) {
+    if (cache.id && cache.key == key && cache.w == w && cache.h == h) return cache.id;
+    if (w <= 0 || h <= 0 || key == 0 || pixels.empty()) return ImTextureID{};
+    const ImTextureID id = sponsor_texture_update(pixels.data(), w, h, key, slot);
+    if (id) {
+        cache.id = id;
+        cache.key = key;
+        cache.w = w;
+        cache.h = h;
+        if (release_cpu) std::vector<uint8_t>().swap(pixels);
+    }
+    return id;
+}
+
+static bool ui_sponsor_frame_resident(const UiImageTexture& cache, uint64_t generation,
+                                      int w, int h, uint64_t frame_mask) {
+    const uint64_t key = generation & ~frame_mask;
+    return cache.id && key != 0 && cache.key == key && cache.w == w && cache.h == h;
+}
 UiSponsorSnapshot ui_sponsor_snapshot() {
     return {s_sponsor, s_sponsor_rgba.empty() ? nullptr : s_sponsor_rgba.data(),
             s_sponsor_background_rgba.empty() ? nullptr : s_sponsor_background_rgba.data(),
@@ -587,19 +619,29 @@ static void poll_sponsor() {
     }
     bool media_copied = false;
     if (!card_available) {
-        s_sponsor_rgba.clear();
-        s_sponsor_background_rgba.clear();
+        std::vector<uint8_t>{}.swap(s_sponsor_rgba);
+        std::vector<uint8_t>{}.swap(s_sponsor_background_rgba);
         s_sponsor_loaded_foreground_generation = 0;
         s_sponsor_loaded_background_generation = 0;
+        s_sponsor_fg_image = {};
+        s_sponsor_bg_image = {};
     } else {
+        // An already uploaded frame needs no CPU copy; only a new generation
+        // or shape fetches pixels again.
+        const bool fg_resident = ui_sponsor_frame_resident(s_sponsor_fg_image,
+            s_sponsor_loaded_foreground_generation, (int)s_sponsor.width, (int)s_sponsor.height,
+            kSponsorBackgroundFrameMask);
+        const bool bg_resident = ui_sponsor_frame_resident(s_sponsor_bg_image,
+            s_sponsor_loaded_background_generation, (int)s_sponsor.background_width,
+            (int)s_sponsor.background_height, kSponsorForegroundFrameMask);
         const bool foreground_changed = sponsor_foreground_changed(
             info.generation, s_sponsor_loaded_foreground_generation)
             || foreground_shape_changed
-            || (info.rgba_size != 0 && s_sponsor_rgba.empty());
+            || (info.rgba_size != 0 && s_sponsor_rgba.empty() && !fg_resident);
         const bool background_changed = sponsor_background_changed(
             info.generation, s_sponsor_loaded_background_generation)
             || background_shape_changed
-            || (info.background_rgba_size != 0 && s_sponsor_background_rgba.empty());
+            || (info.background_rgba_size != 0 && s_sponsor_background_rgba.empty() && !bg_resident);
         if (foreground_changed) {
             try {
                 s_sponsor_rgba.resize(info.rgba_size);
@@ -740,11 +782,30 @@ static void draw_sponsor_text(const SponsorText& t, const ImVec2& origin, const 
 static uint64_t s_frame_log_revision = 0;
 static bool s_log_scroll_pending = false;
 
-// All visible UI hosts target 60 FPS, including idle and animations.
+// Interactive frames target 60 FPS. Idle animations are paced at 30 FPS
+// (documented in ui_sleep_ms), and a completely idle window sleeps until a
+// worker wakes it or the 1 Hz telemetry poll sees a change.
 static constexpr unsigned kUiFrameIntervalMs = 17;
+static constexpr unsigned kUiAnimFrameMs = 33;
+static constexpr unsigned kUiIdleSleepMs = 1000;
+static constexpr unsigned kUiCaretSleepMs = 500;
+static constexpr double kUiAnimFrameInterval = 0.033;
 
 // UI state that keeps needing frames on its own.
 static bool s_busy_anim = false;      // connect/scan spinner is on screen
+// True when the last painted frame asked for another one from inside the UI
+// (easing, spinner, caret, page fade). Worker-thread requests leave this false
+// so they paint immediately instead of waiting for the animation cadence.
+static std::atomic<bool> s_anim_frame_requested{false};
+static std::atomic<bool> s_frame_painting{false};
+static std::atomic<bool> s_anim_requested_this_frame{false};
+static double s_last_paint_at = 0.0;
+static bool s_text_input_active = false;
+static double s_next_caret_frame_at = 0.0;
+static uint64_t s_idle_signature = 0;
+static bool s_idle_signature_valid = false;
+static bool s_live_exit_loading = false;
+static bool ui_update_gate_tick(double now);
 
 // The native runtime and config are initialized off the render thread. The UI
 // never enters an FFI-backed code path until the release-store publishes all
@@ -1069,6 +1130,14 @@ static void ui_poll_telemetry(double now) {
 /// visible flicker -- instead of on the next frame. `windows.h` is included at
 /// the top of this file on Windows, so the stored handle is cast back to HWND.
 void ui_request_redraw() {
+    // A request raised while a frame is being built belongs to that frame's
+    // animation loop. Record it for the host cadence and let the painted frame
+    // decide when the next one is due; do not queue a second wake from it.
+    if (s_frame_painting.load(std::memory_order_relaxed)) {
+        s_anim_requested_this_frame.store(true, std::memory_order_relaxed);
+        g_app.redraw_requested.store(true);
+        return;
+    }
 #if defined(ANDROID)
     if (!g_app.redraw_requested.exchange(true)) android_ui_wake();
 #else
@@ -1141,6 +1210,10 @@ void ui_set_window_handle(void* window) {
     s_ui_window.store(reinterpret_cast<uintptr_t>(window));
 }
 
+static void background_forget_pixels();
+static void mountain_forget_pixels();
+static void firefox_captcha_forget_pixels();
+
 // Visibility transitions are delivered on the UI/render thread. The sponsor
 // service owns its media independently; these vectors are only UI copies.
 void ui_set_window_visible(bool visible) {
@@ -1148,13 +1221,19 @@ void ui_set_window_visible(bool visible) {
     fcae_sponsor_set_ui_active(visible);
     s_sponsor_ui_active_sent = visible ? 1 : 0;
     if (!visible) {
-        // Release regenerable CPU-side frames without stopping a live session
-        // or discarding editor/account state. poll_sponsor copies the current
-        // frames again when the UI becomes visible.
+        // Release every regenerable CPU-side frame without stopping a live
+        // session or discarding editor/account state: sponsor media, the
+        // decoded wallpaper and the Firefox CAPTCHA are decoded again when
+        // the window returns (poll_sponsor copies the current frames again).
         std::vector<uint8_t>{}.swap(s_sponsor_rgba);
         std::vector<uint8_t>{}.swap(s_sponsor_background_rgba);
         s_sponsor_loaded_foreground_generation = 0;
         s_sponsor_loaded_background_generation = 0;
+        s_sponsor_fg_image = {};
+        s_sponsor_bg_image = {};
+        background_forget_pixels();
+        mountain_forget_pixels();
+        firefox_captcha_forget_pixels();
     }
 }
 
@@ -1237,6 +1316,8 @@ void ui_autosave_tick() {
     }
 }
 
+static uint64_t ui_live_state_signature();
+
 bool ui_should_render(bool interacting) {
     const double now = ui_now_seconds();
 
@@ -1249,41 +1330,126 @@ bool ui_should_render(bool interacting) {
     autosave_config(now);
 
     // Telemetry and locally animated sponsor frames change without input.
+    // Polls are paced here as well as inside the frame, because an idle window
+    // now checks this gate once a second instead of sixty times a second.
     ui_poll_telemetry(now);
     ui_drain_connection_error();
     expire_save_status(now);
     expire_core_import_status(now);
-    poll_sponsor();
-    firefox_poll_captcha();
-    firefox_poll_job();
-    firefox_poll_background();
+    {
+        static double s_next_sponsor_poll = 0.0;
+        if (now >= s_next_sponsor_poll) {
+            poll_sponsor();
+            const bool sponsor_moving = s_sponsor.available && s_sponsor.animated
+                && s_ui_window_visible.load() && fcae_paint::AnimationsEnabled();
+            s_next_sponsor_poll = now + (sponsor_moving ? (1.0 / 30.0) : 1.0);
+        }
+    }
+    {
+        static double s_next_firefox_poll = 0.0;
+        if (now >= s_next_firefox_poll) {
+            s_next_firefox_poll = now + (firefox_requests_working() ? 0.1 : 1.0);
+            firefox_poll_captcha();
+            firefox_poll_job();
+            firefox_poll_background();
+        }
+    }
     firefox_expire_status(now);
     firefox_refresh_usage(now);
+    ui_update_gate_tick(now);
+    if (s_runtime_init.load(std::memory_order_acquire) == RuntimeInitState::Ready) {
+        ui_sync_core_test_results();
+        ui_auto_route_tick();
+    }
     s_tun_paused = ui_tun_paused();
     {
         std::lock_guard<std::mutex> lock(g_app.logs_mutex);
         s_frame_log_revision = g_app.logs_revision;
     }
 
-    // A redraw request is only cleared once a frame is really painted, so it
-    // cannot be lost while the window is minimized.
-    if (g_app.redraw_requested.load() || s_log_scroll_pending ||
-        (g_app.save_status[0] && s_save_status_painted_revision != s_save_status_revision)) return true;
-
     // The user is interacting: paint every frame the caller offers (hover,
     // drag, typing, scroll). The platform limits the frame rate.
     if (interacting) return true;
 
-    // Spinner/connect animation is running: it moves on its own.
-    if (s_busy_anim) return true;
+    // A redraw request is only cleared once a frame is really painted, so it
+    // cannot be lost while the window is minimized. Requests raised inside the
+    // last painted frame are animations: they run at the 30 FPS animation
+    // cadence, while requests from worker threads paint immediately.
+    const bool save_pending = g_app.save_status[0]
+        && s_save_status_painted_revision != s_save_status_revision;
+    const bool explicit_request = g_app.redraw_requested.load() || s_log_scroll_pending || save_pending;
+    const double since_paint = now - s_last_paint_at;
+    if (explicit_request) {
+        if (!save_pending && !s_log_scroll_pending
+            && s_anim_frame_requested.load(std::memory_order_relaxed)
+            && since_paint < kUiAnimFrameInterval) {
+            return false;
+        }
+        return true;
+    }
 
-    // Keep processing ImGui even when app content is unchanged: deferred
-    // input, caret, hover and animations all share the same 60 FPS cadence.
-    return true;
+    // Spinner/connect animation is running: it moves on its own.
+    if (s_busy_anim && fcae_paint::AnimationsEnabled()) {
+        if (since_paint < kUiAnimFrameInterval) return false;
+        return true;
+    }
+
+    // A focused text field still needs the caret blink while nothing else
+    // changes; twice a second is enough to toggle it and costs no frames.
+    if (s_text_input_active) {
+        if (now >= s_next_caret_frame_at) {
+            s_next_caret_frame_at = now + 0.5;
+            return true;
+        }
+        return false;
+    }
+
+    // Everything else is asleep until the cheap live-state fingerprint moves:
+    // telemetry, logs, sponsor metadata/frames, Firefox state, config edits or
+    // update state. A worker request still wakes the loop directly.
+    const uint64_t signature = ui_live_state_signature();
+    if (s_live_exit_loading && fcae_paint::AnimationsEnabled()) {
+        if (since_paint < kUiAnimFrameInterval) return false;
+        return true;
+    }
+    if (!s_idle_signature_valid || signature != s_idle_signature) {
+        s_idle_signature = signature;
+        s_idle_signature_valid = true;
+        return true;
+    }
+    return false;
+}
+
+bool ui_animating() {
+    if (!fcae_paint::AnimationsEnabled()) return false;
+    const bool sponsor_moving = s_sponsor.available && s_sponsor.animated
+        && s_ui_window_visible.load();
+    return s_busy_anim || s_anim_frame_requested.load(std::memory_order_relaxed)
+        || s_live_exit_loading || sponsor_moving;
+}
+
+// How often an otherwise idle window has to check on its own: faster while a
+// background operation is reporting progress, once a second at rest.
+static unsigned ui_poll_interval_ms() {
+    const double now = ui_now_seconds();
+    const FcaeState shown = g_app.telem.state;
+    const bool arriving = shown == FCAE_STATE_PROVISIONING || shown == FCAE_STATE_SCANNING
+                       || shown == FCAE_STATE_CONNECTING || shown == FCAE_STATE_RECONNECTING;
+    const bool measuring = shown == FCAE_STATE_CONNECTED && g_app.telem.rtt_ms == 0
+                        && g_app.telem.uptime_secs < 10;
+    const bool commanded = now < s_telemetry_soon_until || g_app.start_busy.load();
+    if (arriving || measuring || commanded || firefox_requests_working()
+            || s_update_in_progress || fcae_core_test::busy()
+            || ui_auto_route_active()) {
+        return 100;
+    }
+    return kUiIdleSleepMs;
 }
 
 unsigned ui_sleep_ms() {
-    return kUiFrameIntervalMs;
+    if (s_text_input_active) return kUiCaretSleepMs;
+    if (ui_animating()) return kUiAnimFrameMs;
+    return ui_poll_interval_ms();
 }
 
 void ui_note_frame_drawn() {
@@ -2475,7 +2641,7 @@ static bool round_icon_button(const char* id, UiIcon icon, bool toggled, const c
     const bool hovered = ImGui::IsItemHovered();
     const bool held = ImGui::IsItemActive();
     if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-    UiText::ItemTooltip("%s", tooltip);
+    if (tooltip && *tooltip) UiText::ItemTooltip("%s", tooltip);
 
     const float cx = pos.x + kIconButtonSize * 0.5f;
     const float cy = pos.y + kIconButtonSize * 0.5f;
@@ -2853,7 +3019,7 @@ static constexpr size_t kMaxBackgroundFile = 64u * 1024u * 1024u;
 // The longer side a picture is drawn from. A window is rarely wider, and a
 // phone photo is several times this.
 #if defined(ANDROID) || defined(FCAE_IOS)
-static constexpr uint32_t kBackgroundMaxSide = 2048;
+static constexpr uint32_t kBackgroundMaxSide = 1600;
 #else
 static constexpr uint32_t kBackgroundMaxSide = 2560;
 #endif
@@ -2913,6 +3079,7 @@ struct CustomBackground {
     int w = 0;
     int h = 0;
     uint64_t generation = 1;
+    bool tried = false;
 };
 static CustomBackground s_custom_background;
 
@@ -2921,15 +3088,18 @@ static void background_forget_pixels() {
     s_custom_background.name.clear();
     std::vector<uint8_t>().swap(s_custom_background.rgba);
     s_custom_background.w = s_custom_background.h = 0;
+    s_custom_background.tried = false;
 }
 
 /// Decode the chosen picture when the choice changed. A picture that cannot be
 /// read is tried once, not on every frame.
 static bool background_load_pixels() {
     CustomBackground& bg = s_custom_background;
-    if (bg.name == g_app.background_image) return !bg.rgba.empty();
+    // A selection that could not be read is tried once, not on every frame.
+    if (bg.name == g_app.background_image && bg.tried) return !bg.rgba.empty();
     background_forget_pixels();
     bg.name = g_app.background_image;
+    bg.tried = true;
     std::vector<uint8_t> bytes;
     if (background_read_file(join_path(background_dir(), bg.name.c_str()), bytes)) {
         uint32_t w = 0, h = 0;
@@ -3440,6 +3610,18 @@ static bool draw_background_picture(const ImGuiIO& io, const std::vector<uint8_t
     return true;
 }
 
+static std::vector<uint8_t> s_mountain_rgba;
+static int s_mountain_w = 0;
+static int s_mountain_h = 0;
+static bool s_mountain_tried = false;
+
+/// The built-in picture is decoded again on return after a hide/suspend.
+static void mountain_forget_pixels() {
+    std::vector<uint8_t>().swap(s_mountain_rgba);
+    s_mountain_tried = false;
+    s_mountain_w = s_mountain_h = 0;
+}
+
 /// Draw the background the setting names: the built-in picture, one the user
 /// added, or nothing. Returns whether a picture is behind the window.
 static bool draw_mountain_background(const ImGuiIO& io) {
@@ -3456,10 +3638,6 @@ static bool draw_mountain_background(const ImGuiIO& io) {
         if (!s_custom_background.name.empty()) background_forget_pixels();
         if (strcmp(g_app.background_mode, "none") == 0) return false;
     }
-    static std::vector<uint8_t> s_mountain_rgba;
-    static int s_mountain_w = 0;
-    static int s_mountain_h = 0;
-    static bool s_mountain_tried = false;
     if (!s_mountain_tried) {
         s_mountain_tried = true;
         uint32_t w = 0, h = 0;
@@ -3533,17 +3711,31 @@ void ui_frame() {
     // Consume the request before drawing so a request arriving during this
     // frame (including initialization completing) remains pending.
     g_app.redraw_requested.exchange(false);
+    s_anim_requested_this_frame.store(false, std::memory_order_relaxed);
+    s_frame_painting.store(true, std::memory_order_relaxed);
+    const auto finish_paint = [&]() {
+        const double painted_at = ui_now_seconds();
+        s_text_input_active = ImGui::GetIO().WantTextInput;
+        s_next_caret_frame_at = painted_at + 0.5;
+        s_last_paint_at = painted_at;
+        s_anim_frame_requested.store(
+            s_anim_requested_this_frame.load(std::memory_order_relaxed),
+            std::memory_order_relaxed);
+        s_frame_painting.store(false, std::memory_order_relaxed);
+    };
 
     const RuntimeInitState init = s_runtime_init.load(std::memory_order_acquire);
     if (!s_config_loaded.load()) {
         // Settings parse only: this phase lasts a frame or two.
         render_startup_shell(false);
         s_busy_anim = false;
+        finish_paint();
         return;
     }
     if (init == RuntimeInitState::Failed) {
         render_startup_shell(true);
         s_busy_anim = false;
+        finish_paint();
         return;
     }
 
@@ -3586,6 +3778,7 @@ void ui_frame() {
                || st == FCAE_STATE_CONNECTING
                || st == FCAE_STATE_RECONNECTING;
 
+    finish_paint();
     ui_note_frame_drawn();
 }
 
@@ -4481,14 +4674,25 @@ static std::vector<uint8_t> s_firefox_captcha_rgba;
 static uint32_t s_firefox_captcha_width = 0;
 static uint32_t s_firefox_captcha_height = 0;
 static bool s_firefox_captcha_embedded = false;
+static UiImageTexture s_firefox_captcha_image;
+
+// Released when the window hides; the core keeps the pending CAPTCHA and the
+// next poll copies its pixels again.
+static void firefox_captcha_forget_pixels() {
+    std::vector<uint8_t>{}.swap(s_firefox_captcha_rgba);
+    s_firefox_captcha_width = s_firefox_captcha_height = 0;
+    s_firefox_captcha_image = {};
+    g_app.firefox_captcha_id = 0;
+}
 
 static void firefox_poll_captcha() {
     const uint64_t id = fcae_firefox_captcha_pending();
     if (id == g_app.firefox_captcha_id) return;
     g_app.firefox_captcha_id = id;
     g_app.firefox_captcha_answer[0] = 0;
-    s_firefox_captcha_rgba.clear();
+    std::vector<uint8_t>{}.swap(s_firefox_captcha_rgba);
     s_firefox_captcha_width = s_firefox_captcha_height = 0;
+    s_firefox_captcha_image = {};
     if (id) {
         uint32_t width = 0, height = 0;
         const uint32_t size = fcae_firefox_captcha_rgba(id, nullptr, 0, &width, &height);
@@ -4511,20 +4715,104 @@ static void firefox_poll_captcha() {
     g_app.redraw_requested.store(true);
 }
 
+// Everything that can change the painted UI without a redraw request. The
+// gate samples this once per idle wake-up; only a different value wakes ImGui.
+static uint64_t ui_live_state_signature() {
+    uint64_t h = config_signature(true);
+    {
+        std::lock_guard<std::mutex> lock(g_app.logs_mutex);
+        h = fnv_value(h, g_app.logs_revision);
+    }
+    const FcaeTelemetry& t = g_app.telem;
+    h = fnv_value(h, t.state);
+    h = fnv_value(h, t.backend);
+    h = fnv_value(h, t.active_mode);
+    h = fnv_value(h, t.lan_enabled);
+    h = fnv_value(h, t.rtt_ms);
+    h = fnv_value(h, t.rx_bytes_sec);
+    h = fnv_value(h, t.tx_bytes_sec);
+    h = fnv_value(h, t.total_rx);
+    h = fnv_value(h, t.total_tx);
+    h = fnv_value(h, t.uptime_secs);
+    h = fnv_value(h, t.reconnect_count);
+    h = fnv_cstr(h, t.connected_peer);
+    h = fnv_cstr(h, t.lan_ip);
+    h = fnv_cstr(h, t.status_message);
+    h = fnv_cstr(h, t.last_error);
+    h = fnv_value(h, s_tun_paused);
+
+    h = fnv_value(h, s_sponsor.available);
+    h = fnv_value(h, s_sponsor.animated);
+    h = fnv_value(h, s_sponsor.generation);
+    h = fnv_value(h, s_sponsor.width);
+    h = fnv_value(h, s_sponsor.height);
+    h = fnv_value(h, s_sponsor.background_width);
+    h = fnv_value(h, s_sponsor.background_height);
+    h = fnv_cstr(h, s_sponsor.title);
+    h = fnv_cstr(h, s_sponsor.message);
+    h = fnv_cstr(h, s_sponsor.destination_url);
+    h = fnv_value(h, s_sponsor_loaded_foreground_generation);
+    h = fnv_value(h, s_sponsor_loaded_background_generation);
+    h = fnv_value(h, (uint64_t)s_sponsor_rgba.size());
+    h = fnv_value(h, (uint64_t)s_sponsor_background_rgba.size());
+    h = fnv_value(h, (uint64_t)(s_sponsor_fg_image.id != 0));
+    h = fnv_value(h, (uint64_t)(s_sponsor_bg_image.id != 0));
+
+    h = fnv_cstr(h, g_app.firefox_status);
+    h = fnv_value(h, g_app.firefox_captcha_id);
+    h = fnv_value(h, s_firefox_captcha_width);
+    h = fnv_value(h, s_firefox_captcha_height);
+    h = fnv_value(h, s_firefox_has_locations);
+    h = fnv_value(h, (int)s_firefox_location_options.size());
+    for (const auto& option : s_firefox_location_options) {
+        h = fnv_cstr(h, option.value.c_str());
+        h = fnv_cstr(h, option.label.c_str());
+    }
+    h = fnv_value(h, s_firefox_accounts_loaded);
+    h = fnv_value(h, (int)s_firefox_account_options.size());
+    for (const auto& account : s_firefox_account_options) {
+        h = fnv_cstr(h, account.id.c_str());
+        h = fnv_cstr(h, account.email.c_str());
+        h = fnv_cstr(h, account.monthly_usage.c_str());
+        h = fnv_value(h, account.usage_exhausted);
+    }
+
+    h = fnv_cstr(h, s_update_status);
+    h = fnv_cstr(h, s_update_latest);
+    h = fnv_cstr(h, s_update_date);
+    h = fnv_cstr(h, s_update_notes);
+    h = fnv_cstr(h, s_update_dl_url);
+    h = fnv_value(h, s_update_error_kind);
+    h = fnv_value(h, s_update_in_progress);
+
+    uint64_t exit_generation = 0;
+    uint32_t exit_state = FCAE_EXIT_IP_DISCONNECTED;
+    char ip4[46] = {}, ip6[46] = {}, country[4] = {};
+    if (fcae_poll_exit_ip(&exit_generation, &exit_state, g_app.show_disconnected_real_ip,
+            ip4, sizeof(ip4), ip6, sizeof(ip6), country, sizeof(country)) != FCAE_OK) {
+        exit_state = FCAE_EXIT_IP_FAILED;
+    }
+    h = fnv_value(h, exit_generation);
+    h = fnv_value(h, exit_state);
+    h = fnv_cstr(h, ip4);
+    h = fnv_cstr(h, ip6);
+    h = fnv_cstr(h, country);
+    s_live_exit_loading = exit_state == FCAE_EXIT_IP_LOADING;
+    return h;
+}
+
 static void render_firefox_captcha_content() {
     if (!g_app.firefox_captcha_id) return;
     ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.3f, 1.0f), "Firefox account CAPTCHA");
-    if (!s_firefox_captcha_rgba.empty()) {
-        const ImTextureID texture = sponsor_texture_update(s_firefox_captcha_rgba.data(),
-            (int)s_firefox_captcha_width, (int)s_firefox_captcha_height, g_app.firefox_captcha_id, 2);
-        if (texture) {
-            const float scale = std::min(1.0f, std::min(
-                std::max(1.0f, ImGui::GetContentRegionAvail().x) / s_firefox_captcha_width,
-                220.0f / s_firefox_captcha_height));
-            ImGui::Image(texture, ImVec2(s_firefox_captcha_width * scale, s_firefox_captcha_height * scale));
-        } else {
-            ImGui::TextWrapped("Could not display the CAPTCHA image.");
-        }
+    const ImTextureID texture = ui_cached_image_texture(s_firefox_captcha_image, s_firefox_captcha_rgba,
+        (int)s_firefox_captcha_width, (int)s_firefox_captcha_height, g_app.firefox_captcha_id, 2, true);
+    if (texture) {
+        const float scale = std::min(1.0f, std::min(
+            std::max(1.0f, ImGui::GetContentRegionAvail().x) / s_firefox_captcha_width,
+            220.0f / s_firefox_captcha_height));
+        ImGui::Image(texture, ImVec2(s_firefox_captcha_width * scale, s_firefox_captcha_height * scale));
+    } else if (!s_firefox_captcha_rgba.empty()) {
+        ImGui::TextWrapped("Could not display the CAPTCHA image.");
     } else {
         ImGui::TextWrapped("The CAPTCHA image is unavailable or uses an unsupported format.");
     }
@@ -8180,6 +8468,35 @@ static float aurora_ease(ImGuiID id, float target, float speed = 16.0f) {
     return v;
 }
 
+// Opening progress 0..1 for a centred popup: a short ease-out slide and fade,
+// parked in ImGui's per-window state. Animations off snaps it open.
+static float ui_popup_reveal(ImGuiID id, bool open) {
+    ImGuiStorage* const storage = ImGui::GetStateStorage();
+    if (!open) {
+        storage->SetFloat(id, 0.0f);
+        return 1.0f;
+    }
+    if (!fcae_paint::AnimationsEnabled()) {
+        storage->SetFloat(id, 1.0f);
+        return 1.0f;
+    }
+    const float dt = std::clamp(ImGui::GetIO().DeltaTime, 0.0f, 0.05f);
+    const float t = std::min(1.0f, storage->GetFloat(id, 0.0f) + dt / 0.16f);
+    storage->SetFloat(id, t);
+    if (t < 1.0f) ui_request_redraw();
+    return t;
+}
+
+static float ui_reveal_ease(float t) {
+    const float inv = 1.0f - std::clamp(t, 0.0f, 1.0f);
+    return 1.0f - inv * inv * inv;
+}
+
+static ImU32 ui_fade_color(ImU32 col, float alpha) {
+    const int a = (int)std::lround(((col >> IM_COL32_A_SHIFT) & 0xFF) * std::clamp(alpha, 0.0f, 1.0f));
+    return (col & ~IM_COL32_A_MASK) | ((ImU32)a << IM_COL32_A_SHIFT);
+}
+
 static void aurora_draw_switch(ImDrawList* draw, const ImVec2& center_right, bool on, float anim,
                                float hover, float q) {
     const float w = 50.0f * q;
@@ -8725,19 +9042,14 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
                  14.0f * q, 10.5f * q);
 
     // --- the four live figures -------------------------------------------
-    static double anim_rx = 0.0, anim_tx = 0.0;
-    static float anim_ping = 0.0f;
-    static bool anim_ping_valid = false;
+    // Telemetry publishes rates measured over its own one-second window, so the
+    // reading is shown exactly as reported: no extra exponential smoothing can
+    // leave the previous value on screen after the tunnel has changed.
     static float tile_hover[4] = {};
     const float dt = std::clamp(ImGui::GetIO().DeltaTime, 0.001f, 0.1f);
-    const float rate_blend = animations ? (1.0f - std::exp(-dt * 6.0f)) : 1.0f;
-    anim_rx += ((double)telem.rx_bytes_sec - anim_rx) * rate_blend;
-    anim_tx += ((double)telem.tx_bytes_sec - anim_tx) * rate_blend;
-    if (anim_rx < 0.5) anim_rx = 0.0;
-    if (anim_tx < 0.5) anim_tx = 0.0;
     char dl_fmt[32], ul_fmt[32];
-    fmt_rate(dl_fmt, sizeof(dl_fmt), (uint64_t)std::llround(anim_rx));
-    fmt_rate(ul_fmt, sizeof(ul_fmt), (uint64_t)std::llround(anim_tx));
+    fmt_rate(dl_fmt, sizeof(dl_fmt), telem.rx_bytes_sec);
+    fmt_rate(ul_fmt, sizeof(ul_fmt), telem.tx_bytes_sec);
     char dl_total_qty[32], ul_total_qty[32], dl_total[48], ul_total[48];
     fmt_bytes(dl_total_qty, sizeof(dl_total_qty), telem.total_rx);
     fmt_bytes(ul_total_qty, sizeof(ul_total_qty), telem.total_tx);
@@ -8766,19 +9078,11 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
     char ping_value[16] = "--";
     char ping_unit[8] = "";
     if (rtt_failed) {
-        anim_ping_valid = false;
         snprintf(ping_value, sizeof(ping_value), "-1");
         snprintf(ping_unit, sizeof(ping_unit), "ms");
     } else if (rtt_live) {
-        if (!anim_ping_valid) { anim_ping = (float)telem.rtt_ms; anim_ping_valid = true; }
-        else if (animations) anim_ping += ((float)telem.rtt_ms - anim_ping) * (1.0f - std::exp(-dt * 9.0f));
-        else anim_ping = (float)telem.rtt_ms;
-        const unsigned shown = (unsigned)std::max(1L, std::lround(anim_ping));
-        snprintf(ping_value, sizeof(ping_value), "%u", shown);
+        snprintf(ping_value, sizeof(ping_value), "%u", std::max(1u, telem.rtt_ms));
         snprintf(ping_unit, sizeof(ping_unit), "ms");
-    } else {
-        anim_ping_valid = false;
-        anim_ping = 0.0f;
     }
 
     char uptime_value[48] = "--";
@@ -8849,6 +9153,7 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
         if (animations) {
             hover += (hover_target - hover) * (1.0f - std::exp(-dt * 15.0f));
             if (std::fabs(hover_target - hover) < 0.002f) hover = hover_target;
+            else ui_request_redraw();
         } else {
             hover = hover_target;
         }
@@ -8976,7 +9281,7 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
     // address block, so it can never crowd the capsules. While the lookup
     // runs, an arc sweeps around it (static when motion is off).
     ImGui::SetCursorScreenPos(ImVec2(refresh_x, refresh_y));
-    if (round_icon_button("##exit_ip_refresh", UiIcon::Refresh, false, "Refresh exit IP",
+    if (round_icon_button("##exit_ip_refresh", UiIcon::Refresh, false, "",
                           refresh_size, card_fill))
         (void)fcae_refresh_exit_ip();
     if (exit_ip_state == FCAE_EXIT_IP_LOADING) {
@@ -9096,7 +9401,6 @@ static void render_home_summary(const ImVec2& sponsor_origin, float sponsor_widt
             const bool link_hovered = ImGui::IsItemHovered();
             const bool link_focused = ImGui::IsItemFocused() && ImGui::GetIO().NavVisible;
             if (link_hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-            UiText::ItemTooltip("Read the sponsor policy and become a sponsor");
             const float link_h = aurora_ease(ImGui::GetID("##sponsor_become") ^ 0x5F3A9C21u,
                                              link_hovered ? 1.0f : 0.0f, 18.0f);
             const ImU32 lc = IM_COL32(140, 203, 255, (int)std::lround(196.0f + 59.0f * link_h));
@@ -9114,7 +9418,7 @@ static void render_home_summary(const ImVec2& sponsor_origin, float sponsor_widt
         }
     }
     ImGui::SetCursorScreenPos(ImVec2(refresh_x, header_icon_y));
-    if (round_icon_button("##sponsor_refresh", UiIcon::Refresh, false, "Refresh sponsor manifest",
+    if (round_icon_button("##sponsor_refresh", UiIcon::Refresh, false, "",
                           header_icon, home_panel_fill(true))) {
         fcae_sponsor_refresh_manifest_now_async();
         ui_request_redraw();
@@ -9147,19 +9451,18 @@ static void render_home_summary(const ImVec2& sponsor_origin, float sponsor_widt
 
     ImTextureID texture = ImTextureID{};
     ImTextureID background_texture = ImTextureID{};
-    if (sponsor_has_content && !s_sponsor_rgba.empty() && s_sponsor.width > 0 && s_sponsor.height > 0
+    if (sponsor_has_content && s_sponsor.width > 0 && s_sponsor.height > 0
             && s_sponsor_loaded_foreground_generation != 0) {
-        texture = sponsor_texture_update(
-            s_sponsor_rgba.data(), (int)s_sponsor.width, (int)s_sponsor.height,
-            s_sponsor_loaded_foreground_generation & ~kSponsorBackgroundFrameMask, 0);
+        texture = ui_cached_image_texture(s_sponsor_fg_image, s_sponsor_rgba,
+            (int)s_sponsor.width, (int)s_sponsor.height,
+            s_sponsor_loaded_foreground_generation & ~kSponsorBackgroundFrameMask, 0, true);
     }
-    if (sponsor_has_content && !s_sponsor_background_rgba.empty() && s_sponsor.background_width > 0
+    if (sponsor_has_content && s_sponsor.background_width > 0
             && s_sponsor.background_height > 0
             && s_sponsor_loaded_background_generation != 0) {
-        background_texture = sponsor_texture_update(
-            s_sponsor_background_rgba.data(), (int)s_sponsor.background_width,
-            (int)s_sponsor.background_height,
-            s_sponsor_loaded_background_generation & ~kSponsorForegroundFrameMask, 1);
+        background_texture = ui_cached_image_texture(s_sponsor_bg_image, s_sponsor_background_rgba,
+            (int)s_sponsor.background_width, (int)s_sponsor.background_height,
+            s_sponsor_loaded_background_generation & ~kSponsorForegroundFrameMask, 1, true);
     }
     if (sponsor_has_content) {
         // The campaign's own surface colour goes over the shared glass in the
@@ -9357,6 +9660,37 @@ static UpdatePillState poll_update_pill()
     // automatic check; Available and Failed open their dialog once.
     observe_update_result(pill.state, info);
     return pill;
+}
+
+// Gate-side update poll. The header pill normally polls every painted frame,
+// but an idle window paints no frames; this keeps the check moving and wakes
+// the window when the pill or its dialogs change.
+static bool ui_update_gate_tick(double now) {
+    static double next_poll = 0.0;
+    static bool last_busy = false;
+    static uint64_t last_signature = 0;
+    static bool valid = false;
+    if (s_update_in_progress != last_busy) {
+        last_busy = s_update_in_progress;
+        next_poll = now;
+    }
+    if (now < next_poll) return false;
+    next_poll = now + (s_update_in_progress ? 0.25 : 1.0);
+    const UpdatePillState pill = poll_update_pill();
+    uint64_t h = fnv_value(1469598103934665603ull, pill.state);
+    h = fnv_cstr(h, pill.label);
+    h = fnv_cstr(h, s_update_status);
+    h = fnv_cstr(h, s_update_latest);
+    h = fnv_cstr(h, s_update_date);
+    h = fnv_cstr(h, s_update_notes);
+    h = fnv_cstr(h, s_update_dl_url);
+    h = fnv_cstr(h, s_update_raw_body);
+    h = fnv_value(h, s_update_error_kind);
+    h = fnv_value(h, s_update_in_progress);
+    if (valid && h == last_signature) return false;
+    last_signature = h;
+    valid = true;
+    return true;
 }
 
 static float update_pill_height(float q)
@@ -9565,8 +9899,6 @@ static void render_home_transport_card()
         ImGui::EndCombo();
     }
     if (combo_hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
-        UiText::Tooltip("Connection mode");
     ImGui::PopStyleVar();
     ImGui::PopStyleVar();
 
@@ -9683,8 +10015,6 @@ static float render_aurora_hero(const ImVec2& top_center, float q, const AuroraH
     const bool held = !st.disabled && ImGui::IsItemActive();
     const bool focused = ImGui::IsItemFocused() && ImGui::GetIO().NavVisible;
     if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-    UiText::ItemTooltip("%s", st.connected || st.busy ? "Disconnect"
-        : st.errored ? "Reset connection" : "Connect");
     const float hover = aurora_ease(conn_id ^ 0x51ED270Bu, hovered ? 1.0f : 0.0f, 16.0f);
     const float press = aurora_ease(conn_id ^ 0x2F1B4C6Du, held ? 1.0f : 0.0f, 22.0f);
     // Eased visuals: the disc morphs between the aurora gradient (idle) and
@@ -9922,7 +10252,6 @@ static float render_aurora_hero(const ImVec2& top_center, float q, const AuroraH
             s_held = ImGui::IsItemActive();
             s_focus = ImGui::IsItemFocused() && ImGui::GetIO().NavVisible;
             if (s_hover) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-            UiText::ItemTooltip("%s", st.tun_paused ? "Resume the tunnel" : "Pause the tunnel without closing the session");
             sh = aurora_ease(ImGui::GetID("##aurora_stop_tunnel") ^ 0x6C8E9CF5u,
                              s_hover ? 1.0f : 0.0f, 18.0f);
         }
@@ -10039,7 +10368,6 @@ static float render_home_exit_card(const ImVec2& pos, float width, float q, bool
     const bool r_hover = ImGui::IsItemHovered();
     const bool r_focus = ImGui::IsItemFocused() && ImGui::GetIO().NavVisible;
     if (r_hover) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-    UiText::ItemTooltip("Refresh exit IP");
     const ImVec2 rc(rmin.x + refresh_size * 0.5f, rmin.y + refresh_size * 0.5f);
     const float rh = aurora_ease(ImGui::GetID("##exit_ip_refresh") ^ 0x3C6EF372u,
                                  r_hover ? 1.0f : 0.0f, 18.0f);
@@ -10181,7 +10509,6 @@ static float render_home_exit_card(const ImVec2& pos, float width, float q, bool
 static float render_home_stats_strip(const ImVec2& pos, float width, float q,
                                      const FcaeTelemetry& telem, bool connected, bool wide) {
     ImDrawList* const draw = ImGui::GetWindowDrawList();
-    const bool animations = fcae_paint::AnimationsEnabled();
     const float label_size = (wide ? 12.0f : 11.0f) * q;
     const float value_size = (wide ? 30.0f : 20.0f) * q;
     const float unit_size = (wide ? 14.0f : 11.0f) * q;
@@ -10200,20 +10527,12 @@ static float render_home_stats_strip(const ImVec2& pos, float width, float q,
     const float radius = 33.0f * q;
     aurora_panel(card_min, card_max, radius, true);
 
-    // Values, smoothed exactly as before so the strip does not jitter.
-    static double anim_rx = 0.0, anim_tx = 0.0;
-    static float anim_ping = 0.0f;
-    static bool anim_ping_valid = false;
-    const float dt = std::clamp(ImGui::GetIO().DeltaTime, 0.001f, 0.1f);
-    const float rate_blend = animations ? (1.0f - std::exp(-dt * 6.0f)) : 1.0f;
-    anim_rx += ((double)telem.rx_bytes_sec - anim_rx) * rate_blend;
-    anim_tx += ((double)telem.tx_bytes_sec - anim_tx) * rate_blend;
-    if (!connected) { anim_rx = 0.0; anim_tx = 0.0; }
-    if (anim_rx < 0.5) anim_rx = 0.0;
-    if (anim_tx < 0.5) anim_tx = 0.0;
+    // Telemetry already reports a one-second rate window. Render that value
+    // directly so a speed change appears on the very next telemetry poll
+    // instead of lingering through an exponential tail.
     char dl_fmt[32], ul_fmt[32];
-    fmt_rate(dl_fmt, sizeof(dl_fmt), (uint64_t)std::llround(anim_rx));
-    fmt_rate(ul_fmt, sizeof(ul_fmt), (uint64_t)std::llround(anim_tx));
+    fmt_rate(dl_fmt, sizeof(dl_fmt), connected ? telem.rx_bytes_sec : 0ULL);
+    fmt_rate(ul_fmt, sizeof(ul_fmt), connected ? telem.tx_bytes_sec : 0ULL);
     // Totals are for this session only: they read zero while disconnected and
     // start again from zero on the next connect (the core also resets its
     // counters on Disconnected; zeroing here keeps stale samples hidden).
@@ -10241,19 +10560,11 @@ static float render_home_stats_strip(const ImVec2& pos, float width, float q,
     char ping_value[16] = "--";
     char ping_unit[8] = "";
     if (rtt_failed) {
-        anim_ping_valid = false;
         snprintf(ping_value, sizeof(ping_value), "-1");
         snprintf(ping_unit, sizeof(ping_unit), "ms");
     } else if (rtt_live) {
-        if (!anim_ping_valid) { anim_ping = (float)telem.rtt_ms; anim_ping_valid = true; }
-        else if (animations) anim_ping += ((float)telem.rtt_ms - anim_ping) * (1.0f - std::exp(-dt * 9.0f));
-        else anim_ping = (float)telem.rtt_ms;
-        const unsigned shown = (unsigned)std::max(1L, std::lround(anim_ping));
-        snprintf(ping_value, sizeof(ping_value), "%u", shown);
+        snprintf(ping_value, sizeof(ping_value), "%u", std::max(1u, telem.rtt_ms));
         snprintf(ping_unit, sizeof(ping_unit), "ms");
-    } else {
-        anim_ping_valid = false;
-        anim_ping = 0.0f;
     }
     char uptime_value[48] = "--";
     if (telem.state == FCAE_STATE_CONNECTED)
@@ -10430,8 +10741,6 @@ static float render_home_transport_row(const ImVec2& pos, float width, float q) 
     const bool mode_hover = ImGui::IsItemHovered();
     const bool mode_held = ImGui::IsItemActive();
     if (mode_hover) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
-        UiText::Tooltip("Connection mode");
     const float mh = aurora_ease(ImGui::GetID("##home_mode_pill") ^ 0xC2B2AE35u,
                                  mode_hover ? 1.0f : 0.0f, 18.0f);
     pill_bg(p4, p5, mh, mode_held ? 1.0f : 0.0f);
@@ -10440,18 +10749,146 @@ static float render_home_transport_row(const ImVec2& pos, float width, float q) 
         draw->AddRect(ImVec2(p4.x - 2.0f, p4.y - 2.0f), ImVec2(p5.x + 2.0f, p5.y + 2.0f),
                       IM_COL32(173, 220, 255, 210), radius + 2.0f, 0, 1.2f);
     if (mode_click) ImGui::OpenPopup("##home_mode_popup");
-    if (ImGui::BeginPopup("##home_mode_popup")) {
-        ImGui::SetNextItemWidth(mode_w);
-        const char* modes[] = { "PROXY", "TUN" };
-        for (int i = 0; i < 2; ++i) {
-            if (ImGui::Selectable(modes[i], (tun ? 1 : 0) == i) && (tun ? 1 : 0) != i) {
-                g_app.mode = i;
-                ui_save_config();
-                ui_request_redraw();
+    const ImGuiID mode_popup_id = ImGui::GetID("##home_mode_popup");
+    const bool mode_open = ImGui::IsPopupOpen("##home_mode_popup");
+    const float mode_reveal = ui_popup_reveal(mode_popup_id ^ 0x51ED270Bu, mode_open);
+    if (mode_open) {
+        const ImGuiViewport* const vp = ImGui::GetMainViewport();
+        const float menu_w = std::min(300.0f * q,
+            std::max(1.0f, vp->WorkSize.x - 24.0f * q));
+        const float menu_pad = 8.0f * q;
+        const float menu_head = 30.0f * q;
+        const float menu_row = 62.0f * q;
+        const float menu_gap = 4.0f * q;
+        const ImVec2 menu_size(menu_w,
+            menu_pad * 2.0f + menu_head + menu_row * 2.0f + menu_gap);
+        const float reveal = ui_reveal_ease(mode_reveal);
+        const ImVec2 center(vp->WorkPos.x + vp->WorkSize.x * 0.5f,
+                            vp->WorkPos.y + vp->WorkSize.y * 0.5f);
+        ImGui::SetNextWindowPos(
+            ImVec2(center.x, center.y + (1.0f - reveal) * 14.0f * q),
+            ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+        ImGui::SetNextWindowSize(menu_size, ImGuiCond_Always);
+        ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(0, 0, 0, 0));
+        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 0.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 0.0f);
+        const bool menu_visible = ImGui::BeginPopup("##home_mode_popup",
+            ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+        ImGui::PopStyleVar(4);
+        ImGui::PopStyleColor(2);
+        if (menu_visible) {
+            ImDrawList* const mdraw = ImGui::GetWindowDrawList();
+            const ImVec2 pmin = ImGui::GetWindowPos();
+            const ImVec2 pmax(pmin.x + menu_size.x, pmin.y + menu_size.y);
+            const float radius = 20.0f * q;
+            // Soft shadow in the same list, clipped to the work area so a tear
+            // never leaves a stray band on the page.
+            mdraw->PushClipRect(
+                ImVec2(pmin.x - 40.0f * q, pmin.y - 40.0f * q),
+                ImVec2(pmax.x + 40.0f * q, pmax.y + 40.0f * q), false);
+            for (int i = 3; i >= 1; --i) {
+                const float grow = (float)i * 5.0f * q;
+                mdraw->AddRectFilled(
+                    ImVec2(pmin.x - grow, pmin.y - grow + 6.0f * q),
+                    ImVec2(pmax.x + grow, pmax.y + grow + 8.0f * q),
+                    ui_fade_color(IM_COL32(0, 0, 0, 34 - i * 7), reveal),
+                    radius + grow);
             }
-            if ((tun ? 1 : 0) == i) ImGui::SetItemDefaultFocus();
+            mdraw->PopClipRect();
+            mdraw->AddRectFilled(pmin, pmax,
+                ui_fade_color(IM_COL32(12, 20, 36, 250), reveal), radius);
+            mdraw->AddLine(
+                ImVec2(pmin.x + radius, pmin.y + 1.2f),
+                ImVec2(pmax.x - radius, pmin.y + 1.2f),
+                ui_fade_color(IM_COL32(255, 255, 255, 34), reveal), 1.0f);
+            mdraw->AddRect(pmin, pmax,
+                ui_fade_color(IM_COL32(255, 255, 255, 46), reveal), radius, 0, 1.0f);
+            aurora_text(mdraw,
+                ImVec2(pmin.x + menu_pad + 12.0f * q, pmin.y + menu_pad + 4.0f * q),
+                ui_fade_color(IM_COL32(160, 184, 214, 235), reveal),
+                "Connection mode", 12.5f * q, true);
+            const int order[2] = { 1, 0 }; // TUN first, then PROXY
+            for (int i = 0; i < 2; ++i) {
+                const int opt = order[i];
+                const bool selected = (g_app.mode == opt);
+                const char* const title = opt == 1 ? "TUN" : "PROXY";
+                const char* const hint = opt == 1
+                    ? "System-wide tunnel for all traffic"
+                    : "Local proxy for apps that use one";
+                const ImVec2 rmin(pmin.x + menu_pad,
+                    pmin.y + menu_pad + menu_head + (menu_row + menu_gap) * (float)i);
+                const ImVec2 rmax(rmin.x + menu_w - menu_pad * 2.0f, rmin.y + menu_row);
+                ImGui::SetCursorScreenPos(rmin);
+                ImGui::PushID(opt);
+                const bool clicked = ImGui::InvisibleButton("##mode_choice",
+                    ImVec2(rmax.x - rmin.x, menu_row), ImGuiButtonFlags_EnableNav);
+                const bool rhover = ImGui::IsItemHovered();
+                const bool rfocus = ImGui::IsItemFocused();
+                const float hv = aurora_ease(mode_popup_id ^ (uint32_t)(0x9E3779B9u * (i + 1)),
+                                             rhover ? 1.0f : 0.0f, 18.0f);
+                if (rhover) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                const float row_radius = 14.0f * q;
+                const ImU32 row_fill = selected
+                    ? IM_COL32(94, 234, 212, 28 + (int)std::lround(22.0f * hv))
+                    : IM_COL32(255, 255, 255, 10 + (int)std::lround(16.0f * hv));
+                mdraw->AddRectFilled(rmin, rmax, ui_fade_color(row_fill, reveal), row_radius);
+                if (selected)
+                    mdraw->AddRect(rmin, rmax,
+                        ui_fade_color(IM_COL32(94, 234, 212, 110), reveal),
+                        row_radius, 0, 1.0f);
+                else if (rfocus && ImGui::GetIO().NavVisible)
+                    mdraw->AddRect(ImVec2(rmin.x - 2.0f, rmin.y - 2.0f),
+                        ImVec2(rmax.x + 2.0f, rmax.y + 2.0f),
+                        ui_fade_color(IM_COL32(173, 220, 255, 210), reveal),
+                        row_radius + 2.0f, 0, 1.2f);
+                const ImVec2 ic(rmin.x + 28.0f * q, rmin.y + menu_row * 0.5f);
+                const float icr = 17.0f * q;
+                mdraw->AddCircleFilled(ic, icr,
+                    ui_fade_color(selected ? IM_COL32(94, 234, 212, 56)
+                                           : IM_COL32(255, 255, 255, 20), reveal), 32);
+                if (selected)
+                    mdraw->AddCircle(ic, icr,
+                        ui_fade_color(IM_COL32(94, 234, 212, 150), reveal), 32, 1.0f);
+                const ImU32 glyph_col = selected ? IM_COL32(190, 246, 235, 255)
+                                                 : aurora::Ink2();
+                aurora_glyph(mdraw, opt == 1 ? AuroraIcon::Shield : AuroraIcon::Globe,
+                    ic, 18.0f * q, ui_fade_color(glyph_col, reveal));
+                const ImU32 title_col = selected ? IM_COL32(236, 253, 248, 255)
+                                                 : aurora::Ink();
+                aurora_text(mdraw, ImVec2(rmin.x + 56.0f * q, rmin.y + 13.0f * q),
+                    ui_fade_color(title_col, reveal), title, 16.0f * q, true);
+                aurora_text(mdraw, ImVec2(rmin.x + 56.0f * q, rmin.y + 34.0f * q),
+                    ui_fade_color(IM_COL32(154, 176, 206, 235), reveal), hint, 11.5f * q);
+                const ImVec2 ck(rmax.x - 26.0f * q, rmin.y + menu_row * 0.5f);
+                if (selected) {
+                    mdraw->AddCircleFilled(ck, 10.0f * q,
+                        ui_fade_color(IM_COL32(94, 234, 212, 40), reveal), 24);
+                    mdraw->AddCircle(ck, 10.0f * q,
+                        ui_fade_color(IM_COL32(94, 234, 212, 180), reveal), 24, 1.2f);
+                    aurora_glyph(mdraw, AuroraIcon::Check, ck, 12.0f * q,
+                        ui_fade_color(IM_COL32(190, 246, 235, 255), reveal));
+                } else {
+                    mdraw->AddCircle(ck, 10.0f * q,
+                        ui_fade_color(IM_COL32(255, 255, 255, 64), reveal), 24, 1.2f);
+                }
+                if (clicked) {
+                    if (!selected) {
+                        g_app.mode = opt;
+                        ui_save_config();
+                    }
+                    ImGui::CloseCurrentPopup();
+                    ui_request_redraw();
+                }
+                ImGui::PopID();
+            }
+            ImGui::SetCursorScreenPos(ImVec2(pmin.x + menu_size.x - 1.0f,
+                                             pmax.y - 1.0f));
+            ImGui::Dummy(ImVec2(1.0f, 1.0f));
+            ImGui::EndPopup();
         }
-        ImGui::EndPopup();
     }
     return h;
 }
@@ -11913,7 +12350,22 @@ void render_ui() {
                         aurora_glyph(sdraw, AuroraIcon::ChevronDown, ImVec2(cx + chev * 0.5f, y + rh * 0.5f),
                                      chev, aurora::Ink3());
                         ImGui::SetNextWindowSizeConstraints(ImVec2(bg_list_w, 0.0f), ImVec2(FLT_MAX, FLT_MAX));
-                        if (ImGui::BeginPopup("##bg_row_popup")) {
+                        const ImGuiID bg_popup_id = ImGui::GetID("##bg_row_popup");
+                        const bool bg_popup_open = ImGui::IsPopupOpen("##bg_row_popup");
+                        const float bg_reveal = ui_popup_reveal(bg_popup_id ^ 0x2F1B4C7Du, bg_popup_open);
+                        if (bg_popup_open) {
+                            const ImGuiViewport* const bvp = ImGui::GetMainViewport();
+                            const float bq = ImGui::GetFontSize() / 22.0f;
+                            const float bs = ui_reveal_ease(bg_reveal);
+                            ImGui::SetNextWindowPos(
+                                ImVec2(bvp->WorkPos.x + bvp->WorkSize.x * 0.5f,
+                                       bvp->WorkPos.y + bvp->WorkSize.y * 0.5f
+                                           + (1.0f - bs) * 12.0f * bq),
+                                ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+                            ImGui::PushStyleVar(ImGuiStyleVar_Alpha, bs);
+                        }
+                        const bool bg_popup_visible = ImGui::BeginPopup("##bg_row_popup");
+                        if (bg_popup_visible) {
                             if (ImGui::Selectable("Mountain", !bg_custom && !bg_none)) bg_choose("mountain", {});
                             if (ImGui::Selectable("None", bg_none)) bg_choose("none", {});
                             for (size_t bi = 0; bi < g_app.background_images.size(); ++bi) {
@@ -11951,6 +12403,7 @@ void render_ui() {
 #endif
                             ImGui::EndPopup();
                         }
+                        if (bg_popup_open) ImGui::PopStyleVar();
                         y += rh;
                     }
                     if (bg_delete >= 0) background_remove_image((size_t)bg_delete);
@@ -13040,14 +13493,12 @@ void render_ui() {
                     ImGui::SetClipboardText(all.c_str());
                     g_app.note_copy("Copied!");
                 }
-                UiText::ItemTooltip("Copy all log lines");
                 const float latest_x = fmin.x + fw - 4.0f * fq - w_latest;
                 if (aurora_pill_button("##logs_latest", "Latest", ImVec2(latest_x, py), ImVec2(w_latest, ph), fq,
                                        AuroraPillKind::Mint)) {
                     g_app.auto_scroll = true; follow_tail = true;
                     manual_scroll_last_frame = false; s_log_scroll_pending = true;
                 }
-                UiText::ItemTooltip(at_tail ? "Already at the newest line" : "Jump to the newest line");
                 ImGui::SetCursorScreenPos(ImVec2(fmin.x, fmin.y + fh));
                 ImGui::Dummy(ImVec2(0, 0));
             }
@@ -13217,6 +13668,10 @@ void ui_release_view() {
     std::vector<uint8_t>{}.swap(s_sponsor_background_rgba);
     s_sponsor_loaded_foreground_generation = 0;
     s_sponsor_loaded_background_generation = 0;
+    s_sponsor_fg_image = {};
+    s_sponsor_bg_image = {};
+    background_forget_pixels();
+    mountain_forget_pixels();
     s_about_popup_open = false;
     s_connection_info_popup_open = false;
     s_update_popup_open = false;
@@ -13234,6 +13689,7 @@ void ui_release_view() {
     s_firefox_add_should_close = s_firefox_code_should_close = false;
     std::vector<uint8_t>{}.swap(s_firefox_captcha_rgba);
     s_firefox_captcha_width = s_firefox_captcha_height = 0;
+    s_firefox_captcha_image = {};
     g_app.firefox_captcha_id = 0;
     decltype(s_logs_snapshot){}.swap(s_logs_snapshot);
     s_logs_revision = ~0ULL;

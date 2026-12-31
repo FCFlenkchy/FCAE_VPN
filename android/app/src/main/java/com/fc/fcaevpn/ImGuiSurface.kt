@@ -166,7 +166,7 @@ class ImGuiSurface(context: Context) : GLSurfaceView(context), GLSurfaceView.Ren
                 requestFocus()
                 input.showSoftInput(this, 0)
             }
-            frames.rendered(epoch)
+            frames.rendered(epoch, (result and 0xFFFF).toLong())
         }
     }
 

@@ -40,7 +40,10 @@ bool paused = false;
 // units and the framebuffer scale (physical pixels per layout unit) carries the
 // rest, so layout proportions and glyph sharpness both stay correct.
 static constexpr float kUiBaseFontSize = 22.0f;
-static constexpr float kAndroidBaseFontDp = 16.0f;
+// 14 dp keeps a 360 dp phone at ~566 layout units, the compact desktop width
+// the Aurora cards are designed for, instead of the earlier 495-unit view
+// that read as zoomed in with oversized cards and padding.
+static constexpr float kAndroidBaseFontDp = 14.0f;
 static float android_logical_density(float raw_density) {
     return std::max(0.5f, std::max(0.5f, raw_density) * (kAndroidBaseFontDp / kUiBaseFontSize));
 }
@@ -577,6 +580,10 @@ Java_com_fc_fcaevpn_ImGuiBridge_nativeSuspend(JNIEnv*, jclass) {
     wake_ready.store(false, std::memory_order_release);
     input->reset();
     release_view_gpu();
+    // The GL context is gone with the surface: drop the CPU frames and the
+    // cached texture handles so the next surface decodes and uploads them
+    // again instead of reusing names from the old context.
+    ui_set_window_visible(false);
     // These package icons are regenerated asynchronously on demand. The view
     // generation has already been invalidated by pauseRendering(), so an old
     // request cannot populate the next view's cache after this release.
@@ -632,11 +639,18 @@ Java_com_fc_fcaevpn_ImGuiBridge_nativeFrame(JNIEnv*, jclass) {
     input->new_frame(io.DeltaTime);
     const bool interacting = input->active() || now < interaction_until || io.MouseDown[0]
         || GImGui->InputEventsQueue.Size != 0;
-    // The scheduler already chose to draw this frame. The app fingerprint does
-    // not include ImGui's deferred tab selection, focus or child-window layout;
-    // using it as a second gate can replay stale draw data after an input/wake.
-    // Keep its asynchronous polling, but always process an offered ImGui frame.
-    ui_should_render(interacting);
+    const auto result_flags = [&]() -> jint {
+        // A text-action popup temporarily owns ImGui focus, not the Android IME.
+        const bool keyboard = io.WantTextInput || UiText::wants_keyboard() || input->keep_keyboard_open();
+        return (keyboard ? 0x10000 : 0)
+            | (GImGui->OpenPopupStack.Size ? 0x20000 : 0)
+            | (UiText::editor_tapped() ? 0x40000 : 0);
+    };
+    if (!ui_should_render(interacting)) {
+        // Idle wake-up with no changed pixels: do not build a frame. The
+        // scheduler sleeps for the delay in the low 16 bits before asking again.
+        return static_cast<jint>(ui_sleep_ms() & 0xFFFFu) | result_flags();
+    }
     ImGui_ImplOpenGL3_NewFrame();
     ImGui::NewFrame();
     ui_frame();
@@ -646,12 +660,11 @@ Java_com_fc_fcaevpn_ImGuiBridge_nativeFrame(JNIEnv*, jclass) {
     glClearColor(background.x, background.y, background.z, background.w);
     glClear(GL_COLOR_BUFFER_BIT);
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
-    // A text-action popup temporarily owns ImGui focus, not the Android IME.
-    const bool keyboard = io.WantTextInput || UiText::wants_keyboard() || input->keep_keyboard_open();
-    const unsigned delay = 0; // Java schedules the single 60 FPS cadence.
-    return static_cast<jint>(delay) | (keyboard ? 0x10000 : 0)
-        | (GImGui->OpenPopupStack.Size ? 0x20000 : 0)
-        | (UiText::editor_tapped() ? 0x40000 : 0);
+    // 0 means the next display VSYNC (60 FPS while interacting); otherwise the
+    // scheduler sleeps for this many milliseconds (33 animating, 500 caret,
+    // 1000 idle) while worker/product redraw requests still wake it at once.
+    const unsigned delay = interacting ? 0u : ui_sleep_ms();
+    return static_cast<jint>(delay & 0xFFFFu) | result_flags();
 }
 extern "C" JNIEXPORT void JNICALL
 Java_com_fc_fcaevpn_ImGuiBridge_nativePointer(JNIEnv*, jclass, jfloat x, jfloat y, jint action, jlong time_ms, jboolean touch) {

@@ -24,6 +24,8 @@
 #include "fcae_paint.h"
 #include "ui_text_input.h"
 
+void ui_request_redraw();
+
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -136,6 +138,7 @@ inline bool PaintedButton(const char* label, const ImVec2& size = ImVec2(0,0), b
         }
         ImGui::GetStateStorage()->SetFloat(hover_id, hv);
         ImGui::GetStateStorage()->SetFloat(held_id, hd);
+        if (hv != target_h || hd != target_d) ui_request_redraw();
         interaction.hover_t = hv;
         interaction.held_t = hd;
     }
@@ -279,27 +282,85 @@ inline void PushComboArrowColors() {
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, hv);
     ImGui::PushStyleColor(ImGuiCol_ButtonActive, ac);
 }
-inline bool Combo(const char* label, int* current_item, const char* const items[], int items_count,
-                  int popup_max_height_in_items = -1) {
-    const UiText::FieldStyle field;
-    const detail::ComboArrow arrow = detail::CaptureComboArrow(label, nullptr, ImGuiComboFlags_None);
-    const detail::FrostedComboFill frost(arrow.frame, arrow.rounding);
-    PushComboArrowColors();
-    const bool changed = ImGui::Combo(label, current_item, items, items_count, popup_max_height_in_items);
-    ImGui::PopStyleColor(3);
-    detail::FlipComboArrow(arrow);
-    return changed;
-}
 inline bool BeginCombo(const char* label, const char* preview_value, ImGuiComboFlags flags = 0) {
     const UiText::FieldStyle field;
     const detail::ComboArrow arrow = detail::CaptureComboArrow(label, preview_value, flags);
     const detail::FrostedComboFill frost(arrow.frame, arrow.rounding);
+
+    // Every combo menu opens centred in the work area with a short upward
+    // settle instead of hanging half off the field's lower-left corner. The
+    // state lives in the window's storage; animations off snaps it open.
+    ImGuiContext& g = *GImGui;
+    ImGuiWindow* const host = ImGui::GetCurrentWindow();
+    const ImGuiID combo_id = host ? host->GetID(label) : 0;
+    const ImGuiID popup_id = ImHashStr("##ComboPopup", 0, combo_id);
+    const bool popup_open = popup_id && ImGui::IsPopupOpen(popup_id, ImGuiPopupFlags_AnyPopupLevel);
+    const float q = detail::MaxF(0.5f, ImGui::GetFontSize() / 22.0f);
+    ImGuiStorage* const storage = ImGui::GetStateStorage();
+    float reveal = 0.0f;
+    if (popup_open) {
+        if (fcae_paint::AnimationsEnabled()) {
+            const float dt = std::min(0.05f, std::max(0.0f, ImGui::GetIO().DeltaTime));
+            reveal = std::min(1.0f, storage->GetFloat(popup_id, 0.0f) + dt / 0.16f);
+            if (reveal < 1.0f) ui_request_redraw();
+        } else {
+            reveal = 1.0f;
+        }
+        storage->SetFloat(popup_id, reveal);
+    } else if (storage->GetFloat(popup_id, 0.0f) != 0.0f) {
+        storage->SetFloat(popup_id, 0.0f);
+    }
+    const float settled = 1.0f - (1.0f - reveal) * (1.0f - reveal) * (1.0f - reveal);
+    const ImVec2 work_pos = ImGui::GetMainViewport()->WorkPos;
+    const ImVec2 work_size = ImGui::GetMainViewport()->WorkSize;
+    ImGui::SetNextWindowPos(
+        ImVec2(work_pos.x + work_size.x * 0.5f,
+               work_pos.y + work_size.y * 0.5f + (1.0f - settled) * 12.0f * q),
+        ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    // BeginComboPopup() repositions its window below the field when the popup
+    // window was active last frame. Hiding that flag for the call leaves the
+    // centred NextWindowPos above in charge; nothing else is changed upstream.
+    char popup_name[16];
+    ImFormatString(popup_name, IM_COUNTOF(popup_name), "##Combo_%02d", g.BeginComboDepth);
+    ImGuiWindow* const popup_window = ImGui::FindWindowByName(popup_name);
+    const bool was_active = popup_window && popup_window->WasActive;
+    if (was_active) popup_window->WasActive = false;
     if (!(flags & ImGuiComboFlags_NoArrowButton)) PushComboArrowColors();
     const bool open = ImGui::BeginCombo(label, preview_value, flags);
     if (!(flags & ImGuiComboFlags_NoArrowButton)) ImGui::PopStyleColor(3);
+    if (popup_window) popup_window->WasActive = was_active;
     detail::FlipComboArrow(arrow);
     return open;
+}inline bool Combo(const char* label, int* current_item, const char* const items[], int items_count,
+                  int popup_max_height_in_items = -1) {
+    ImGuiContext& g = *GImGui;
+    const char* preview = (*current_item >= 0 && *current_item < items_count)
+        ? items[*current_item] : nullptr;
+    if (popup_max_height_in_items != -1
+            && !(g.NextWindowData.HasFlags & ImGuiNextWindowDataFlags_HasSizeConstraint))
+        ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f),
+            ImVec2(FLT_MAX, popup_max_height_in_items <= 0 ? FLT_MAX
+                : (g.FontSize + g.Style.ItemSpacing.y) * popup_max_height_in_items
+                    - g.Style.ItemSpacing.y + g.Style.WindowPadding.y * 2.0f));
+    if (!BeginCombo(label, preview, ImGuiComboFlags_None))
+        return false;
+    bool changed = false;
+    for (int i = 0; i < items_count; ++i) {
+        const char* item_text = items[i] ? items[i] : "*Unknown item*";
+        ImGui::PushID(i);
+        const bool selected = (i == *current_item);
+        if (ImGui::Selectable(item_text, selected) && *current_item != i) {
+            changed = true;
+            *current_item = i;
+        }
+        if (selected) ImGui::SetItemDefaultFocus();
+        ImGui::PopID();
+    }
+    ImGui::EndCombo();
+    if (changed) ImGui::MarkItemEdited(g.LastItemData.ID);
+    return changed;
 }
+
 inline bool Checkbox(const char* label, bool* v) {
     const UiText::FieldStyle field;
     return ImGui::Checkbox(label, v);
@@ -530,6 +591,7 @@ inline bool Switch(const char* label, bool* v, float scale = 1.0f)
         anim = target;
     }
     ImGui::GetStateStorage()->SetFloat(id, anim);
+    if (anim != target) ui_request_redraw();
     const ImU32 off_fill = held ? detail::TrackHover() : (hovered ? detail::TrackHover() : detail::Track());
     const ImU32 on_fill = held ? detail::AccentLow() : (hovered ? detail::AccentHover() : detail::Accent());
     const ImU32 fill = fcae_paint::Mix(off_fill, on_fill, anim);

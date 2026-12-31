@@ -439,9 +439,14 @@ static id g_eventMonitor = nil;
             // to notice a worker-side redraw request.
             const double before = [self now];
             const double cadence = (double)ui_sleep_ms() / 1000.0;
+            const BOOL waiting_interaction = (before - self.lastEventTime) < kInteractionTail;
+            const BOOL wait_animating = ui_animating() || g_app.redraw_requested.load();
+            const double interval = waiting_interaction ? kMinFrameInterval
+                                                        : UiFrame::animation_interval;
             const double wait = hidden ? kHiddenWakeSeconds : UiFrame::wait_seconds(before,
-                self.lastFrameTime, kMinFrameInterval,
-                std::min(kMaxWakeSeconds, cadence), true);
+                self.lastFrameTime, interval,
+                std::min(kMaxWakeSeconds, cadence),
+                waiting_interaction || wait_animating);
             NSDate* until = [NSDate dateWithTimeIntervalSinceNow:wait];
             NSEvent* event = [NSApp nextEventMatchingMask:NSEventMaskAny
                                                 untilDate:until
@@ -479,7 +484,10 @@ static id g_eventMonitor = nil;
             const double now = [self now];
             if (now - self.lastFrameTime < kMinFrameInterval) continue;
             const BOOL interacting = (now - self.lastEventTime) < kInteractionTail;
-            if (!ui_should_render(interacting)) continue;
+            if (!ui_should_render(interacting)) {
+                self.lastFrameTime = now;
+                continue;
+            }
             // Only a painted frame counts as one; a frame the drawable was not
             // ready for must be retried on the next trip round the loop.
             if ([self paintFrame]) self.lastFrameTime = now;
