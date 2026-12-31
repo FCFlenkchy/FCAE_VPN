@@ -2691,7 +2691,7 @@ static bool listener_row(const char* label, bool* enabled, ImU16* port,
 /// the same ring at any size, instead of the same dozen dots spread thin over
 /// a bigger circle.
 static void draw_spinner_at(const ImVec2& centre, float radius, float speed) {
-    const float t = (float)ImGui::GetTime() * speed;
+    const float t = fcae_paint::AnimationsEnabled() ? (float)ImGui::GetTime() * speed : 0.0f;
     ImDrawList* dl = ImGui::GetWindowDrawList();
 
     // One arc on a fixed radius, fading from transparent to bright along its
@@ -8354,16 +8354,24 @@ static size_t log_utf8_floor(const std::string& text, int at)
 /// painted with -- the clipboard should hold the log, not the display.
 static std::string log_selection_text(const LogSelection& selection,
                                       const std::vector<std::pair<int, std::string>>& rows,
-                                      ImFont* font, float size)
+                                      ImFont* font, float size,
+                                      const std::vector<int>* visible = nullptr)
 {
     if (selection.empty())
         return std::string();
     int r0 = 0, r1 = 0;
     float x0 = 0.0f, x1 = 0.0f;
     selection.ordered(r0, x0, r1, x1);
+    // Rows are addressed in the displayed (filtered) order; `visible` maps a
+    // displayed row back to its snapshot index, so a selection across a
+    // filtered view never pulls in hidden lines.
+    const int visible_count = visible ? (int)visible->size() : (int)rows.size();
     std::string picked;
-    for (int r = std::max(0, r0); r <= r1 && r < (int)rows.size(); r++) {
-        const std::string& raw = rows[(size_t)r].second;
+    for (int r = std::max(0, r0); r <= r1 && r < visible_count; r++) {
+        const int src = visible ? (*visible)[(size_t)r] : r;
+        if (src < 0 || src >= (int)rows.size())
+            continue;
+        const std::string& raw = rows[(size_t)src].second;
         const std::string shown = raw.empty() ? std::string(" ") : UiText::rtl(raw);
         const int a = (r == r0) ? log_caret_for_x(shown, font, size, x0) : 0;
         const int b = (r == r1) ? log_caret_for_x(shown, font, size, x1) : (int)shown.size();
@@ -9749,7 +9757,7 @@ static float render_aurora_hero(const ImVec2& top_center, float q, const AuroraH
         const ImVec2 smax(smin.x + pill_w, smin.y + pill_h);
         bool s_hover = false, s_held = false, s_focus = false, stop_clicked = false;
         float sh = 0.0f;
-        if (st.show_stop && fp > 0.5f) {
+        if (st.show_stop && fp > 0.5f && !st.disabled) {
             ImGui::SetCursorScreenPos(smin);
             stop_clicked = ImGui::InvisibleButton("##aurora_stop_tunnel",
                 ImVec2(pill_w, pill_h), ImGuiButtonFlags_EnableNav);
@@ -9761,7 +9769,8 @@ static float render_aurora_hero(const ImVec2& top_center, float q, const AuroraH
             sh = aurora_ease(ImGui::GetID("##aurora_stop_tunnel") ^ 0x6C8E9CF5u,
                              s_hover ? 1.0f : 0.0f, 18.0f);
         }
-        auto pa = [&](int a) { return (int)std::lround((float)a * fp); };
+        const float stop_dim = st.disabled ? 0.45f : 1.0f;
+        auto pa = [&](int a) { return (int)std::lround((float)a * fp * stop_dim); };
         const float rad = pill_h * 0.5f;
         const ImU32 amber = aurora::Alpha(IM_COL32(251, 191, 36, 255), pa(255));
         draw->AddRectFilled(smin, smax,
@@ -9785,7 +9794,7 @@ static float render_aurora_hero(const ImVec2& top_center, float q, const AuroraH
         aurora_text(draw, ImVec2(smin.x + stop_pad + stop_icon + stop_gap,
                                  std::floor(smin.y + (pill_h - stop_text.y) * 0.5f)),
                     aurora::Alpha(IM_COL32(252, 211, 77, 255), pa(255)), stop_label, stop_size, true);
-        if (stop_clicked) out_tunnel = true;
+        if (stop_clicked && !st.disabled) out_tunnel = true;
     }
     return (y + stop_slot * stop_t + 2.0f * q) - top_center.y;
 }
@@ -10286,7 +10295,7 @@ static void render_home_aurora(const FcaeTelemetry& telem, bool connected, bool 
     hero.busy = busy;
     hero.errored = errored;
     hero.tun_paused = tun_paused;
-    hero.show_stop = (connected || tun_paused) && show_tun_control;
+    hero.show_stop = show_tun_control;
     hero.disabled = startup || ur_account_busy();
 #ifdef _WIN32
     hero.disabled |= s_elevation_pending.load(std::memory_order_acquire);
@@ -11863,7 +11872,7 @@ void render_ui() {
                         const float ph = 25.0f * q;
                         const ImVec2 pp(p.x + row_w - row_pad - pw, std::floor(y + (rh - ph) * 0.5f));
                         if (aurora_pill_button("##btn_check_now", "Check now", pp, ImVec2(pw, ph), q,
-                                               AuroraPillKind::Mint)) {
+                                               AuroraPillKind::Mint, !s_update_in_progress)) {
                             // Same reset as the header pill: discard the old
                             // answer so this check is painted, not the last one.
                             ui_update_check_async(g_app.check_prereleases);
@@ -12414,7 +12423,7 @@ void render_ui() {
                 aurora_text(bd, ImVec2(lx, std::floor(live_y - lb.y * 0.5f)),
                             g_app.auto_scroll ? aurora::Ink2() : aurora::Ink3(), "LIVE", live_size, true);
                 if (g_app.auto_scroll && animations && pulse < 0.99f) ui_request_redraw();
-                const float copied = g_app.copy_status_alpha();
+                const float copied = g_app.copy_status_alpha(!animations);
                 if (copied > 0.0f) {
                     const float cs = 10.5f * q;
                     const ImVec2 cb = aurora_text_size(g_app.copy_status, cs);
@@ -12457,6 +12466,21 @@ void render_ui() {
             // it has to be measured from the same snapshot the rows come from.
             const size_t log_total = logs_snapshot.size();
 
+            // Displayed rows in the current filter, mapped back to snapshot
+            // indices. Selection is stored in this displayed order.
+            static std::vector<int> s_log_visible;
+            s_log_visible.clear();
+            s_log_visible.reserve(logs_snapshot.size());
+            for (int li = 0; li < (int)logs_snapshot.size(); ++li) {
+                const int lv = logs_snapshot[(size_t)li].first;
+                const bool keep = s_log_filter == 0
+                    || (s_log_filter == 1 && lv == 3)
+                    || (s_log_filter == 2 && lv == 2)
+                    || (s_log_filter == 3 && lv == 1)
+                    || (s_log_filter == 4 && (lv == 0 || lv >= 4));
+                if (keep) s_log_visible.push_back(li);
+            }
+
             // The widest line in the buffer. Every row is made that wide, so
             // the panel has something to scroll to sideways and shows the
             // scrollbar that goes with it: ImGui sizes a child's content from
@@ -12498,7 +12522,7 @@ void render_ui() {
                 if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) && ctrl && !s_log_selection.empty()) {
                     if (ImGui::IsKeyPressed(ImGuiKey_C, false)) {
                         const std::string picked = log_selection_text(
-                            s_log_selection, logs_snapshot, ImGui::GetFont(), ImGui::GetFontSize());
+                            s_log_selection, logs_snapshot, ImGui::GetFont(), ImGui::GetFontSize(), &s_log_visible);
                         if (!picked.empty()) {
                             ImGui::SetClipboardText(picked.c_str());
                             g_app.note_copy("Selection copied");
@@ -12507,10 +12531,10 @@ void render_ui() {
                     }
                 }
                 if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) && ctrl
-                    && ImGui::IsKeyPressed(ImGuiKey_A, false) && !logs_snapshot.empty()) {
+                    && ImGui::IsKeyPressed(ImGuiKey_A, false) && !s_log_visible.empty()) {
                     s_log_selection.anchor_row = 0;
                     s_log_selection.anchor_x = 0.0f;
-                    s_log_selection.focus_row = (int)logs_snapshot.size() - 1;
+                    s_log_selection.focus_row = (int)s_log_visible.size() - 1;
                     s_log_selection.focus_x = FLT_MAX;
                     s_log_selection.dragging = false;
                     s_log_selection.pressed = false;
@@ -12542,18 +12566,6 @@ void render_ui() {
             if (s_log_filter_seen != s_log_filter) {
                 s_log_filter_seen = s_log_filter;
                 s_log_selection.clear();
-            }
-            static std::vector<int> s_log_visible;
-            s_log_visible.clear();
-            s_log_visible.reserve(logs_snapshot.size());
-            for (int li = 0; li < (int)logs_snapshot.size(); ++li) {
-                const int lv = logs_snapshot[(size_t)li].first;
-                const bool keep = s_log_filter == 0
-                    || (s_log_filter == 1 && lv == 3)
-                    || (s_log_filter == 2 && lv == 2)
-                    || (s_log_filter == 3 && lv == 1)
-                    || (s_log_filter == 4 && (lv == 0 || lv >= 4));
-                if (keep) s_log_visible.push_back(li);
             }
             const float log_row_font_size = ImGui::GetFontSize();
             const float ts_scale = 0.86f;
@@ -12643,12 +12655,12 @@ void render_ui() {
                         int r0 = 0, r1 = 0;
                         float x0 = 0.0f, x1 = 0.0f;
                         s_log_selection.ordered(r0, x0, r1, x1);
-                        if (i >= r0 && i <= r1)
+                        if (vi >= r0 && vi <= r1)
                         {
                             const ImVec2 text_w = row_font->CalcTextSizeA(
                                 row_size, FLT_MAX, 0.0f, shown.c_str());
-                            float sel_a = (i == r0) ? x0 : 0.0f;
-                            float sel_b = (i == r1) ? x1 : text_w.x;
+                            float sel_a = (vi == r0) ? x0 : 0.0f;
+                            float sel_b = (vi == r1) ? x1 : text_w.x;
                             sel_a = ImClamp(sel_a, 0.0f, text_w.x);
                             sel_b = ImClamp(sel_b, 0.0f, text_w.x);
                             if (sel_b > sel_a)
@@ -12692,15 +12704,15 @@ void render_ui() {
                     // moving end. `pressed` keeps the press from being restarted
                     // by the next row in the same frame.
                     if (row_hovered && ImGui::IsMouseClicked(0) && !s_log_selection.pressed) {
-                        s_log_selection.begin(i, caret_x);
+                        s_log_selection.begin(vi, caret_x);
                         s_log_selection.pressed = true;
                         s_log_selection.dragging = false;
                         s_log_word_taken = false;
                     }
                     if (s_log_selection.pressed && (row_hovered || row_active)) {
-                        s_log_selection.extend(i, caret_x);
+                        s_log_selection.extend(vi, caret_x);
                         if (ImFabs(caret_x - s_log_selection.anchor_x) > 1.0f
-                            || i != s_log_selection.anchor_row)
+                            || vi != s_log_selection.anchor_row)
                             s_log_selection.dragging = true;
                     }
                     if (row_hovered && ImGui::IsMouseDoubleClicked(0)) {
@@ -12748,7 +12760,7 @@ void render_ui() {
                 s_log_selection.pressed = false;
                 const ImGuiIO& pointer_io = ImGui::GetIO();
                 const int row = s_log_selection.anchor_row;
-                const bool on_row = row >= 0 && row < (int)logs_snapshot.size();
+                const bool on_row = row >= 0 && row < (int)s_log_visible.size();
                 // A press that did not travel is a click on a line, and a click
                 // on a line copies it: the line is what a reader takes out of a
                 // log, so the gesture that takes it is the one they already
@@ -12757,7 +12769,7 @@ void render_ui() {
                 if (!s_log_selection.dragging && !s_log_word_taken && on_row &&
                     pointer_io.MouseDragMaxDistanceSqr[0] < 64.0f) {
                     if (pointer_io.MouseDownDurationPrev[0] < 0.55f) {
-                        const std::string& line = logs_snapshot[(size_t)row].second;
+                        const std::string& line = logs_snapshot[(size_t)s_log_visible[(size_t)row]].second;
                         if (!line.empty()) {
                             ImGui::SetClipboardText(line.c_str());
                             g_app.note_copy("Line copied");
@@ -12774,7 +12786,7 @@ void render_ui() {
                 s_log_word_taken = false;
                 if (s_log_selection.dragging) {
                     const std::string picked = log_selection_text(
-                        s_log_selection, logs_snapshot, ImGui::GetFont(), ImGui::GetFontSize());
+                        s_log_selection, logs_snapshot, ImGui::GetFont(), ImGui::GetFontSize(), &s_log_visible);
                     int r0 = 0, r1 = 0;
                     float x0 = 0.0f, x1 = 0.0f;
                     s_log_selection.ordered(r0, x0, r1, x1);

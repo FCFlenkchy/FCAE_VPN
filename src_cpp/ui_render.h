@@ -514,16 +514,19 @@ struct AppState {
     }
     /// How visible the status is this frame: full while it is read, then a
     /// short fade, at the end of which the text itself is dropped.
-    float copy_status_alpha() {
+    float copy_status_alpha(bool snap = false) {
         if (!copy_status[0])
             return 0.0f;
         const float age = std::chrono::duration<float>(
             std::chrono::steady_clock::now() - copy_status_at).count();
         constexpr float hold = 1.6f, fade = 0.7f;
-        if (age >= hold + fade) {
+        // With animations off the confirmation holds, then disappears instead
+        // of fading out.
+        if (age >= (snap ? hold : hold + fade)) {
             copy_status[0] = '\0';
             return 0.0f;
         }
+        if (snap) return 1.0f;
         return age <= hold ? 1.0f : 1.0f - (age - hold) / fade;
     }
 
