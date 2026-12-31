@@ -8105,8 +8105,12 @@ static float aurora_ease(ImGuiID id, float target, float speed = 16.0f) {
     }
     const float dt = std::clamp(ImGui::GetIO().DeltaTime, 0.0f, 0.1f);
     float v = start + (target - start) * (1.0f - std::exp(-dt * speed));
-    if (std::fabs(target - v) < 0.002f) v = target;
+    const bool settled = std::fabs(target - v) < 0.002f;
+    if (settled) v = target;
     ImGui::GetStateStorage()->SetFloat(id, v);
+    // Without a wake-up the app parks its event loop once input stops, which
+    // would freeze a hover, switch or nav ease mid-travel until the next event.
+    if (!settled) ui_request_redraw();
     return v;
 }
 
@@ -8909,13 +8913,28 @@ static void render_home_summary(const ImVec2& sponsor_origin, float sponsor_widt
     const float header_icon = 30.0f * q;
     const float header_pad_v = 7.0f * q;
     const float header_h = header_icon + header_pad_v * 2.0f;
-    const float content_min_h = std::max(ui_sponsor_card_height(s_sponsor.message_scale), 130.0f * q);
+    // With no campaign the invitation lives in the heading band, so the body
+    // only needs a short wash instead of a full media-height panel.
+    const float content_min_h = sponsor_has_content
+        ? std::max(ui_sponsor_card_height(s_sponsor.message_scale), 130.0f * q)
+        : 78.0f * q;
     const float card_h = header_h + content_min_h;
     const ImVec2 card_min(std::floor(sponsor_origin.x), std::floor(sponsor_origin.y));
     const ImVec2 card_max(card_min.x + card_w, card_min.y + card_h);
     const float card_radius = std::min(ui_glass_radius(), 28.0f * q);
     home_panel_background(card_min, card_max, card_radius, true);
     ImDrawList* const draw = ImGui::GetWindowDrawList();
+    static float sponsor_hover = 0.0f;
+    const bool card_hovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows)
+        && ImGui::IsMouseHoveringRect(card_min, card_max);
+    const float sponsor_dt = std::clamp(ImGui::GetIO().DeltaTime, 0.0f, 0.1f);
+    const float sponsor_blend = g_app.ui_animations
+        ? (1.0f - std::exp(-sponsor_dt * 15.0f)) : 1.0f;
+    sponsor_hover += ((card_hovered ? 1.0f : 0.0f) - sponsor_hover) * sponsor_blend;
+    if (g_app.ui_animations && std::fabs((card_hovered ? 1.0f : 0.0f) - sponsor_hover) < 0.002f)
+        sponsor_hover = card_hovered ? 1.0f : 0.0f;
+    if (g_app.ui_animations && std::fabs((card_hovered ? 1.0f : 0.0f) - sponsor_hover) >= 0.002f)
+        ui_request_redraw();
 
     // The heading sits on its own band with a hairline underneath, so a
     // campaign background never shows behind it: the media is clipped to the
@@ -8941,6 +8960,21 @@ static void render_home_summary(const ImVec2& sponsor_origin, float sponsor_widt
     const float audio_x = card_max.x - 9.0f * q - header_icon;
     const float refresh_x = audio_x - 5.0f * q - header_icon;
     const float header_icon_y = std::floor(card_min.y + (header_h - header_icon) * 0.5f);
+    if (!sponsor_has_content) {
+        // The invitation to sponsor sits in the heading band beside the label;
+        // the whole card stays the tap target.
+        const float link_size = 11.5f * q;
+        const ImVec2 link_box = aurora_text_size("Become a sponsor", link_size, true);
+        const float link_x = sdot.x + dot_r + 9.0f * q + sponsor_label_sz.x + 14.0f * q;
+        if (link_x + link_box.x <= refresh_x - 8.0f * q) {
+            const ImU32 lc = IM_COL32(140, 203, 255, (int)std::lround(196.0f + 54.0f * sponsor_hover));
+            const float ly = std::floor(header_mid_y - link_box.y * 0.5f);
+            aurora_text(draw, ImVec2(link_x, ly), lc, "Become a sponsor", link_size, true);
+            draw->AddRectFilled(ImVec2(link_x, ly + link_box.y - 0.5f * q),
+                                ImVec2(link_x + link_box.x, ly + link_box.y - 0.5f * q + std::max(1.0f, 1.2f * q)),
+                                aurora::Alpha(lc, (int)std::lround(120.0f + 100.0f * sponsor_hover)));
+        }
+    }
     ImGui::SetCursorScreenPos(ImVec2(refresh_x, header_icon_y));
     if (round_icon_button("##sponsor_refresh", UiIcon::Refresh, false, "Refresh sponsor manifest",
                           header_icon, home_panel_fill(true))) {
@@ -8960,15 +8994,6 @@ static void render_home_summary(const ImVec2& sponsor_origin, float sponsor_widt
     const ImVec2 content_max(card_max.x, card_max.y);
     const ImVec2 content_size(card_w, card_h - header_h);
 
-    static float sponsor_hover = 0.0f;
-    const bool card_hovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows)
-        && ImGui::IsMouseHoveringRect(card_min, card_max);
-    const float sponsor_dt = std::clamp(ImGui::GetIO().DeltaTime, 0.0f, 0.1f);
-    const float sponsor_blend = g_app.ui_animations
-        ? (1.0f - std::exp(-sponsor_dt * 15.0f)) : 1.0f;
-    sponsor_hover += ((card_hovered ? 1.0f : 0.0f) - sponsor_hover) * sponsor_blend;
-    if (g_app.ui_animations && std::fabs((card_hovered ? 1.0f : 0.0f) - sponsor_hover) < 0.002f)
-        sponsor_hover = card_hovered ? 1.0f : 0.0f;
     if (!sponsor_has_content) {
         // Aurora wash in the body: sky light pooling at the bottom centre.
         draw->PushClipRect(content_min, content_max, true);
@@ -9064,18 +9089,7 @@ static void render_home_summary(const ImVec2& sponsor_origin, float sponsor_widt
             : "Open sponsor information");
 
     if (!sponsor_has_content) {
-        // The invitation is a centred underlined link over the wash.
-        const float link_size = 18.0f * q;
-        const ImVec2 text_box = aurora_text_size(sponsor_title, link_size, true);
-        const float text_x = content_min.x + (card_w - text_box.x) * 0.5f;
-        const float text_y = content_min.y + std::floor((content_size.y - text_box.y) * 0.5f);
-        const ImU32 link_col = IM_COL32(140, 203, 255, (int)std::lround(215.0f + 40.0f * sponsor_hover));
-        aurora_text(draw, ImVec2(text_x, text_y), link_col, sponsor_title, link_size, true);
-        const float underline_y = text_y + text_box.y - 1.0f * q;
-        draw->AddRectFilled(
-            ImVec2(text_x + 1.0f, underline_y),
-            ImVec2(text_x + text_box.x - 1.0f, underline_y + std::max(1.0f, 1.4f * q)),
-            IM_COL32(140, 203, 255, (int)std::lround(115.0f + 110.0f * sponsor_hover)));
+        // Empty state: only the aurora wash; the invitation lives in the header.
     } else {
         // Fit the two text blocks together inside the card. Long campaigns are
         // reduced together before their positions are resolved.
@@ -9245,30 +9259,45 @@ static void draw_update_pill(const UpdatePillState& pill, float q)
     ImDrawList* const draw = ImGui::GetWindowDrawList();
     const float r = pill_h * 0.5f;
     const ImVec2 pmax(pos.x + pill_w, pos.y + pill_h);
-    const int fill_a = held ? 34 : (hovered ? 28 : 18);
     bool frosted = false;
     if (fcae_paint::FrostedButtons()) {
         if (fcae_paint::BackdropBlurFn fn = fcae_paint::BackdropBlur())
             frosted = fn(draw, fcae_paint::Rect(pos, pmax), r, 0);
     }
     (void)frosted;
-    draw->AddRectFilled(pos, pmax, IM_COL32(255, 255, 255, fill_a), r);
-    draw->AddRect(pos, pmax, IM_COL32(255, 255, 255, hovered ? 42 : 26), r, 0, 1.0f);
+    // Quiet dark glass by default; only the state that needs attention (a new
+    // build, a failure) tints the capsule.
+    ImU32 fill_top = IM_COL32(255, 255, 255, held ? 16 : (hovered ? 13 : 9));
+    ImU32 fill_base = IM_COL32(8, 18, 34, 138);
+    ImU32 edge = IM_COL32(255, 255, 255, hovered ? 46 : 26);
+    ImU32 dot_col = aurora::Mint();
+    ImU32 ink = IM_COL32(216, 230, 247, 255);
+    switch (pill.state) {
+    case fcae_update::State::Busy:
+        dot_col = aurora::Ink2(); ink = aurora::Ink2(); break;
+    case fcae_update::State::Available:
+        fill_base = IM_COL32(54, 38, 8, 150); fill_top = IM_COL32(251, 191, 36, held ? 30 : (hovered ? 24 : 16));
+        edge = IM_COL32(251, 191, 36, hovered ? 96 : 66); dot_col = aurora::AmberHi();
+        ink = IM_COL32(253, 230, 160, 255); break;
+    case fcae_update::State::Failed:
+        fill_base = IM_COL32(52, 16, 24, 150); fill_top = IM_COL32(251, 113, 133, hovered ? 22 : 14);
+        edge = IM_COL32(251, 113, 133, hovered ? 92 : 62); dot_col = aurora::Rose();
+        ink = IM_COL32(255, 198, 198, 255); break;
+    case fcae_update::State::Latest:
+    case fcae_update::State::Idle:
+    default:
+        dot_col = aurora::Mint(); break;
+    }
+    draw->AddRectFilled(pos, pmax, fill_base, r);
+    draw->AddRectFilled(pos, pmax, fill_top, r);
+    draw->AddRect(pos, pmax, edge, r, 0, 1.0f);
+    draw->AddLine(ImVec2(pos.x + r, pos.y + 1.3f), ImVec2(pmax.x - r, pos.y + 1.3f),
+                  IM_COL32(255, 255, 255, hovered ? 34 : 20), 1.0f);
     if (focused)
         draw->AddRect(ImVec2(pos.x - 2.0f, pos.y - 2.0f), ImVec2(pmax.x + 2.0f, pmax.y + 2.0f),
                       IM_COL32(173, 220, 255, 220), r + 2.0f, 0, 1.2f);
-    ImU32 dot_col = aurora::Mint();
-    ImU32 ink = aurora::Ink();
-    switch (pill.state) {
-    case fcae_update::State::Busy: dot_col = aurora::Ink2(); break;
-    case fcae_update::State::Available: dot_col = aurora::Amber(); break;
-    case fcae_update::State::Failed: dot_col = aurora::Rose(); ink = IM_COL32(255, 198, 198, 255); break;
-    case fcae_update::State::Latest: dot_col = aurora::Mint(); break;
-    case fcae_update::State::Idle:
-    default: dot_col = aurora::Mint(); break;
-    }
     const ImVec2 dc(pos.x + pad + dot * 0.5f, pos.y + pill_h * 0.5f);
-    draw->AddCircleFilled(dc, dot * 1.55f, aurora::Alpha(dot_col, 34), 20);
+    draw->AddCircleFilled(dc, dot * 1.55f, aurora::Alpha(dot_col, 26), 20);
     draw->AddCircleFilled(dc, dot * 0.5f, dot_col, 16);
     const float text_size = 12.5f * q;
     const ImVec2 ts = aurora_text_size(pill.label, text_size, true);
@@ -9429,11 +9458,6 @@ struct AuroraHeroState {
     bool disabled = false;
 };
 
-static float aurora_hero_height(float q, bool show_stop) {
-    return 35.0f * q + 15.0f * q + 176.0f * q
-        + (show_stop ? 14.0f * q + 40.0f * q : 0.0f) + 2.0f * q;
-}
-
 static ImU32 aurora_ramp(float t) {
     t = std::clamp(t, 0.0f, 1.0f);
     if (t < 0.55f) return aurora::Mix(aurora::Mint(), aurora::Sky(), t / 0.55f);
@@ -9470,10 +9494,12 @@ static float render_aurora_hero(const ImVec2& top_center, float q, const AuroraH
         chip_edge = IM_COL32(94, 234, 212, 66);
         chip_dot = aurora::Mint();
     } else {
-        chip_ink = aurora::Ink2();
-        chip_bg = IM_COL32(255, 255, 255, 13);
-        chip_edge = IM_COL32(255, 255, 255, 33);
-        chip_dot = IM_COL32(143, 163, 191, 255);
+        // Idle: a cool slate chip with a soft frost halo, readable without
+        // looking like an error or an active session.
+        chip_ink = IM_COL32(206, 222, 244, 255);
+        chip_bg = IM_COL32(16, 34, 58, 168);
+        chip_edge = IM_COL32(169, 196, 232, 46);
+        chip_dot = IM_COL32(176, 198, 228, 255);
     }
     const float chip_h = 35.0f * q;
     const float chip_size = 15.0f * q;
@@ -9498,6 +9524,7 @@ static float render_aurora_hero(const ImVec2& top_center, float q, const AuroraH
     aurora_text(draw, ImVec2(cmin.x + chip_pad + chip_dot_size + chip_gap,
                              std::floor(cmin.y + (chip_h - lab_box.y) * 0.5f)),
                 chip_ink, label, chip_size, true);
+    if (anim && st.connected && !st.busy && !st.errored) ui_request_redraw();
     y += chip_h + 15.0f * q;
 
     // --- filled circular connect button ------------------------------------
@@ -9518,6 +9545,33 @@ static float render_aurora_hero(const ImVec2& top_center, float q, const AuroraH
         : st.errored ? "Reset connection" : "Connect");
     const float hover = aurora_ease(conn_id ^ 0x51ED270Bu, hovered ? 1.0f : 0.0f, 16.0f);
     const float press = aurora_ease(conn_id ^ 0x2F1B4C6Du, held ? 1.0f : 0.0f, 22.0f);
+    // Eased visuals: the disc morphs between the aurora gradient (idle) and
+    // the dark glass core (connected/connecting/failed), and the ring grows
+    // from its idle arc into the lit connected sweep.
+    const bool connected_calm = st.connected && !st.busy && !st.errored;
+    const float dark_target = (st.connected || st.busy || st.errored) ? 1.0f : 0.0f;
+    const float dark_t = aurora_ease(conn_id ^ 0x8A5CD789u, dark_target, 11.0f);
+    const float lit_t = aurora_ease(conn_id ^ 0x91B2C3D4u, connected_calm ? 1.0f : 0.0f, 11.0f);
+    // A ripple ring on every state change or press: the visible answer to a
+    // connect/disconnect tap and to the session coming up or dropping.
+    const int state_code = st.errored ? 3 : st.busy ? 2 : st.connected ? 1 : 0;
+    static int s_hero_prev_state = -1;
+    static double s_hero_ripple_t = -1.0;
+    static ImU32 s_hero_ripple_col = 0;
+    const double hero_now = ImGui::GetTime();
+    if (s_hero_prev_state != state_code) {
+        if (s_hero_prev_state != -1 && anim) {
+            s_hero_ripple_t = hero_now;
+            s_hero_ripple_col = state_code == 3 ? aurora::Rose()
+                              : state_code == 2 ? aurora::Sky()
+                              : state_code == 1 ? aurora::Mint() : IM_COL32(190, 215, 245, 255);
+        }
+        s_hero_prev_state = state_code;
+    }
+    if (clicked && anim) {
+        s_hero_ripple_t = hero_now;
+        s_hero_ripple_col = connected_calm ? IM_COL32(190, 215, 245, 255) : aurora::Mint();
+    }
 
     // Soft shadow beneath the whole dial, then the ring track.
     draw->AddCircleFilled(ImVec2(dc.x, dc.y + 12.0f * q), dr * 0.80f, IM_COL32(0, 0, 0, 66), 64);
@@ -9526,16 +9580,19 @@ static float render_aurora_hero(const ImVec2& top_center, float q, const AuroraH
     const float ring_w = 4.4f * q;
     draw->AddCircle(dc, ring_r, IM_COL32(255, 255, 255, 18), 72, ring_w);
 
-    auto draw_ring_arc = [&](float a0, float a1, float thick, bool gradient,
-                             ImU32 flat, int glow_alpha) {
+    auto draw_ring_arc = [&](float a0, float a1, float thick,
+                             ImU32 flat, float grad_mix, int glow_alpha) {
         constexpr int kSegs = 72;
+        auto seg_col = [&](float t) {
+            return grad_mix > 0.001f ? aurora::Mix(flat, aurora_ramp(t), grad_mix) : flat;
+        };
         if (glow_alpha > 0) {
             for (int i = 0; i < kSegs; ++i) {
                 const float t0 = (float)i / kSegs, t1 = (float)(i + 1) / kSegs;
                 const float p0 = a0 + (a1 - a0) * t0, p1 = a0 + (a1 - a0) * t1;
                 const ImVec2 v0(dc.x + cosf(p0) * ring_r, dc.y + sinf(p0) * ring_r);
                 const ImVec2 v1(dc.x + cosf(p1) * ring_r, dc.y + sinf(p1) * ring_r);
-                const ImU32 c = gradient ? aurora_ramp((t0 + t1) * 0.5f) : flat;
+                const ImU32 c = seg_col((t0 + t1) * 0.5f);
                 draw->AddLine(v0, v1, aurora::Alpha(c, glow_alpha), thick + 8.0f * q);
             }
         }
@@ -9544,66 +9601,85 @@ static float render_aurora_hero(const ImVec2& top_center, float q, const AuroraH
             const float p0 = a0 + (a1 - a0) * t0, p1 = a0 + (a1 - a0) * t1;
             const ImVec2 v0(dc.x + cosf(p0) * ring_r, dc.y + sinf(p0) * ring_r);
             const ImVec2 v1(dc.x + cosf(p1) * ring_r, dc.y + sinf(p1) * ring_r);
-            const ImU32 c = gradient ? aurora_ramp((t0 + t1) * 0.5f) : flat;
-            draw->AddLine(v0, v1, c, thick);
+            draw->AddLine(v0, v1, seg_col((t0 + t1) * 0.5f), thick);
         }
         const float cap_r = thick * 0.5f;
         const ImVec2 e0(dc.x + cosf(a0) * ring_r, dc.y + sinf(a0) * ring_r);
         const ImVec2 e1(dc.x + cosf(a1) * ring_r, dc.y + sinf(a1) * ring_r);
-        const ImU32 c0 = gradient ? aurora_ramp(0.0f) : flat;
-        const ImU32 c1 = gradient ? aurora_ramp(1.0f) : flat;
-        draw->AddCircleFilled(e0, cap_r, c0, 16);
-        draw->AddCircleFilled(e1, cap_r, c1, 16);
+        draw->AddCircleFilled(e0, cap_r, seg_col(0.0f), 16);
+        draw->AddCircleFilled(e1, cap_r, seg_col(1.0f), 16);
     };
 
     const float arc_start = -1.57079633f;
-    if (st.busy) {
-        const float spin = anim ? (float)ImGui::GetTime() * 3.4f : 0.0f;
-        draw_ring_arc(arc_start + spin, arc_start + spin + 2.1f, ring_w, true, 0, 30);
+    if (st.busy && !st.errored) {
+        // Spinning comet while the session is being brought up or torn down.
+        const float spin = anim ? (float)hero_now * 3.6f : 0.9f;
+        draw_ring_arc(arc_start + spin, arc_start + spin + 2.1f, ring_w,
+                      IM_COL32(255, 255, 255, 255), 1.0f, 30);
         draw_ring_arc(arc_start + spin + 2.1f, arc_start + spin + 3.3f, ring_w * 0.8f,
-                      false, IM_COL32(125, 211, 252, 70), 0);
+                      IM_COL32(125, 211, 252, 70), 0.0f, 0);
+        if (anim) ui_request_redraw();
     } else if (st.errored) {
-        draw_ring_arc(arc_start, arc_start + 5.0f, ring_w, false, aurora::Rose(), 28);
-    } else if (st.connected) {
-        draw_ring_arc(arc_start, arc_start + 6.2831853f * 0.781f, ring_w, true, 0, 34);
+        draw_ring_arc(arc_start, arc_start + 5.0f, ring_w, aurora::Rose(), 0.0f, 28);
     } else {
-        draw_ring_arc(arc_start, arc_start + 6.2831853f * 0.669f, ring_w * 0.9f, false,
-                      IM_COL32(255, 255, 255, 72), 0);
+        const float sweep = 6.2831853f * (0.669f + 0.112f * lit_t);
+        draw_ring_arc(arc_start, arc_start + sweep, ring_w * (0.9f + 0.1f * lit_t),
+                      IM_COL32(190, 225, 255, 92), lit_t,
+                      (int)std::lround(34.0f * lit_t));
+        // A slow breathing halo while the tunnel is up.
+        if (anim && lit_t > 0.02f) {
+            const float breath = 0.5f + 0.5f * sinf((float)hero_now * 1.7f);
+            draw->AddCircle(dc, ring_r + (5.0f + 3.0f * breath) * q,
+                            aurora::Alpha(aurora::Mint(), (int)std::lround((8.0f + 10.0f * breath) * lit_t)),
+                            72, 1.6f * q);
+            ui_request_redraw();
+        }
     }
 
     // --- core disc ---------------------------------------------------------
     const float cr = hs * 0.395f; // 98 / 124 of the dial radius
-    const bool dark_core = st.connected || st.errored || st.busy;
-    if (dark_core) {
-        const ImU32 rim = st.errored ? aurora::Rose() : (st.busy ? aurora::Sky() : aurora::Mint());
-        draw->AddCircleFilled(dc, cr + 5.0f * q, aurora::Alpha(rim, 26), 64);
-        draw->AddCircleFilled(dc, cr, IM_COL32(10, 20, 36, 236), 72);
-        draw->AddCircleFilled(ImVec2(dc.x - cr * 0.26f, dc.y - cr * 0.32f), cr * 0.60f,
-                              IM_COL32(125, 211, 252, 16), 48);
-        draw->AddCircleFilled(ImVec2(dc.x - cr * 0.34f, dc.y - cr * 0.40f), cr * 0.30f,
-                              IM_COL32(125, 211, 252, 10), 40);
-        draw->AddCircle(dc, cr - 0.8f * q, aurora::Alpha(rim, 112), 72, 1.8f * q);
-        draw->PathArcTo(dc, cr - 4.0f * q, -2.55f, -0.78f, 24);
-        draw->PathStroke(IM_COL32(255, 255, 255, 52), 0, 1.5f * q);
-    } else {
-        draw->AddCircleFilled(dc, cr + 7.0f * q, IM_COL32(94, 234, 212, 30), 64);
-        draw->AddCircleFilled(dc, cr, IM_COL32(94, 234, 212, 255), 72);
-        const ImU32 c0 = IM_COL32(94, 234, 212, 255);
-        const ImU32 c1 = IM_COL32(125, 211, 252, 255);
-        const ImU32 c2 = IM_COL32(165, 180, 252, 255);
-        for (int i = 1; i <= 26; ++i) {
-            const float t = (float)i / 26.0f;
-            const ImU32 c = t < 0.52f ? aurora::Mix(c0, c1, t / 0.52f)
-                                      : aurora::Mix(c1, c2, (t - 0.52f) / 0.48f);
-            const float rr = cr * (1.0f - 0.54f * t);
-            draw->AddCircleFilled(ImVec2(dc.x + cr * 0.34f * t, dc.y + cr * 0.44f * t),
-                                  rr, c, 72);
+    const bool dark_core = dark_t > 0.5f;
+    if (dark_t < 0.995f) {
+        // Idle disc: aurora gradient (mint -> sky -> periwinkle), fading out as
+        // the session comes up.
+        const int ga = (int)std::lround(255.0f * (1.0f - dark_t));
+        draw->AddCircleFilled(dc, cr + 7.0f * q, IM_COL32(56, 189, 248, (int)std::lround(26.0f * (1.0f - dark_t))), 64);
+        draw->AddCircleFilled(dc, cr, IM_COL32(45, 212, 191, ga), 72);
+        // Deeper teal -> sky -> indigo so the idle dial reads as rich glass
+        // instead of a washed pastel.
+        const ImU32 c0 = IM_COL32(45, 212, 191, 255);
+        const ImU32 c1 = IM_COL32(56, 189, 248, 255);
+        const ImU32 c2 = IM_COL32(129, 140, 248, 255);
+        if (dark_t < 0.90f) {
+            for (int i = 1; i <= 26; ++i) {
+                const float t = (float)i / 26.0f;
+                const ImU32 c = t < 0.52f ? aurora::Mix(c0, c1, t / 0.52f)
+                                          : aurora::Mix(c1, c2, (t - 0.52f) / 0.48f);
+                const float rr = cr * (1.0f - 0.54f * t);
+                draw->AddCircleFilled(ImVec2(dc.x + cr * 0.34f * t, dc.y + cr * 0.44f * t),
+                                      rr, aurora::Alpha(c, ga), 72);
+            }
+            draw->AddCircleFilled(ImVec2(dc.x - cr * 0.30f, dc.y - cr * 0.38f), cr * 0.55f,
+                                  IM_COL32(255, 255, 255, (int)std::lround(18.0f * (1.0f - dark_t))), 48);
+            draw->AddCircle(dc, cr - 0.8f * q, IM_COL32(255, 255, 255, (int)std::lround(78.0f * (1.0f - dark_t))), 72, 1.6f * q);
+            draw->PathArcTo(dc, cr - 4.0f * q, -2.55f, -0.78f, 24);
+            draw->PathStroke(IM_COL32(255, 255, 255, (int)std::lround(54.0f * (1.0f - dark_t))), 0, 1.5f * q);
         }
-        draw->AddCircleFilled(ImVec2(dc.x - cr * 0.30f, dc.y - cr * 0.38f), cr * 0.55f,
-                              IM_COL32(255, 255, 255, 28), 48);
-        draw->AddCircle(dc, cr - 0.8f * q, IM_COL32(255, 255, 255, 92), 72, 1.6f * q);
+    }
+    if (dark_t > 0.005f) {
+        // Connected / connecting / failed disc: dark glass with a lit rim.
+        const ImU32 rim = st.errored ? aurora::Rose() : (st.busy ? aurora::Sky() : aurora::Mint());
+        const int da = (int)std::lround(dark_t);
+        draw->AddCircleFilled(dc, cr + 5.0f * q, aurora::Alpha(rim, (int)std::lround(26.0f * dark_t)), 64);
+        draw->AddCircleFilled(dc, cr, IM_COL32(10, 20, 36, (int)std::lround(236.0f * dark_t)), 72);
+        draw->AddCircleFilled(ImVec2(dc.x - cr * 0.26f, dc.y - cr * 0.32f), cr * 0.60f,
+                              IM_COL32(125, 211, 252, (int)std::lround(16.0f * dark_t)), 48);
+        draw->AddCircleFilled(ImVec2(dc.x - cr * 0.34f, dc.y - cr * 0.40f), cr * 0.30f,
+                              IM_COL32(125, 211, 252, (int)std::lround(10.0f * dark_t)), 40);
+        draw->AddCircle(dc, cr - 0.8f * q, aurora::Alpha(rim, (int)std::lround(112.0f * dark_t)), 72, 1.8f * q);
         draw->PathArcTo(dc, cr - 4.0f * q, -2.55f, -0.78f, 24);
-        draw->PathStroke(IM_COL32(255, 255, 255, 70), 0, 1.5f * q);
+        draw->PathStroke(IM_COL32(255, 255, 255, (int)std::lround(52.0f * dark_t)), 0, 1.5f * q);
+        (void)da;
     }
     if (hover > 0.01f && !st.disabled)
         draw->AddCircleFilled(dc, cr, IM_COL32(255, 255, 255, (int)std::lround(22.0f * hover)), 72);
@@ -9613,19 +9689,37 @@ static float render_aurora_hero(const ImVec2& top_center, float q, const AuroraH
         draw->AddCircleFilled(dc, cr, IM_COL32(5, 14, 26, 120), 72);
 
     ImU32 glyph_col;
-    if (dark_core) {
-        if (st.disabled) glyph_col = IM_COL32(130, 155, 180, 170);
-        else if (st.errored) glyph_col = IM_COL32(255, 170, 180, 255);
-        else if (st.busy) glyph_col = IM_COL32(186, 230, 253, 235);
-        else glyph_col = IM_COL32(155, 248, 235, 255);
-    } else {
-        glyph_col = st.disabled ? IM_COL32(5, 24, 36, 150) : IM_COL32(5, 24, 36, 255);
-    }
+    if (st.disabled)
+        glyph_col = dark_core ? IM_COL32(130, 155, 180, 170) : IM_COL32(5, 24, 36, 150);
+    else if (st.errored) glyph_col = IM_COL32(255, 170, 180, 255);
+    else if (st.busy) glyph_col = IM_COL32(186, 230, 253, 235);
+    else glyph_col = aurora::Mix(IM_COL32(5, 24, 36, 255), IM_COL32(155, 248, 235, 255), dark_t);
     if (dark_core && !st.disabled)
         draw->AddCircleFilled(dc, 32.0f * q,
-            aurora::Alpha(st.errored ? aurora::Rose() : (st.busy ? aurora::Sky() : aurora::Mint()), 22), 40);
-    aurora_glyph(draw, AuroraIcon::Power, dc, hs * (44.0f / 124.0f), glyph_col);
+            aurora::Alpha(st.errored ? aurora::Rose() : (st.busy ? aurora::Sky() : aurora::Mint()),
+                          (int)std::lround(22.0f * dark_t)), 40);
+    // Busy keeps the power glyph, with a slow pulse so the dial reads as alive
+    // even before the ring spin is noticed.
+    const float busy_pulse = st.busy && anim ? (0.94f + 0.06f * (0.5f + 0.5f * sinf((float)hero_now * 4.2f))) : 1.0f;
+    aurora_glyph(draw, AuroraIcon::Power, dc, hs * (44.0f / 124.0f) * busy_pulse, glyph_col);
 
+    // Ripple: one expanding ring per press or state change.
+    if (anim && s_hero_ripple_t > 0.0) {
+        const double elapsed = hero_now - s_hero_ripple_t;
+        const float life = 0.62f;
+        if (elapsed >= 0.0 && elapsed < life) {
+            const float t = (float)(elapsed / life);
+            const float e = 1.0f - (1.0f - t) * (1.0f - t);
+            const float rr = cr + (dr - cr + 12.0f * q) * e;
+            draw->AddCircle(dc, rr, aurora::Alpha(s_hero_ripple_col,
+                            (int)std::lround(130.0f * (1.0f - t))), 72, 2.4f * q);
+            draw->AddCircle(dc, rr * 0.985f, aurora::Alpha(s_hero_ripple_col,
+                            (int)std::lround(42.0f * (1.0f - t))), 72, 5.0f * q);
+            ui_request_redraw();
+        } else if (elapsed >= life) {
+            s_hero_ripple_t = -1.0;
+        }
+    }
     if (focused)
         draw->AddCircle(dc, dr + 3.0f * q, IM_COL32(173, 220, 255, 200), 72, 1.6f * q);
     out_connect = clicked;
@@ -9633,8 +9727,16 @@ static float render_aurora_hero(const ImVec2& top_center, float q, const AuroraH
     y = dc.y + dr;
 
     // --- Stop tunnel ghost pill, only when a tunnel is up ------------------
-    if (st.show_stop) {
-        y += 14.0f * q;
+    // It slides and fades in when the session comes up and out when it drops;
+    // the height this returns follows the same progress so whatever sits
+    // below glides with it instead of jumping a row.
+    const float stop_t = aurora_ease(conn_id ^ 0x77AA55CCu, st.show_stop ? 1.0f : 0.0f, 14.0f);
+    const float stop_slot = 14.0f * q + 40.0f * q;
+    if (stop_t > 0.01f) {
+        const float fp = std::clamp(stop_t, 0.0f, 1.0f);
+        const float eased = 1.0f - (1.0f - fp) * (1.0f - fp);
+        const float slide = (1.0f - eased) * 10.0f * q;
+        const float pill_top = y + 14.0f * q * fp + slide;
         const char* stop_label = st.tun_paused ? "Start tunnel" : "Stop tunnel";
         const float pill_h = 40.0f * q;
         const float stop_size = 14.0f * q;
@@ -9643,28 +9745,36 @@ static float render_aurora_hero(const ImVec2& top_center, float q, const AuroraH
         const float stop_gap = 8.0f * q;
         const ImVec2 stop_text = aurora_text_size(stop_label, stop_size, true);
         const float pill_w = stop_pad * 2.0f + stop_icon + stop_gap + stop_text.x;
-        const ImVec2 smin(std::floor(cx - pill_w * 0.5f), std::floor(y));
+        const ImVec2 smin(std::floor(cx - pill_w * 0.5f), std::floor(pill_top));
         const ImVec2 smax(smin.x + pill_w, smin.y + pill_h);
-        ImGui::SetCursorScreenPos(smin);
-        const bool stop_clicked = ImGui::InvisibleButton("##aurora_stop_tunnel",
-            ImVec2(pill_w, pill_h), ImGuiButtonFlags_EnableNav);
-        const bool s_hover = ImGui::IsItemHovered();
-        const bool s_held = ImGui::IsItemActive();
-        const bool s_focus = ImGui::IsItemFocused() && ImGui::GetIO().NavVisible;
-        if (s_hover) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-        UiText::ItemTooltip("%s", st.tun_paused ? "Resume the tunnel" : "Pause the tunnel without closing the session");
-        const float sh = aurora_ease(ImGui::GetID("##aurora_stop_tunnel") ^ 0x6C8E9CF5u,
-                                     s_hover ? 1.0f : 0.0f, 18.0f);
+        bool s_hover = false, s_held = false, s_focus = false, stop_clicked = false;
+        float sh = 0.0f;
+        if (st.show_stop && fp > 0.5f) {
+            ImGui::SetCursorScreenPos(smin);
+            stop_clicked = ImGui::InvisibleButton("##aurora_stop_tunnel",
+                ImVec2(pill_w, pill_h), ImGuiButtonFlags_EnableNav);
+            s_hover = ImGui::IsItemHovered();
+            s_held = ImGui::IsItemActive();
+            s_focus = ImGui::IsItemFocused() && ImGui::GetIO().NavVisible;
+            if (s_hover) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            UiText::ItemTooltip("%s", st.tun_paused ? "Resume the tunnel" : "Pause the tunnel without closing the session");
+            sh = aurora_ease(ImGui::GetID("##aurora_stop_tunnel") ^ 0x6C8E9CF5u,
+                             s_hover ? 1.0f : 0.0f, 18.0f);
+        }
+        auto pa = [&](int a) { return (int)std::lround((float)a * fp); };
         const float rad = pill_h * 0.5f;
-        const ImU32 amber = IM_COL32(251, 191, 36, 255);
+        const ImU32 amber = aurora::Alpha(IM_COL32(251, 191, 36, 255), pa(255));
         draw->AddRectFilled(smin, smax,
-            IM_COL32(251, 191, 36, (int)std::lround((33.0f + 22.0f * sh) * (s_held ? 1.3f : 1.0f))), rad);
+            aurora::Alpha(IM_COL32(251, 191, 36, 255),
+                          pa((int)std::lround((33.0f + 22.0f * sh) * (s_held ? 1.3f : 1.0f)))), rad);
         if (sh > 0.01f)
             draw->AddRectFilled(ImVec2(smin.x + 2.0f, smax.y + 2.0f),
                                 ImVec2(smax.x - 2.0f, smax.y + 6.0f * q),
-                                IM_COL32(251, 191, 36, (int)std::lround(16.0f * sh)), rad);
+                                aurora::Alpha(IM_COL32(251, 191, 36, 255),
+                                              pa((int)std::lround(16.0f * sh))), rad);
         draw->AddRect(smin, smax,
-            IM_COL32(251, 191, 36, (int)std::lround(87.0f + 55.0f * sh)), rad, 0, 1.0f);
+            aurora::Alpha(IM_COL32(251, 191, 36, 255),
+                          pa((int)std::lround(87.0f + 55.0f * sh))), rad, 0, 1.0f);
         if (s_focus)
             draw->AddRect(ImVec2(smin.x - 2.0f, smin.y - 2.0f),
                           ImVec2(smax.x + 2.0f, smax.y + 2.0f),
@@ -9674,11 +9784,10 @@ static float render_aurora_hero(const ImVec2& top_center, float q, const AuroraH
                      stop_icon, amber);
         aurora_text(draw, ImVec2(smin.x + stop_pad + stop_icon + stop_gap,
                                  std::floor(smin.y + (pill_h - stop_text.y) * 0.5f)),
-                    IM_COL32(252, 211, 77, 255), stop_label, stop_size, true);
+                    aurora::Alpha(IM_COL32(252, 211, 77, 255), pa(255)), stop_label, stop_size, true);
         if (stop_clicked) out_tunnel = true;
-        y += pill_h;
     }
-    return (y + 2.0f * q) - top_center.y;
+    return (y + stop_slot * stop_t + 2.0f * q) - top_center.y;
 }
 
 // Slim exit card: flag + refresh stacked at the left, IPv4 + IR and the full
@@ -9906,14 +10015,18 @@ static float render_home_stats_strip(const ImVec2& pos, float width, float q,
     const float rate_blend = animations ? (1.0f - std::exp(-dt * 6.0f)) : 1.0f;
     anim_rx += ((double)telem.rx_bytes_sec - anim_rx) * rate_blend;
     anim_tx += ((double)telem.tx_bytes_sec - anim_tx) * rate_blend;
+    if (!connected) { anim_rx = 0.0; anim_tx = 0.0; }
     if (anim_rx < 0.5) anim_rx = 0.0;
     if (anim_tx < 0.5) anim_tx = 0.0;
     char dl_fmt[32], ul_fmt[32];
     fmt_rate(dl_fmt, sizeof(dl_fmt), (uint64_t)std::llround(anim_rx));
     fmt_rate(ul_fmt, sizeof(ul_fmt), (uint64_t)std::llround(anim_tx));
+    // Totals are for this session only: they read zero while disconnected and
+    // start again from zero on the next connect (the core also resets its
+    // counters on Disconnected; zeroing here keeps stale samples hidden).
     char dl_total_qty[32], ul_total_qty[32];
-    fmt_bytes(dl_total_qty, sizeof(dl_total_qty), telem.total_rx);
-    fmt_bytes(ul_total_qty, sizeof(ul_total_qty), telem.total_tx);
+    fmt_bytes(dl_total_qty, sizeof(dl_total_qty), connected ? telem.total_rx : 0ULL);
+    fmt_bytes(ul_total_qty, sizeof(ul_total_qty), connected ? telem.total_tx : 0ULL);
     auto split_quantity = [](char* text, char* value, size_t value_len,
                              char* unit, size_t unit_len) {
         char* space = std::strchr(text, ' ');
@@ -10195,7 +10308,8 @@ static void render_home_aurora(const FcaeTelemetry& telem, bool connected, bool 
         const float transport_h = render_home_transport_row(ImVec2(x0, y), art_w, q);
         y += transport_h + 10.0f * q;
         render_home_summary(ImVec2(x0, y), art_w);
-        const float sponsor_h = 44.0f * q + std::max(ui_sponsor_card_height(s_sponsor.message_scale), 130.0f * q);
+        const float sponsor_h = 44.0f * q + (s_sponsor.available
+            ? std::max(ui_sponsor_card_height(s_sponsor.message_scale), 130.0f * q) : 78.0f * q);
         y += sponsor_h + 14.0f * q;
         ImGui::SetCursorScreenPos(ImVec2(origin.x, y));
         ImGui::Dummy(ImVec2(1.0f, 1.0f));
@@ -10221,7 +10335,8 @@ static void render_home_aurora(const FcaeTelemetry& telem, bool connected, bool 
         const float transport_h = render_home_transport_row(ImVec2(right_x, ry), right_w, q);
         ry += transport_h + 14.0f * q;
         render_home_summary(ImVec2(right_x, ry), right_w);
-        const float sponsor_h = 44.0f * q + std::max(ui_sponsor_card_height(s_sponsor.message_scale), 130.0f * q);
+        const float sponsor_h = 44.0f * q + (s_sponsor.available
+            ? std::max(ui_sponsor_card_height(s_sponsor.message_scale), 130.0f * q) : 78.0f * q);
         ry += sponsor_h + 14.0f * q;
         const float bottom = std::max(left_y, ry);
         ImGui::SetCursorScreenPos(ImVec2(origin.x, bottom));
@@ -11513,7 +11628,7 @@ void render_ui() {
             const float set_pane_x = set_col_origin.x + (set_col_avail - set_pane_w) * 0.5f;
             if (settings_page_cat < 0 || settings_page_cat >= IM_ARRAYSIZE(settings_page_cats))
                 settings_page_cat = 0;
-            aurora_title_row("Settings", settings_page_cats[settings_page_cat], set_pane_x, set_pane_w, q);
+            aurora_title_row("Settings", nullptr, set_pane_x, set_pane_w, q);
             ImGui::SetCursorScreenPos(ImVec2(set_pane_x, ImGui::GetCursorScreenPos().y));
             aurora_chip_rail(settings_page_cats, IM_ARRAYSIZE(settings_page_cats),
                              &settings_page_cat, set_pane_x, set_pane_w, q);
@@ -11748,8 +11863,17 @@ void render_ui() {
                         const float ph = 25.0f * q;
                         const ImVec2 pp(p.x + row_w - row_pad - pw, std::floor(y + (rh - ph) * 0.5f));
                         if (aurora_pill_button("##btn_check_now", "Check now", pp, ImVec2(pw, ph), q,
-                                               AuroraPillKind::Mint))
+                                               AuroraPillKind::Mint)) {
+                            // Same reset as the header pill: discard the old
+                            // answer so this check is painted, not the last one.
                             ui_update_check_async(g_app.check_prereleases);
+                            s_update_checked = false;
+                            s_update_available = false;
+                            s_check_start_time = std::chrono::steady_clock::now();
+                            s_update_result_signature.clear();
+                            s_update_check_requested = true;
+                            ui_request_redraw();
+                        }
                         y += rh;
                     }
                     end_block(p, y - p.y);
@@ -12234,11 +12358,9 @@ void render_ui() {
                         default: ++fcount[4]; break;
                     }
                 }
-                char lines_sub[32];
-                snprintf(lines_sub, sizeof(lines_sub), "%d line%s", fcount[0], fcount[0] == 1 ? "" : "s");
                 const ImVec2 lcol = ImGui::GetCursorScreenPos();
                 const float lavail = std::max(1.0f, ImGui::GetContentRegionAvail().x);
-                aurora_title_row("Logs", lines_sub, lcol.x, lavail, q);
+                aurora_title_row("Logs", nullptr, lcol.x, lavail, q);
                 ImGui::SetCursorScreenPos(ImVec2(lcol.x, ImGui::GetCursorScreenPos().y));
                 static const char* const log_filter_names[] = { "All", "Info", "Warn", "Error", "Debug" };
                 aurora_chip_rail(log_filter_names, 5, &s_log_filter, lcol.x, lavail, q, fcount);
@@ -12684,20 +12806,9 @@ void render_ui() {
                 fd->AddRectFilled(ImVec2(fmin.x, fmin.y + 1.0f), ImVec2(fmin.x + fw, fmin.y + fh),
                                   IM_COL32(4, 10, 20, 84));
                 fd->AddRectFilled(fmin, ImVec2(fmin.x + fw, fmin.y + 1.0f), IM_COL32(255, 255, 255, 20));
-                char summary[96];
-                snprintf(summary, sizeof(summary), "%d line%s", (int)log_total, log_total == 1 ? "" : "s");
-                const float sum_size = 10.5f * fq;
-                const ImVec2 sb = aurora_text_size(summary, sum_size);
-                aurora_text(fd, ImVec2(fmin.x + 4.0f * fq, std::floor(fmin.y + (fh - sb.y) * 0.5f)),
-                            aurora::Ink2(), summary, sum_size);
-                const char* state = at_tail ? "following" : "paused";
-                const float st_size = 10.5f * fq;
-                const ImVec2 stb = aurora_text_size(state, st_size);
-                aurora_text(fd, ImVec2(fmin.x + 4.0f * fq + sb.x + 8.0f * fq,
-                                       std::floor(fmin.y + (fh - stb.y) * 0.5f)),
-                            at_tail ? aurora::Mint() : aurora::Amber(), state, st_size);
-                // Footer actions: Clear, Copy all, and the Latest jump tinted
-                // mint like every other primary action.
+                // Footer actions: Clear and Copy all on the left, Latest
+                // tinted mint and pushed to the right. The line count and
+                // follow state already live in the chips and the LIVE band.
                 const float ph = 25.0f * fq;
                 const float gap = 6.0f * fq;
                 auto pill_w = [&](const char* label) {
@@ -12706,7 +12817,7 @@ void render_ui() {
                 const float w_latest = pill_w("Latest");
                 const float w_copy = pill_w("Copy all");
                 const float w_clear = pill_w("Clear");
-                float px = fmin.x + fw - 4.0f * fq - w_latest - gap - w_copy - gap - w_clear;
+                float px = fmin.x + 4.0f * fq;
                 const float py = std::floor(fmin.y + (fh - ph) * 0.5f);
                 if (aurora_pill_button("##log_clearall", "Clear", ImVec2(px, py), ImVec2(w_clear, ph), fq)) {
                     g_app.clear_logs(); follow_tail = true; s_log_scroll_pending = true;
@@ -12718,8 +12829,8 @@ void render_ui() {
                     g_app.note_copy("Copied!");
                 }
                 UiText::ItemTooltip("Copy all log lines");
-                px += w_copy + gap;
-                if (aurora_pill_button("##logs_latest", "Latest", ImVec2(px, py), ImVec2(w_latest, ph), fq,
+                const float latest_x = fmin.x + fw - 4.0f * fq - w_latest;
+                if (aurora_pill_button("##logs_latest", "Latest", ImVec2(latest_x, py), ImVec2(w_latest, ph), fq,
                                        AuroraPillKind::Mint)) {
                     g_app.auto_scroll = true; follow_tail = true;
                     manual_scroll_last_frame = false; s_log_scroll_pending = true;
