@@ -14,10 +14,9 @@
 //   * Phone / small window: dialogs that edit or list things fill the work
 //     area edge to edge, with square corners and page-level padding, so forms,
 //     lists and the keyboard get the whole screen.
-//   * Phone / small window, `fcae_dialog_sheet`: short alerts dock as a
-//     bottom sheet that wraps its content (max 85% of the screen), so an alert
-//     is answered where the thumb already is instead of stretching a sentence
-//     across a full-screen black page.
+//   * Phone / small window, `fcae_dialog_sheet`: short alerts stay centred as
+//     a rounded glass card that wraps its content (max 85% of the screen), so
+//     an info/alert dialog is never stranded at the bottom of the screen.
 //
 // `preferred` is the desktop width/height in pixels; a phone sheet uses its
 // content height and ignores `preferred.y`. The dialog surface stays opaque
@@ -34,11 +33,12 @@ inline bool begin(const char* name, const ImVec2& preferred, bool* open,
     // landscape window: a dialog that cannot sit as a card fills the work area.
     const bool phone = work.x < 640.0f * q || work.y < 480.0f * q;
     const bool full_screen = phone && !phone_sheet;
-    const bool sheet = phone && phone_sheet;
+    const bool sheet = phone_sheet;
 
     const float margin = full_screen ? 0.0f : (sheet ? 12.0f * q : 24.0f * q);
     const float room_w = std::max(1.0f, work.x - margin * 2.0f);
     const float room_h = std::max(1.0f, work.y - margin * 2.0f);
+    const ImVec2 center(vp->WorkPos.x + work.x * 0.5f, vp->WorkPos.y + work.y * 0.5f);
     const bool auto_height = sheet || preferred.y <= 0.0f;
     float card_w = preferred.x > 0.0f ? preferred.x : 480.0f * q;
     card_w = std::clamp(card_w, std::min(room_w, 280.0f * q), room_w);
@@ -51,20 +51,15 @@ inline bool begin(const char* name, const ImVec2& preferred, bool* open,
         ImGui::SetNextWindowSizeConstraints(work, work);
         flags &= ~ImGuiWindowFlags_AlwaysAutoResize;
     } else if (sheet) {
-        const float sheet_w = std::max(1.0f, work.x - margin * 2.0f);
-        // Bottom docked, wrapping its content; a long alert scrolls instead of
-        // growing past the screen.
-        ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + work.x * 0.5f,
-                                       vp->WorkPos.y + work.y - margin),
-                                ImGuiCond_Always, ImVec2(0.5f, 1.0f));
-        ImGui::SetNextWindowSize(ImVec2(sheet_w, 0.0f), ImGuiCond_Always);
-        ImGui::SetNextWindowSizeConstraints(ImVec2(sheet_w, 1.0f),
-                                            ImVec2(sheet_w, work.y * 0.85f));
+        // Phone info/alert: a centred glass card, wrapping its content; a long
+        // alert scrolls instead of growing past 85% of the screen.
+        ImGui::SetNextWindowPos(center, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+        ImGui::SetNextWindowSize(ImVec2(card_w, 0.0f), ImGuiCond_Always);
+        ImGui::SetNextWindowSizeConstraints(ImVec2(card_w, 1.0f),
+                                            ImVec2(card_w, work.y * 0.85f));
         flags |= ImGuiWindowFlags_AlwaysAutoResize;
     } else {
-        ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + work.x * 0.5f,
-                                       vp->WorkPos.y + work.y * 0.5f),
-                                ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+        ImGui::SetNextWindowPos(center, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
         if (auto_height) {
             // width fixed by the API, height measured from the content and
             // clamped to the room left on screen.
@@ -129,7 +124,7 @@ inline bool fcae_dialog(const char* name, const ImVec2& preferred,
     return fcae_dialog_detail::begin(name, preferred, open, flags, false);
 }
 
-// Responsive, with short alerts docked as a bottom sheet on a phone.
+// Responsive, with short alerts kept centred as a compact glass card on a phone.
 inline bool fcae_dialog_sheet(const char* name, const ImVec2& preferred,
                               bool* open = nullptr, ImGuiWindowFlags flags = 0) {
     return fcae_dialog_detail::begin(name, preferred, open, flags, true);

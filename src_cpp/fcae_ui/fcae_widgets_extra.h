@@ -181,7 +181,7 @@ struct ComboArrow {
 inline ComboArrow CaptureComboArrow(const char* label, const char* preview_value,
                                     ImGuiComboFlags flags) {
     ComboArrow out;
-    if (!label || (flags & ImGuiComboFlags_NoArrowButton)) return out;
+    if (!label) return out;
     ImGuiWindow* window = ImGui::GetCurrentWindow();
     if (!window || window->SkipItems || !window->DrawList) return out;
 
@@ -197,6 +197,8 @@ inline ComboArrow CaptureComboArrow(const char* label, const char* preview_value
             : ImGui::CalcItemWidth();
     const ImVec2 min = window->DC.CursorPos;
     out.frame = ImRect(min, Offset(min, width, label_size.y + style.FramePadding.y * 2.0f));
+    // The frame is useful even without an arrow: the popup below anchors to it.
+    if (flags & ImGuiComboFlags_NoArrowButton) return out;
     const float value_x2 = ImMax(out.frame.Min.x, out.frame.Max.x - arrow_size);
     // This is the same visibility condition used by BeginCombo(). A very
     // narrow frame has no arrow to flip.
@@ -287,9 +289,10 @@ inline bool BeginCombo(const char* label, const char* preview_value, ImGuiComboF
     const detail::ComboArrow arrow = detail::CaptureComboArrow(label, preview_value, flags);
     const detail::FrostedComboFill frost(arrow.frame, arrow.rounding);
 
-    // Every combo menu opens centred in the work area with a short upward
-    // settle instead of hanging half off the field's lower-left corner. The
-    // state lives in the window's storage; animations off snaps it open.
+    // A combo menu opens directly below its field (left aligned, clamped to
+    // the work area, with a short downward settle) instead of floating in the
+    // middle of the screen. The reveal state lives in the window's storage;
+    // animations off snaps it open.
     ImGuiContext& g = *GImGui;
     ImGuiWindow* const host = ImGui::GetCurrentWindow();
     const ImGuiID combo_id = host ? host->GetID(label) : 0;
@@ -313,18 +316,36 @@ inline bool BeginCombo(const char* label, const char* preview_value, ImGuiComboF
     const float settled = 1.0f - (1.0f - reveal) * (1.0f - reveal) * (1.0f - reveal);
     const ImVec2 work_pos = ImGui::GetMainViewport()->WorkPos;
     const ImVec2 work_size = ImGui::GetMainViewport()->WorkSize;
-    ImGui::SetNextWindowPos(
-        ImVec2(work_pos.x + work_size.x * 0.5f,
-               work_pos.y + work_size.y * 0.5f + (1.0f - settled) * 12.0f * q),
-        ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    // BeginComboPopup() repositions its window below the field when the popup
-    // window was active last frame. Hiding that flag for the call leaves the
-    // centred NextWindowPos above in charge; nothing else is changed upstream.
+    const bool have_frame = arrow.frame.GetWidth() > 0.0f && arrow.frame.GetHeight() > 0.0f;
+    if (have_frame) {
+        const float gap = 4.0f * q;
+        const float frame_w = arrow.frame.GetWidth();
+        float below_x = arrow.frame.Min.x;
+        if (below_x + frame_w > work_pos.x + work_size.x - 6.0f * q)
+            below_x = work_pos.x + work_size.x - 6.0f * q - frame_w;
+        below_x = std::max(work_pos.x + 6.0f * q, below_x);
+        const float below_y = arrow.frame.Max.y + gap;
+        ImGui::SetNextWindowPos(
+            ImVec2(below_x, below_y - (1.0f - settled) * 8.0f * q),
+            ImGuiCond_Always, ImVec2(0.0f, 0.0f));
+        // Keep the menu inside the work area: cap its height to the room
+        // below the field so a long list scrolls instead of running offscreen.
+        float max_h = std::max(72.0f * q, work_pos.y + work_size.y - below_y - 8.0f * q);
+        if (g.NextWindowData.HasFlags & ImGuiNextWindowDataFlags_HasSizeConstraint)
+            max_h = std::min(max_h, g.NextWindowData.SizeConstraintRect.Max.y);
+        else
+            max_h = std::min(max_h, (g.FontSize + g.Style.ItemSpacing.y) * 8.0f
+                                      + g.Style.WindowPadding.y * 2.0f);
+        ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), ImVec2(FLT_MAX, max_h));
+    }
+    // BeginComboPopup() repositions its window itself when the popup window
+    // was active last frame. Hiding that flag for the call leaves the
+    // below-field NextWindowPos above in charge; nothing else changes upstream.
     char popup_name[16];
     ImFormatString(popup_name, IM_COUNTOF(popup_name), "##Combo_%02d", g.BeginComboDepth);
     ImGuiWindow* const popup_window = ImGui::FindWindowByName(popup_name);
     const bool was_active = popup_window && popup_window->WasActive;
-    if (was_active) popup_window->WasActive = false;
+    if (have_frame && was_active) popup_window->WasActive = false;
     if (!(flags & ImGuiComboFlags_NoArrowButton)) PushComboArrowColors();
     const bool open = ImGui::BeginCombo(label, preview_value, flags);
     if (!(flags & ImGuiComboFlags_NoArrowButton)) ImGui::PopStyleColor(3);

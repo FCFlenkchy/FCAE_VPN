@@ -482,12 +482,13 @@ struct AppState {
     uint64_t logs_revision = 0; // guarded by logs_mutex, including ring eviction
     size_t logs_bytes = 0;
     std::atomic<bool> logging_enabled{true};
-    /// UI text scale in percent, applied every frame as style.FontScaleMain on
-    /// top of the host's per-monitor DPI factor. Rows size themselves from the
-    /// resulting font height, so buttons and spacing grow with the text instead
-    /// of clipping it. 100 = as designed; 75..250 is the accepted range, and
-    /// the fallback for a display whose scaling the window does not inherit.
-    int  ui_scale_percent = 100;
+    /// UI zoom in percent, applied every frame as style.FontScaleMain on top
+    /// of the host's per-monitor DPI factor. The layout sizes itself from the
+    /// resulting font height, so rows, padding and icons grow together instead
+    /// of clipping. 110 is the default comfortable zoom (the "UI zoom" slider
+    /// in App Settings changes it live); 100 = as originally designed, and
+    /// 75..250 is the accepted range.
+    int  ui_scale_percent = 110;
     bool auto_update_check  = true;
     // Show the device's public address on the Home card only while fully
     // disconnected. Connected sessions always use their active tunnel route.

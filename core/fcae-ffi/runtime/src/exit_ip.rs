@@ -2,12 +2,11 @@
 //!
 //! The fetch lives in the core, not in the UI shell: the shell polls the
 //! route-aware cache through `fcae_poll_exit_ip` and paints its answer, but
-//! never speaks HTTP of its own. Cloudflare's trace endpoint answers over HTTPS with a few
-//! hundred bytes of `key=value` lines -- the address a peer sees and the ISO
-//! country behind the flag. Two family-forced echo endpoints fill in the other
-//! address family: each name resolves to one family only, so whichever
-//! address the connection used is the one reported. A family the network
-//! cannot reach comes back empty and the card prints a dash for it.
+//! never speaks HTTP of its own. IPv4 and IPv6 are looked up at the same time,
+//! each family through its own family-forced providers, while Cloudflare's
+//! trace supplies the ISO country behind the flag (and a fallback address if
+//! an echo provider is down). A family the network cannot reach comes back
+//! empty and the card prints a dash for it.
 
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
@@ -26,12 +25,20 @@ use crate::session::RouteSnapshot;
 /// `ip=` and `loc=` come back on lines of their own; nothing else in the
 /// response is read.
 const TRACE_URL: &str = "https://www.cloudflare.com/cdn-cgi/trace";
-/// A-only and AAAA-only echo hosts, tried in order: the DNS answer forces the
-/// family, and a host that is unreachable or answers the wrong family falls
-/// through to the next one instead of leaving the row blank. A dual-stack
-/// network that only answers one of them still fills both rows it can.
-const IPV4_URLS: [&str; 2] = ["https://ipv4.icanhazip.com", "https://v4.api.ipify.org"];
-const IPV6_URLS: [&str; 2] = ["https://ipv6.icanhazip.com", "https://v6.api.ipify.org"];
+/// A-only and AAAA-only echo hosts. The DNS answer forces the family; both
+/// providers for each family race in parallel, so a single dead provider never
+/// blanks a row. IPv4 and IPv6 run at the same time, in one lookup.
+const IPV4_URLS: [&str; 2] = ["https://v4.api.ipify.org", "https://ipv4.icanhazip.com"];
+const IPV6_URLS: [&str; 2] = ["https://v6.api.ipify.org", "https://ipv6.icanhazip.com"];
+
+/// Bounds so a missing family stops the refresh spinner quickly instead of
+/// keeping the card loading until every timed-out request drains.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+const FAMILY_TIMEOUT: Duration = Duration::from_millis(3000);
+const TRACE_TIMEOUT: Duration = Duration::from_millis(3500);
+/// How long to wait on a still-pending family once the trace is settled and at
+/// least one address is already known.
+const PARTIAL_GRACE: Duration = Duration::from_millis(1000);
 
 /// One lookup's answer: both public address families and where they resolve.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -79,8 +86,8 @@ impl ExitIpProxy {
 
 fn client(proxy: Option<ExitIpProxy>) -> Result<reqwest::Client, ExitIpError> {
     let mut builder = reqwest::Client::builder()
-        .timeout(Duration::from_secs(4))
-        .connect_timeout(Duration::from_secs(2));
+        .timeout(Duration::from_secs(5))
+        .connect_timeout(CONNECT_TIMEOUT);
     if let Some(proxy) = proxy {
         let proxy = reqwest::Proxy::all(proxy.url())
             .map_err(|e| ExitIpError::Client(e.to_string()))?;
@@ -100,6 +107,7 @@ async fn fetch_trace(client: &reqwest::Client) -> Result<(String, String), ExitI
     let text = client
         .get(TRACE_URL)
         .header(k, v)
+        .timeout(TRACE_TIMEOUT)
         .send()
         .await
         .map_err(|e| ExitIpError::Request(e.to_string()))?
@@ -116,7 +124,7 @@ async fn fetch_trace(client: &reqwest::Client) -> Result<(String, String), ExitI
 /// not a failed lookup.
 async fn fetch_family(client: &reqwest::Client, url: &str, want_v6: bool) -> String {
     let (k, v) = user_agent();
-    let text = match client.get(url).header(k, v).send().await {
+    let text = match client.get(url).header(k, v).timeout(FAMILY_TIMEOUT).send().await {
         Ok(resp) => match resp.error_for_status() {
             Ok(resp) => resp.text().await.unwrap_or_default(),
             Err(_) => return String::new(),
@@ -179,18 +187,43 @@ fn looks_v6(addr: &str) -> bool {
 
 /// Run all requests concurrently, reporting each result as it lands so an
 /// unavailable family never delays the first paint.
-async fn fetch_lookup<F>(proxy: Option<ExitIpProxy>, publish: F) -> Result<ExitIp, ExitIpError>
+async fn fetch_lookup<F>(client: &reqwest::Client, publish: F) -> Result<ExitIp, ExitIpError>
 where
     F: Fn(&ExitIp),
 {
-    let client = client(proxy)?;
     collect_lookup(
-        fetch_trace(&client),
-        fetch_family_any(&client, &IPV4_URLS, false),
-        fetch_family_any(&client, &IPV6_URLS, true),
+        fetch_trace(client),
+        fetch_family_any(client, &IPV4_URLS, false),
+        fetch_family_any(client, &IPV6_URLS, true),
         publish,
     )
     .await
+}
+
+/// Build the card from whatever has arrived: the family echoes own their row,
+/// and the trace address fills whichever family it belongs to if that echo has
+/// not answered (or failed).
+fn assemble(trace: &Option<(String, String)>, v4: &str, v6: &str) -> ExitIp {
+    let country = trace.as_ref().map(|(_, c)| c.clone()).unwrap_or_default();
+    let (trace_ip, trace_is_v6) = match trace.as_ref().map(|(ip, _)| ip) {
+        Some(primary) => (primary.clone(), looks_v6(primary)),
+        None => (String::new(), false),
+    };
+    let ip4 = if !v4.is_empty() {
+        v4.to_string()
+    } else if !trace_is_v6 {
+        trace_ip.clone()
+    } else {
+        String::new()
+    };
+    let ip6 = if !v6.is_empty() {
+        v6.to_string()
+    } else if trace_is_v6 {
+        trace_ip
+    } else {
+        String::new()
+    };
+    ExitIp { ip4, ip6, country }
 }
 
 async fn collect_lookup<T, V4, V6, F>(
@@ -211,26 +244,15 @@ where
     let mut v4_done = false;
     let mut v6_done = false;
     let mut trace: Option<(String, String)> = None;
-    let mut v4: Option<String> = None;
-    let mut v6: Option<String> = None;
+    let mut v4 = String::new();
+    let mut v6 = String::new();
     let mut last_published: Option<ExitIp> = None;
+    let mut settle_at: Option<Instant> = None;
+
     loop {
-        tokio::select! {
-            result = &mut trace_future, if !trace_done => { trace_done = true; trace = result.ok(); }
-            result = &mut v4_future, if !v4_done => { v4_done = true; v4 = Some(result); }
-            result = &mut v6_future, if !v6_done => { v6_done = true; v6 = Some(result); }
-        }
-        // The trace is a convenience, not a requirement: a network with no
-        // route to Cloudflare still deserves the family echoes, and a network
-        // with no v6 route still deserves its v4 row. Build the card from
-        // whatever has landed and publish each improvement as it arrives.
-        let country = trace.as_ref().map(|(_, country)| country.clone()).unwrap_or_default();
-        let (ip4, ip6) = match trace.as_ref().map(|(ip, _)| ip) {
-            Some(primary) if looks_v6(primary) => (v4.clone().unwrap_or_default(), primary.clone()),
-            Some(primary) => (primary.clone(), v6.clone().unwrap_or_default()),
-            None => (v4.clone().unwrap_or_default(), v6.clone().unwrap_or_default()),
-        };
-        let info = ExitIp { ip4, ip6, country };
+        // Publish each improvement as it lands so an unavailable family never
+        // delays the first paint.
+        let info = assemble(&trace, &v4, &v6);
         if last_published.as_ref() != Some(&info) {
             publish(&info);
             last_published = Some(info.clone());
@@ -245,6 +267,53 @@ where
             }
             return Ok(info);
         }
+        // Once the trace has settled and at least one address is known, wait
+        // only a short grace period for a still-pending family. On a
+        // single-stack network the missing family would otherwise keep the
+        // spinner running until its full timeout expires.
+        if settle_at.is_none() && trace_done && (!info.ip4.is_empty() || !info.ip6.is_empty()) {
+            settle_at = Some(Instant::now() + PARTIAL_GRACE);
+        }
+        if let Some(at) = settle_at {
+            let now = Instant::now();
+            if now >= at {
+                return Ok(assemble(&trace, &v4, &v6));
+            }
+            let sleep = tokio::time::sleep(at - now);
+            tokio::pin!(sleep);
+            tokio::select! {
+                result = &mut trace_future, if !trace_done => {
+                    trace_done = true;
+                    trace = result.ok();
+                }
+                result = &mut v4_future, if !v4_done => {
+                    v4_done = true;
+                    if !result.is_empty() { v4 = result; }
+                }
+                result = &mut v6_future, if !v6_done => {
+                    v6_done = true;
+                    if !result.is_empty() { v6 = result; }
+                }
+                _ = &mut sleep => {
+                    return Ok(assemble(&trace, &v4, &v6));
+                }
+            }
+        } else {
+            tokio::select! {
+                result = &mut trace_future, if !trace_done => {
+                    trace_done = true;
+                    trace = result.ok();
+                }
+                result = &mut v4_future, if !v4_done => {
+                    v4_done = true;
+                    if !result.is_empty() { v4 = result; }
+                }
+                result = &mut v6_future, if !v6_done => {
+                    v6_done = true;
+                    if !result.is_empty() { v6 = result; }
+                }
+            }
+        }
     }
 }
 
@@ -255,11 +324,12 @@ where
 /// `proxy` is `None` only for the explicit disconnected-real-IP lookup. The
 /// shared UI cache passes the active session listener whenever it is connected.
 pub fn fetch_blocking_through(proxy: Option<ExitIpProxy>) -> Result<ExitIp, ExitIpError> {
+    let client = client(proxy)?;
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| ExitIpError::Client(e.to_string()))?;
-    rt.block_on(fetch_lookup(proxy, |_| {}))
+    rt.block_on(fetch_lookup(&client, |_| {}))
 }
 
 /// Direct lookup retained for callers that explicitly want the device address.
@@ -335,6 +405,9 @@ struct State {
     /// an old request is in flight, a new request may replace it; the old
     /// worker's completion is then ignored by the key/epoch check.
     in_flight: Option<RouteKey>,
+    /// When the current request started, so a worker that vanishes without
+    /// reporting cannot leave the card spinning forever.
+    in_flight_since: Option<Instant>,
     refresh: bool,
     /// Number of requests started for the current key. Automatic retries stop
     /// after MAX_ATTEMPTS; a route change or explicit Refresh starts over.
@@ -353,6 +426,7 @@ impl State {
             status: FCAE_EXIT_IP_DISCONNECTED,
             info: ExitIp::default(),
             in_flight: None,
+            in_flight_since: None,
             refresh: false,
             attempts: 0,
             retry_at: None,
@@ -388,6 +462,10 @@ impl Poll {
 pub struct Cache {
     state: Mutex<State>,
     epoch: AtomicU64,
+    /// Last built HTTP client, keyed by proxy URL ("direct" when there is no
+    /// proxy). Refreshes and retries on the same route reuse it instead of
+    /// rebuilding the TLS client on every lookup.
+    client_cache: Mutex<Option<(String, reqwest::Client)>>,
 }
 
 impl Cache {
@@ -395,7 +473,23 @@ impl Cache {
         Self {
             state: Mutex::new(State::new(0)),
             epoch: AtomicU64::new(0),
+            client_cache: Mutex::new(None),
         }
+    }
+
+    fn client_for(&self, proxy: Option<ExitIpProxy>) -> Result<reqwest::Client, ExitIpError> {
+        let key = proxy.map(|p| p.url()).unwrap_or_else(|| "direct".to_string());
+        {
+            let cache = self.client_cache.lock();
+            if let Some((cached_key, cached)) = cache.as_ref() {
+                if *cached_key == key {
+                    return Ok(cached.clone());
+                }
+            }
+        }
+        let built = client(proxy)?;
+        *self.client_cache.lock() = Some((key, built.clone()));
+        Ok(built)
     }
 
     /// Invalidate both the visible value and every worker that may still be
@@ -434,6 +528,7 @@ impl Cache {
                 state.retry_at = None;
                 state.attempts = 0;
                 state.in_flight = None;
+                state.in_flight_since = None;
                 state.in_flight_request_id = 0;
                 // A new route fetches regardless of an old manual refresh.
                 state.refresh = false;
@@ -449,6 +544,7 @@ impl Cache {
                 state.refresh = false;
                 state.retry_at = None;
                 state.in_flight = None;
+                state.in_flight_since = None;
                 state.in_flight_request_id = 0;
                 return Poll::idle(route.generation, state.status, ExitIp::default());
             }
@@ -466,6 +562,7 @@ impl Cache {
                 state.refresh = false;
                 state.attempts = 0;
                 state.in_flight = None;
+                state.in_flight_since = None;
                 state.in_flight_request_id = 0;
             }
 
@@ -485,11 +582,23 @@ impl Cache {
             }
 
             if state.in_flight.as_ref() == Some(&key) {
-                return Poll {
-                    generation: route.generation,
-                    state: state.status,
-                    info: visible_info,
-                };
+                const IN_FLIGHT_LIMIT: Duration = Duration::from_secs(12);
+                if state.in_flight_since.map_or(false, |since| since.elapsed() > IN_FLIGHT_LIMIT) {
+                    // A worker that vanished without reporting (e.g. a panic)
+                    // must not leave the card spinning forever. Mark the
+                    // attempt failed; an explicit Refresh restarts it.
+                    state.in_flight = None;
+                    state.in_flight_since = None;
+                    state.in_flight_request_id = 0;
+                    state.status = FCAE_EXIT_IP_FAILED;
+                    state.retry_at = None;
+                } else {
+                    return Poll {
+                        generation: route.generation,
+                        state: state.status,
+                        info: visible_info,
+                    };
+                }
             }
 
             if state.status == FCAE_EXIT_IP_FAILED && !state.refresh {
@@ -514,6 +623,7 @@ impl Cache {
             state.retry_at = None;
             state.attempts = state.attempts.saturating_add(1);
             state.in_flight = Some(key.clone());
+            state.in_flight_since = Some(Instant::now());
             state.next_request_id = state.next_request_id.wrapping_add(1);
             state.in_flight_request_id = state.next_request_id;
             Request {
@@ -529,6 +639,15 @@ impl Cache {
 
     fn spawn(self: &Arc<Self>, request: Request) {
         let cache = self.clone();
+        let client = match self.client_for(request.key.worker_proxy()) {
+            Ok(client) => client,
+            Err(error) => {
+                // Could not even build the HTTP client: fail the attempt now
+                // instead of spawning a worker that can only report the same.
+                self.finish(request, Err(error));
+                return;
+            }
+        };
         let error_key = request.key.clone();
         let error_epoch = request.epoch;
         let error_request_id = request.request_id;
@@ -539,7 +658,7 @@ impl Cache {
                     .enable_all()
                     .build()
                     .map_err(|e| ExitIpError::Client(e.to_string()))
-                    .and_then(|rt| rt.block_on(fetch_lookup(request.key.worker_proxy(), |info| {
+                    .and_then(|rt| rt.block_on(fetch_lookup(&client, |info| {
                         cache.publish(&request, info);
                     })));
                 cache.finish(request, result);
@@ -575,10 +694,12 @@ impl Cache {
         // without another poll, a stale result cannot be returned as current.
         if state.key.as_ref() != Some(&request.key) {
             state.in_flight = None;
+            state.in_flight_since = None;
             state.in_flight_request_id = 0;
             return;
         }
         state.in_flight = None;
+        state.in_flight_since = None;
         state.in_flight_request_id = 0;
         if state.refresh {
             // Refresh was requested while this request was running. Do not
@@ -621,6 +742,7 @@ impl Cache {
             return;
         }
         state.in_flight = None;
+        state.in_flight_since = None;
         state.in_flight_request_id = 0;
         // Thread-spawn failure has the same presentation semantics as a network
         // failure: retain the last successful answer for this exact route.

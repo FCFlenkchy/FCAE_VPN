@@ -36,6 +36,7 @@
 // emits glyphs actually present in the font.
 static const ImWchar kUiEmojiGlyphRanges[] = {
     0x0020, 0x00FF,
+    0x1F3F3, 0x1F3F3, // 🏳 white flag: unknown / unavailable country
     0x2754, 0x2754, // ❔ unavailable-IP placeholder
     0xE002, 0xE2A0,
     0

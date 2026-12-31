@@ -38,12 +38,10 @@ bool paused = false;
 // The shared interface is designed at a 22 px base font; Android body text is
 // 16 dp, so one layout unit is 16/22 dp. Display size is reported in layout
 // units and the framebuffer scale (physical pixels per layout unit) carries the
-// rest, so layout proportions and glyph sharpness both stay correct.
+// rest, so layout proportions and glyph sharpness both stay correct. The user
+// can zoom the whole interface with the "UI zoom" slider in App Settings.
 static constexpr float kUiBaseFontSize = 22.0f;
-// 14 dp keeps a 360 dp phone at ~566 layout units, the compact desktop width
-// the Aurora cards are designed for, instead of the earlier 495-unit view
-// that read as zoomed in with oversized cards and padding.
-static constexpr float kAndroidBaseFontDp = 14.0f;
+static constexpr float kAndroidBaseFontDp = 16.0f;
 static float android_logical_density(float raw_density) {
     return std::max(0.5f, std::max(0.5f, raw_density) * (kAndroidBaseFontDp / kUiBaseFontSize));
 }

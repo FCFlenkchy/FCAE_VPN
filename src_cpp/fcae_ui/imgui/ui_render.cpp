@@ -782,14 +782,14 @@ static void draw_sponsor_text(const SponsorText& t, const ImVec2& origin, const 
 static uint64_t s_frame_log_revision = 0;
 static bool s_log_scroll_pending = false;
 
-// Interactive frames target 60 FPS. Idle animations are paced at 30 FPS
-// (documented in ui_sleep_ms), and a completely idle window sleeps until a
-// worker wakes it or the 1 Hz telemetry poll sees a change.
-static constexpr unsigned kUiFrameIntervalMs = 17;
-static constexpr unsigned kUiAnimFrameMs = 33;
+// Every platform targets 60 FPS for interaction and animation. A completely
+// idle window sleeps until a worker wakes it or the 1 Hz telemetry poll sees
+// a change, so animation never drops to a lower cadence.
+static constexpr unsigned kUiFrameIntervalMs = 16;
+static constexpr unsigned kUiAnimFrameMs = 16;
 static constexpr unsigned kUiIdleSleepMs = 1000;
 static constexpr unsigned kUiCaretSleepMs = 500;
-static constexpr double kUiAnimFrameInterval = 0.033;
+static constexpr double kUiAnimFrameInterval = 1.0 / 60.0;
 
 // UI state that keeps needing frames on its own.
 static bool s_busy_anim = false;      // connect/scan spinner is on screen
@@ -1342,7 +1342,7 @@ bool ui_should_render(bool interacting) {
             poll_sponsor();
             const bool sponsor_moving = s_sponsor.available && s_sponsor.animated
                 && s_ui_window_visible.load() && fcae_paint::AnimationsEnabled();
-            s_next_sponsor_poll = now + (sponsor_moving ? (1.0 / 30.0) : 1.0);
+            s_next_sponsor_poll = now + (sponsor_moving ? (1.0 / 60.0) : 1.0);
         }
     }
     {
@@ -1373,8 +1373,8 @@ bool ui_should_render(bool interacting) {
 
     // A redraw request is only cleared once a frame is really painted, so it
     // cannot be lost while the window is minimized. Requests raised inside the
-    // last painted frame are animations: they run at the 30 FPS animation
-    // cadence, while requests from worker threads paint immediately.
+    // last painted frame are animations: they run at the 60 FPS cadence, while
+    // requests from worker threads paint immediately.
     const bool save_pending = g_app.save_status[0]
         && s_save_status_painted_revision != s_save_status_revision;
     const bool explicit_request = g_app.redraw_requested.load() || s_log_scroll_pending || save_pending;
@@ -8684,6 +8684,47 @@ static bool aurora_pill_button(const char* id, const char* label, const ImVec2& 
     return pressed;
 }
 
+// Quiet footer action: never a pill, just the label brightening on hover with
+// a short underline growing from the centre. Used for Clear / Copy all / Latest.
+static bool aurora_text_action(const char* id, const char* label, const ImVec2& pos,
+                               const ImVec2& size, float q, bool accent = false,
+                               bool enabled = true) {
+    ImGui::SetCursorScreenPos(pos);
+    if (!enabled) ImGui::BeginDisabled();
+    const bool pressed = ImGui::InvisibleButton(id, size, ImGuiButtonFlags_EnableNav);
+    if (!enabled) ImGui::EndDisabled();
+    const bool hovered = enabled && ImGui::IsItemHovered();
+    const bool held = enabled && ImGui::IsItemActive();
+    const bool focused = enabled && ImGui::IsItemFocused() && ImGui::GetIO().NavVisible;
+    if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    const float hover = aurora_ease(ImGui::GetID(id) ^ 0x51ED270Bu, hovered ? 1.0f : 0.0f, 18.0f);
+    ImDrawList* const draw = ImGui::GetWindowDrawList();
+    const float fs = 12.0f * q;
+    const ImVec2 ts = aurora_text_size(label, fs, true);
+    const ImU32 base_ink = accent ? IM_COL32(146, 214, 208, 255) : IM_COL32(147, 169, 200, 255);
+    const ImU32 hot_ink = accent ? IM_COL32(208, 255, 248, 255) : aurora::Ink();
+    ImU32 ink = aurora::Mix(base_ink, hot_ink, hover);
+    if (!enabled) ink = aurora::Ink3();
+    const float tx = std::floor(pos.x + (size.x - ts.x) * 0.5f);
+    const float ty = std::floor(pos.y + (size.y - ts.y) * 0.5f);
+    aurora_text(draw, ImVec2(tx, ty), ink, label, fs, true);
+    if (hover > 0.01f && enabled) {
+        const float uw = ts.x * hover;
+        const float uy = ty + ts.y + 1.0f * q;
+        const ImU32 line_col = accent ? IM_COL32(94, 234, 212, 255) : IM_COL32(173, 220, 255, 255);
+        const float line_a = (accent ? 210.0f : 130.0f) * (held ? 1.2f : 1.0f) * hover;
+        draw->AddRectFilled(ImVec2(tx + (ts.x - uw) * 0.5f, uy),
+                            ImVec2(tx + (ts.x + uw) * 0.5f, uy + std::max(1.0f, 1.1f * q)),
+                            aurora::Alpha(line_col, (int)std::lround(line_a)),
+                            std::max(0.5f, 0.55f * q));
+    }
+    if (focused)
+        draw->AddRect(ImVec2(tx - 3.0f * q, ty - 2.0f * q),
+                      ImVec2(tx + ts.x + 3.0f * q, ty + ts.y + 2.0f * q),
+                      IM_COL32(173, 220, 255, 210), 4.0f * q, 0, 1.1f);
+    return pressed;
+}
+
 // -- log selection ----------------------------------------------------------
 //
 // Two helpers, both of them about measuring text the way the row was drawn:
@@ -8816,9 +8857,11 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
     const char32_t flag_code = country_code
         ? UiBidi::flag_glyph(0x1F1E6 + (cc_text[0] - 'A'), 0x1F1E6 + (cc_text[1] - 'A'))
         : 0;
+    // Unknown / missing country: show the white flag emoji (U+1F3F3) rather
+    // than a question-mark ornament. The emoji font carries its colour layers.
     std::string flag;
     if (flag_code) UiBidi::append_utf8(flag, flag_code);
-    else flag = u8"\u2754";
+    else UiBidi::append_utf8(flag, 0x1F3F3);
 
     const ImGuiStyle& style = ImGui::GetStyle();
     // The layout is authored against the 22 px base font every host uses; q
@@ -8890,9 +8933,8 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
                   ImVec2(flag_max.x - flag_radius, flag_min.y + 1.5f),
                   IM_COL32(255, 255, 255, 72), 1.0f);
     ImFontBaked* const baked_font = ImGui::GetFontBaked();
-    const bool flag_supported = !flag.empty() && (flag_code
-        ? baked_font->FindGlyphNoFallback((ImWchar)flag_code)
-        : baked_font->FindGlyphNoFallback((ImWchar)0x2754));
+    const bool flag_supported = !flag.empty()
+        && baked_font->FindGlyphNoFallback((ImWchar)(flag_code ? flag_code : 0x1F3F3));
     if (flag_supported) {
         ImGui::PushFont(nullptr, flag_size * 0.56f);
         const ImVec2 fs = ImGui::CalcTextSize(flag.c_str());
@@ -10221,10 +10263,11 @@ static float render_aurora_hero(const ImVec2& top_center, float q, const AuroraH
 
     y = dc.y + dr;
 
-    // --- Stop tunnel ghost pill, only when a tunnel is up ------------------
+    // --- Start/Stop pill, only when a tunnel is up ------------------------
     // It slides and fades in when the session comes up and out when it drops;
     // the height this returns follows the same progress so whatever sits
-    // below glides with it instead of jumping a row.
+    // below glides with it instead of jumping a row. The label is just the
+    // action: rose for Stop, mint for Start.
     const float stop_t = aurora_ease(conn_id ^ 0x77AA55CCu, st.show_stop ? 1.0f : 0.0f, 14.0f);
     const float stop_slot = 14.0f * q + 40.0f * q;
     if (stop_t > 0.01f) {
@@ -10232,14 +10275,16 @@ static float render_aurora_hero(const ImVec2& top_center, float q, const AuroraH
         const float eased = 1.0f - (1.0f - fp) * (1.0f - fp);
         const float slide = (1.0f - eased) * 10.0f * q;
         const float pill_top = y + 14.0f * q * fp + slide;
-        const char* stop_label = st.tun_paused ? "Start tunnel" : "Stop tunnel";
+        const char* stop_label = st.tun_paused ? "Start" : "Stop";
+        const ImU32 accent = st.tun_paused ? IM_COL32(94, 234, 212, 255)
+                                           : IM_COL32(251, 113, 133, 255);
+        const ImU32 ink = st.tun_paused ? IM_COL32(178, 251, 239, 255)
+                                        : IM_COL32(255, 186, 196, 255);
         const float pill_h = 40.0f * q;
-        const float stop_size = 14.0f * q;
-        const float stop_icon = 14.0f * q;
-        const float stop_pad = 22.0f * q;
-        const float stop_gap = 8.0f * q;
+        const float stop_size = 14.5f * q;
+        const float stop_pad = std::max(22.0f * q, 34.0f * q);
         const ImVec2 stop_text = aurora_text_size(stop_label, stop_size, true);
-        const float pill_w = stop_pad * 2.0f + stop_icon + stop_gap + stop_text.x;
+        const float pill_w = stop_pad * 2.0f + stop_text.x;
         const ImVec2 smin(std::floor(cx - pill_w * 0.5f), std::floor(pill_top));
         const ImVec2 smax(smin.x + pill_w, smin.y + pill_h);
         bool s_hover = false, s_held = false, s_focus = false, stop_clicked = false;
@@ -10258,28 +10303,24 @@ static float render_aurora_hero(const ImVec2& top_center, float q, const AuroraH
         const float stop_dim = st.disabled ? 0.45f : 1.0f;
         auto pa = [&](int a) { return (int)std::lround((float)a * fp * stop_dim); };
         const float rad = pill_h * 0.5f;
-        const ImU32 amber = aurora::Alpha(IM_COL32(251, 191, 36, 255), pa(255));
         draw->AddRectFilled(smin, smax,
-            aurora::Alpha(IM_COL32(251, 191, 36, 255),
-                          pa((int)std::lround((33.0f + 22.0f * sh) * (s_held ? 1.3f : 1.0f)))), rad);
+            aurora::Alpha(accent,
+                          pa((int)std::lround((34.0f + 24.0f * sh) * (s_held ? 1.3f : 1.0f)))), rad);
         if (sh > 0.01f)
             draw->AddRectFilled(ImVec2(smin.x + 2.0f, smax.y + 2.0f),
                                 ImVec2(smax.x - 2.0f, smax.y + 6.0f * q),
-                                aurora::Alpha(IM_COL32(251, 191, 36, 255),
+                                aurora::Alpha(accent,
                                               pa((int)std::lround(16.0f * sh))), rad);
         draw->AddRect(smin, smax,
-            aurora::Alpha(IM_COL32(251, 191, 36, 255),
-                          pa((int)std::lround(87.0f + 55.0f * sh))), rad, 0, 1.0f);
+            aurora::Alpha(accent,
+                          pa((int)std::lround(92.0f + 58.0f * sh))), rad, 0, 1.0f);
         if (s_focus)
             draw->AddRect(ImVec2(smin.x - 2.0f, smin.y - 2.0f),
                           ImVec2(smax.x + 2.0f, smax.y + 2.0f),
                           IM_COL32(173, 220, 255, 210), rad + 2.0f, 0, 1.2f);
-        aurora_glyph(draw, st.tun_paused ? AuroraIcon::Power : AuroraIcon::Stop,
-                     ImVec2(smin.x + stop_pad + stop_icon * 0.5f, smin.y + pill_h * 0.5f),
-                     stop_icon, amber);
-        aurora_text(draw, ImVec2(smin.x + stop_pad + stop_icon + stop_gap,
+        aurora_text(draw, ImVec2(std::floor(smin.x + (pill_w - stop_text.x) * 0.5f),
                                  std::floor(smin.y + (pill_h - stop_text.y) * 0.5f)),
-                    aurora::Alpha(IM_COL32(252, 211, 77, 255), pa(255)), stop_label, stop_size, true);
+                    aurora::Alpha(ink, pa(255)), stop_label, stop_size, true);
         if (stop_clicked && !st.disabled) out_tunnel = true;
     }
     return (y + stop_slot * stop_t + 2.0f * q) - top_center.y;
@@ -10315,9 +10356,11 @@ static float render_home_exit_card(const ImVec2& pos, float width, float q, bool
     const char32_t flag_code = country_code
         ? UiBidi::flag_glyph(0x1F1E6 + (cc_text[0] - 'A'), 0x1F1E6 + (cc_text[1] - 'A'))
         : 0;
+    // Unknown / missing country: show the white flag emoji (U+1F3F3) rather
+    // than a question-mark ornament. The emoji font carries its colour layers.
     std::string flag;
     if (flag_code) UiBidi::append_utf8(flag, flag_code);
-    else flag = u8"\u2754";
+    else UiBidi::append_utf8(flag, 0x1F3F3);
 
     const float pad_x = 15.0f * q;
     const float pad_y = 9.0f * q;
@@ -10341,9 +10384,8 @@ static float render_home_exit_card(const ImVec2& pos, float width, float q, bool
                   ImVec2(flag_max.x - flag_r, flag_min.y + 1.0f),
                   IM_COL32(255, 255, 255, 44), 1.0f);
     ImFontBaked* const baked_font = ImGui::GetFontBaked();
-    const bool flag_supported = !flag.empty() && (flag_code
-        ? baked_font->FindGlyphNoFallback((ImWchar)flag_code)
-        : baked_font->FindGlyphNoFallback((ImWchar)0x2754));
+    const bool flag_supported = !flag.empty()
+        && baked_font->FindGlyphNoFallback((ImWchar)(flag_code ? flag_code : 0x1F3F3));
     if (flag_supported) {
         const float emoji_size = flag_size * 0.56f;
         const ImVec2 fs = aurora_text_size(flag.c_str(), emoji_size);
@@ -10763,11 +10805,17 @@ static float render_home_transport_row(const ImVec2& pos, float width, float q) 
         const ImVec2 menu_size(menu_w,
             menu_pad * 2.0f + menu_head + menu_row * 2.0f + menu_gap);
         const float reveal = ui_reveal_ease(mode_reveal);
-        const ImVec2 center(vp->WorkPos.x + vp->WorkSize.x * 0.5f,
-                            vp->WorkPos.y + vp->WorkSize.y * 0.5f);
+        // Dropdown: directly below the TUN/PROXY pill, kept inside the window.
+        const float work_x0 = vp->WorkPos.x + 8.0f * q;
+        const float work_x1 = vp->WorkPos.x + vp->WorkSize.x - menu_w - 8.0f * q;
+        const float menu_x = std::max(work_x0, std::min(p4.x, std::max(work_x0, work_x1)));
+        float menu_y = p5.y + 6.0f * q;
+        if (menu_y + menu_size.y > vp->WorkPos.y + vp->WorkSize.y - 8.0f * q)
+            menu_y = std::max(vp->WorkPos.y + 8.0f * q,
+                              vp->WorkPos.y + vp->WorkSize.y - 8.0f * q - menu_size.y);
         ImGui::SetNextWindowPos(
-            ImVec2(center.x, center.y + (1.0f - reveal) * 14.0f * q),
-            ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+            ImVec2(menu_x, menu_y - (1.0f - reveal) * 8.0f * q),
+            ImGuiCond_Always, ImVec2(0.0f, 0.0f));
         ImGui::SetNextWindowSize(menu_size, ImGuiCond_Always);
         ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(0, 0, 0, 0));
         ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
@@ -11559,9 +11607,13 @@ static void settings_section_title(const char* title, ImU32 dot_col = aurora::Mi
 // on screen without scrolling.
 static bool aurora_chip_rail(const char* const* items, int count, int* selected,
                              float x, float width, float q, const int* counts = nullptr) {
-    const float h = 26.0f * q;
-    const float pad = 11.0f * q;
-    const float gap = 5.0f * q;
+    // Larger, easier-to-hit row switcher: 34-unit chips with a 13-unit bold
+    // label and generous padding. On a narrow rail the label, padding and gap
+    // step down together so every chip still fits without scrolling.
+    const float h = 34.0f * q;
+    const float fs_base = 13.0f * q;
+    const float pad_base = 15.0f * q;
+    const float gap_base = 6.0f * q;
     const ImVec2 base = ImGui::GetCursorScreenPos();
     ImDrawList* const draw = ImGui::GetWindowDrawList();
     if (count > 8) count = 8;
@@ -11572,56 +11624,72 @@ static bool aurora_chip_rail(const char* const* items, int count, int* selected,
         else snprintf(labels[i], sizeof(labels[i]), "%s", items[i]);
         shown[i] = labels[i];
     }
-    const float fs_base = 11.0f * q;
-    float fs = fs_base;
-    auto measure_all = [&](float size) {
+    auto measure_all = [&](float size, float pad, float gap) {
         float t = 0.0f;
         for (int i = 0; i < count; ++i)
             t += aurora_text_size(shown[i], size, true).x + pad * 2.0f + (i ? gap : 0.0f);
         return t;
     };
-    const float full_w = measure_all(fs);
+    float fs = fs_base, pad = pad_base, gap = gap_base;
+    float full_w = measure_all(fs, pad, gap);
     if (full_w > width && full_w > 0.0f) {
-        // Text width is proportional to font size: one scaling step, then a
-        // single correction for bold rounding, instead of a 0.25 px search
-        // that re-measured every label on every frame.
-        fs = std::max(8.0f * q, fs_base * width / full_w);
-        const float fitted_w = measure_all(fs);
-        if (fitted_w > width && fitted_w > 0.0f)
-            fs = std::max(8.0f * q, fs * width / fitted_w);
+        const float k = width / full_w;
+        fs = std::max(10.0f * q, fs_base * k);
+        pad = std::max(9.0f * q, pad_base * k);
+        gap = std::max(4.0f * q, gap_base * k);
+        const float fitted_w = measure_all(fs, pad, gap);
+        if (fitted_w > width) fs = std::max(8.0f * q, fs * width / fitted_w);
+        const float corrected_w = measure_all(fs, pad, gap);
+        if (corrected_w > width) fs = fs * width / corrected_w;
     }
     float xcur = base.x;
     for (int i = 0; i < count; ++i) {
         const ImVec2 ts = aurora_text_size(shown[i], fs, true);
-        const float w = ts.x + pad * 2.0f + (counts ? 3.0f * q : 0.0f);
+        const float w = ts.x + pad * 2.0f;
         const ImVec2 pmin(xcur, base.y), pmax(xcur + w, base.y + h);
         ImGui::SetCursorScreenPos(pmin);
         ImGui::PushID(i);
-        const bool pressed = ImGui::InvisibleButton("##chip", ImVec2(w, h));
+        const ImGuiID seed = ImGui::GetID("##chip");
+        const bool pressed = ImGui::InvisibleButton("##chip_btn", ImVec2(w, h), ImGuiButtonFlags_EnableNav);
         const bool hovered = ImGui::IsItemHovered();
+        const bool held = ImGui::IsItemActive();
+        const bool focused = ImGui::IsItemFocused() && ImGui::GetIO().NavVisible;
+        if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
         ImGui::PopID();
         const bool active = selected && *selected == i;
+        const float hv = aurora_ease(seed ^ 0x6C8E9CF5u, (hovered || held) ? 1.0f : 0.0f, 17.0f);
+        const float av = aurora_ease(seed ^ 0xA511E9B3u, active ? 1.0f : 0.0f, 18.0f);
         const float r = h * 0.5f;
-        if (active) {
-            draw->AddRectFilled(pmin, pmax, IM_COL32(94, 234, 212, 40), r);
+        // Inactive glass chip and the mint active wash cross-fade instead of
+        // snapping, which keeps the selection change smooth.
+        const int idle_a = (int)std::lround(14.0f + 16.0f * hv + (held ? 6.0f : 0.0f));
+        if (av < 0.999f)
+            draw->AddRectFilled(pmin, pmax, IM_COL32(255, 255, 255, (int)std::lround(idle_a * (1.0f - av))), r);
+        if (av > 0.001f) {
+            draw->AddRectFilled(pmin, pmax, IM_COL32(94, 234, 212,
+                (int)std::lround((42.0f + 10.0f * hv) * av)), r);
             draw->AddRectFilled(pmin, ImVec2(pmax.x, pmin.y + h * 0.55f),
-                                IM_COL32(125, 211, 252, 26), r, ImDrawFlags_RoundCornersTop);
-            draw->AddRect(pmin, pmax, IM_COL32(94, 234, 212, 96), r, 0, 1.0f);
-        } else {
-            draw->AddRectFilled(pmin, pmax,
-                                hovered ? IM_COL32(255, 255, 255, 30) : IM_COL32(255, 255, 255, 15), r);
-            draw->AddRect(pmin, pmax, IM_COL32(255, 255, 255, 26), r, 0, 1.0f);
+                IM_COL32(125, 211, 252, (int)std::lround(28.0f * av)), r, ImDrawFlags_RoundCornersTop);
         }
+        const ImU32 edge = aurora::Mix(
+            IM_COL32(255, 255, 255, (int)std::lround(26.0f + 22.0f * hv)),
+            IM_COL32(94, 234, 212, (int)std::lround(100.0f + 25.0f * hv)), av);
+        draw->AddRect(pmin, pmax, edge, r, 0, 1.0f);
+        if (focused)
+            draw->AddRect(ImVec2(pmin.x - 2.0f, pmin.y - 2.0f), ImVec2(pmax.x + 2.0f, pmax.y + 2.0f),
+                          IM_COL32(173, 220, 255, 210), r + 2.0f, 0, 1.2f);
+        const ImU32 ink = aurora::Mix(
+            aurora::Mix(aurora::Ink2(), aurora::Ink(), hv),
+            IM_COL32(239, 255, 251, 255), av);
         aurora_text(draw, ImVec2(std::floor(xcur + (w - ts.x) * 0.5f),
                                  std::floor(base.y + (h - ts.y) * 0.5f)),
-                    active ? IM_COL32(239, 255, 251, 255) : (hovered ? aurora::Ink() : aurora::Ink2()),
-                    shown[i], fs, true);
+                    ink, shown[i], fs, true);
         if (pressed && selected && *selected != i) { *selected = i; ui_request_redraw(); }
         xcur += w + gap;
     }
-    ImGui::SetCursorScreenPos(ImVec2(base.x, base.y + h + 8.0f * q));
+    ImGui::SetCursorScreenPos(ImVec2(base.x, base.y + h + 9.0f * q));
     ImGui::Dummy(ImVec2(0, 0));
-    return h + 8.0f * q;
+    return h + 9.0f * q;
 }
 
 void render_ui() {
@@ -12186,7 +12254,7 @@ void render_ui() {
     // Compact icon-and-label navigation: Settings, Home, Logs.
     int& main_page = s_main_page;
     const ImGuiStyle& page_style = ImGui::GetStyle();
-    const float nav_height = std::max(62.0f, 66.0f * q);
+    const float nav_height = std::max(68.0f, 74.0f * q);
     const float nav_y = ImGui::GetWindowContentRegionMax().y - nav_height;
     const float page_height = std::max(1.0f, nav_y - ImGui::GetCursorPosY()
                                        - page_style.ItemSpacing.y);
@@ -12206,7 +12274,7 @@ void render_ui() {
         s_page_fade = animations ? 0.0f : 1.0f;
     }
     if (animations && s_page_fade < 1.0f) {
-        s_page_fade = std::min(1.0f, s_page_fade + std::clamp(ImGui::GetIO().DeltaTime, 0.0f, 0.1f) / 0.24f);
+        s_page_fade = std::min(1.0f, s_page_fade + std::clamp(ImGui::GetIO().DeltaTime, 0.0f, 0.1f) / 0.26f);
         ui_request_redraw();
     }
 
@@ -12309,10 +12377,20 @@ void render_ui() {
                     bg_list_w = std::min(bg_list_w, std::max(160.0f, ImGui::GetIO().DisplaySize.x * 0.9f));
                     int bg_delete = -1;
                     const float blur_slider_h = g_app.ui_blur ? sl_h : 0.0f;
-                    const float total = 46.0f * q + sl_h + sw_h + blur_slider_h + sw_h + sl_h + sl_h;
+                    const float total = sl_h + 46.0f * q + sl_h + sw_h + blur_slider_h + sw_h + sl_h + sl_h;
                     const ImVec2 p = ImGui::GetCursorScreenPos();
                     list_draw(p, total);
                     float y = p.y;
+                    // Whole-interface zoom: scales text, rows, padding and icons
+                    // together so phones and high-DPI desktops can be read at a
+                    // comfortable size without changing the 22-unit layout.
+                    if (aurora_slider_row("##sld_zoom", "UI zoom", &g_app.ui_scale_percent, 75, 200, "%d%%",
+                                          ImVec2(p.x + row_pad, y), row_w - row_pad * 2.0f, q)) {
+                        save_config();
+                        ui_request_redraw();
+                    }
+                    y += sl_h;
+                    hairline(p, y - p.y);
                     // Background image row: label, live thumbnail, value, chevron.
                     {
                         const float rh = 46.0f * q;
@@ -12357,11 +12435,13 @@ void render_ui() {
                             const ImGuiViewport* const bvp = ImGui::GetMainViewport();
                             const float bq = ImGui::GetFontSize() / 22.0f;
                             const float bs = ui_reveal_ease(bg_reveal);
+                            // Dropdown anchored to the background row it belongs to.
+                            const float bx0 = bvp->WorkPos.x + 8.0f * bq;
+                            const float bx1 = bvp->WorkPos.x + bvp->WorkSize.x - bg_list_w - 8.0f * bq;
+                            const float bx = std::max(bx0, std::min(p.x, std::max(bx0, bx1)));
                             ImGui::SetNextWindowPos(
-                                ImVec2(bvp->WorkPos.x + bvp->WorkSize.x * 0.5f,
-                                       bvp->WorkPos.y + bvp->WorkSize.y * 0.5f
-                                           + (1.0f - bs) * 12.0f * bq),
-                                ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+                                ImVec2(bx, y + rh + 4.0f * bq - (1.0f - bs) * 8.0f * bq),
+                                ImGuiCond_Always, ImVec2(0.0f, 0.0f));
                             ImGui::PushStyleVar(ImGuiStyleVar_Alpha, bs);
                         }
                         const bool bg_popup_visible = ImGui::BeginPopup("##bg_row_popup");
@@ -13468,34 +13548,30 @@ void render_ui() {
                 const float fw = std::max(1.0f, ImGui::GetContentRegionAvail().x);
                 const float fh = log_footer_h;
                 ImDrawList* const fd = ImGui::GetWindowDrawList();
-                fd->AddRectFilled(ImVec2(fmin.x, fmin.y + 1.0f), ImVec2(fmin.x + fw, fmin.y + fh),
-                                  IM_COL32(4, 10, 20, 84));
-                fd->AddRectFilled(fmin, ImVec2(fmin.x + fw, fmin.y + 1.0f), IM_COL32(255, 255, 255, 20));
-                // Footer actions: Clear and Copy all on the left, Latest
-                // tinted mint and pushed to the right. The line count and
-                // follow state already live in the chips and the LIVE band.
-                const float ph = 25.0f * fq;
-                const float gap = 6.0f * fq;
-                auto pill_w = [&](const char* label) {
-                    return aurora_text_size(label, 11.0f * fq, true).x + 22.0f * fq;
+                // Only a faint hairline separates the footer from the rows;
+                // the actions themselves are plain text, not pills.
+                fd->AddRectFilled(fmin, ImVec2(fmin.x + fw, fmin.y + 1.0f), IM_COL32(255, 255, 255, 16));
+                const float ph = 30.0f * fq;
+                const float gap = 4.0f * fq;
+                auto action_w = [&](const char* label) {
+                    return aurora_text_size(label, 12.0f * fq, true).x + 18.0f * fq;
                 };
-                const float w_latest = pill_w("Latest");
-                const float w_copy = pill_w("Copy all");
-                const float w_clear = pill_w("Clear");
-                float px = fmin.x + 4.0f * fq;
+                const float w_latest = action_w("Latest");
+                const float w_copy = action_w("Copy all");
+                const float w_clear = action_w("Clear");
+                float px = fmin.x + 2.0f * fq;
                 const float py = std::floor(fmin.y + (fh - ph) * 0.5f);
-                if (aurora_pill_button("##log_clearall", "Clear", ImVec2(px, py), ImVec2(w_clear, ph), fq)) {
+                if (aurora_text_action("##log_clearall", "Clear", ImVec2(px, py), ImVec2(w_clear, ph), fq)) {
                     g_app.clear_logs(); follow_tail = true; s_log_scroll_pending = true;
                 }
                 px += w_clear + gap;
-                if (aurora_pill_button("##log_copyall", "Copy all", ImVec2(px, py), ImVec2(w_copy, ph), fq)) {
+                if (aurora_text_action("##log_copyall", "Copy all", ImVec2(px, py), ImVec2(w_copy, ph), fq)) {
                     std::string all = g_app.logs_as_text();
                     ImGui::SetClipboardText(all.c_str());
                     g_app.note_copy("Copied!");
                 }
-                const float latest_x = fmin.x + fw - 4.0f * fq - w_latest;
-                if (aurora_pill_button("##logs_latest", "Latest", ImVec2(latest_x, py), ImVec2(w_latest, ph), fq,
-                                       AuroraPillKind::Mint)) {
+                const float latest_x = fmin.x + fw - 2.0f * fq - w_latest;
+                if (aurora_text_action("##logs_latest", "Latest", ImVec2(latest_x, py), ImVec2(w_latest, ph), fq, true)) {
                     g_app.auto_scroll = true; follow_tail = true;
                     manual_scroll_last_frame = false; s_log_scroll_pending = true;
                 }
@@ -13516,8 +13592,10 @@ void render_ui() {
     // pane. Drawn in the parent window so it covers every custom-painted panel.
     if (animations && s_page_fade < 1.0f) {
         const float t = std::clamp(s_page_fade, 0.0f, 1.0f);
-        const float eased = 1.0f - (1.0f - t) * (1.0f - t) * (1.0f - t);
-        const int veil = (int)std::lround(150.0f * (1.0f - eased));
+        // Smoothstep fade-out: both ends ease, so the new page settles without
+        // a hard pop at the start or the end.
+        const float eased = t * t * (3.0f - 2.0f * t);
+        const int veil = (int)std::lround(120.0f * (1.0f - eased));
         if (veil > 0)
             ImGui::GetWindowDrawList()->AddRectFilled(page_origin,
                 ImVec2(page_origin.x + page_width, page_origin.y + page_height),
@@ -13530,10 +13608,10 @@ void render_ui() {
     ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMin().x);
     const ImVec2 nav_left = ImGui::GetCursorScreenPos();
     const float available_width = ImGui::GetContentRegionAvail().x;
-    const float nav_width_all = std::min(336.0f * q, available_width * 0.92f);
+    const float nav_width_all = std::min(360.0f * q, available_width * 0.96f);
     const ImVec2 nav_origin(nav_left.x + (available_width - nav_width_all) * 0.5f, nav_left.y);
     ImDrawList* nav_draw = ImGui::GetWindowDrawList();
-    const float nav_gap = 4.0f * q;
+    const float nav_gap = 5.0f * q;
     const float nav_width = std::max(1.0f, (nav_width_all - nav_gap * 4.0f) / 3.0f);
     const ImVec2 nav_end(nav_origin.x + nav_width_all, nav_origin.y + nav_height);
     const float nav_radius = nav_height * 0.5f;
@@ -13547,14 +13625,33 @@ void render_ui() {
         nav_draw->AddRectFilled(ImVec2(nav_origin.x + nav_radius, nav_origin.y + 1.4f),
                                 ImVec2(nav_end.x - nav_radius, nav_origin.y + 2.2f),
                                 IM_COL32(255, 255, 255, 42));
+    // The selection pill glides with a fixed-duration ease-in-out curve rather
+    // than an exponential chase: it always starts and stops at zero velocity,
+    // so rapid page switches never look flaky or overshoot. Animations off
+    // snaps it to the target.
     static float s_nav_sel = 1.0f;
+    static float s_nav_from = 1.0f;
+    static float s_nav_to = 1.0f;
+    static float s_nav_t = 1.0f;
     static bool s_nav_sel_init = false;
-    if (!s_nav_sel_init) { s_nav_sel = (float)main_page; s_nav_sel_init = true; }
-    if (animations) {
+    if (!s_nav_sel_init) {
+        s_nav_sel = s_nav_from = s_nav_to = (float)main_page;
+        s_nav_sel_init = true;
+    }
+    if (s_nav_to != (float)main_page) {
+        s_nav_from = s_nav_sel;
+        s_nav_to = (float)main_page;
+        s_nav_t = animations ? 0.0f : 1.0f;
+    }
+    if (animations && s_nav_t < 1.0f) {
         const float dt = std::clamp(ImGui::GetIO().DeltaTime, 0.0f, 0.1f);
-        s_nav_sel += ((float)main_page - s_nav_sel) * (1.0f - std::exp(-dt * 16.0f));
-        if (std::fabs((float)main_page - s_nav_sel) < 0.002f) s_nav_sel = (float)main_page;
-        if (s_nav_sel != (float)main_page) ui_request_redraw();
+        s_nav_t = std::min(1.0f, s_nav_t + dt / 0.28f);
+        const float tt = s_nav_t;
+        const float e = tt < 0.5f ? 4.0f * tt * tt * tt
+                                  : 1.0f - std::pow(-2.0f * tt + 2.0f, 3.0f) * 0.5f;
+        s_nav_sel = s_nav_from + (s_nav_to - s_nav_from) * e;
+        if (s_nav_t >= 1.0f) s_nav_sel = s_nav_to;
+        ui_request_redraw();
     } else {
         s_nav_sel = (float)main_page;
     }
@@ -13606,15 +13703,15 @@ void render_ui() {
             nav_draw->AddRect(ImVec2(min.x - 1.0f, min.y - 1.0f),
                               ImVec2(max.x + 1.0f, max.y + 1.0f),
                               IM_COL32(208, 235, 255, 220), (max.y - min.y) * 0.5f, 0, 1.2f);
-        const float icon_size = 20.0f * q;
-        const float label_size = 12.5f * q;
+        const float icon_size = 23.0f * q;
+        const float label_size = 13.5f * q;
         const ImVec2 text_size = aurora_text_size(label, label_size);
         const float inner_width = std::max(1.0f, nav_width - 8.0f * q);
         float draw_label_size = label_size;
         if (text_size.x > inner_width && text_size.x > 0.0f)
             draw_label_size = label_size * std::max(0.72f, inner_width / text_size.x);
         const ImVec2 ts = aurora_text_size(label, draw_label_size);
-        const float gap = 2.0f * q;
+        const float gap = 2.5f * q;
         const float block_h = icon_size + gap + ts.y;
         const float top = min.y + std::floor((size.y - block_h) * 0.5f);
         const float cx = (min.x + max.x) * 0.5f;
