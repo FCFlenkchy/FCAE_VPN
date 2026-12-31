@@ -6,6 +6,8 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
+#include <time.h>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -557,9 +559,22 @@ static void append_log_file(const std::string& line) {
     std::fclose(f);
 }
 
+// Local HH:MM:SS for the Android log file. The instant comes from the Rust
+// core (fcae_log_event_timestamp_ms) so logs.txt matches the Logs page.
+static void log_stamp(uint64_t ts_ms, char* out, size_t cap) {
+    const time_t secs = ts_ms != 0 ? (time_t)(ts_ms / 1000) : std::time(nullptr);
+    std::tm tmv{};
+    localtime_r(&secs, &tmv);
+    std::snprintf(out, cap, "%02d:%02d:%02d", tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
+}
+
 static void push_log_line(char prefix, const char* message) {
     if (!message || !message[0]) return;
+    char stamp[16];
+    log_stamp(fcae_log_event_timestamp_ms(), stamp, sizeof(stamp));
     std::string line;
+    line += stamp;
+    line += " ";
     line.push_back(prefix);
     line += " ";
     line += message;
@@ -628,6 +643,11 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_fc_fcaevpn_NativeEngine_nativeConfigureLogFile(JNIEnv* env, jclass, jstring path) {
     std::lock_guard<std::mutex> lock(g_log_mu);
     g_log_path = jstr(env, path);
+}
+
+std::string android_log_file_path() {
+    std::lock_guard<std::mutex> lock(g_log_mu);
+    return g_log_path;
 }
 
 extern "C" JNIEXPORT jstring JNICALL

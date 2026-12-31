@@ -184,6 +184,20 @@ class MainActivity : AppCompatActivity() {
                     payload == "https://accounts.firefox.com/signup" || payload == "https://ur.io/c?bonus=HZ0G13"))
                 startActivity(Intent(Intent.ACTION_VIEW, uri))
             } catch (_: Exception) { showError("Could not open the link.") }
+            // "Open" beside Latest log file in Settings: hand the core's
+            // logs.txt to another app (share/save/send) through FileProvider.
+            "logFile" -> try {
+                val file = java.io.File(payload).canonicalFile
+                val root = filesDir.canonicalFile
+                require(file.path.startsWith(root.path + java.io.File.separator) && file.isFile)
+                val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.files", file)
+                val send = Intent(Intent.ACTION_SEND)
+                    .setType("text/plain")
+                    .putExtra(Intent.EXTRA_STREAM, uri)
+                    .putExtra(Intent.EXTRA_SUBJECT, "FCAE VPN log")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                startActivity(Intent.createChooser(send, "Latest log file"))
+            } catch (_: Exception) { showError("Could not open the log file.") }
             // "+ Add image..." in the Background setting: the system's document
             // picker, for one image. onActivityResult hands the choice over.
             "backgroundImage" -> try {

@@ -148,23 +148,48 @@ pub(crate) fn record(message: &str) {
                 log.bytes = size as usize;
             }
             let remaining = MAX_LOG.saturating_sub(log.bytes);
-            let bytes = message.as_bytes();
-            let n = bytes.len().min(remaining);
-            let mut written = 0;
-            while written < n {
-                match log.writer().write(&bytes[written..n]) {
-                    Ok(0) => break,
-                    Ok(count) => { written += count; log.bytes += count; }
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(_) => break,
+            // Prepend the wall-clock time, like every other line in logs.txt.
+            // Written from a stack buffer so the panic path does not allocate.
+            let stamp = crate::logger::format_local_hms(crate::logger::now_ms());
+            let mut prefix = [b' '; 9];
+            prefix[..8].copy_from_slice(&stamp);
+            let mut budget = remaining;
+            for part in [&prefix[..], message.as_bytes()] {
+                let n = part.len().min(budget);
+                let mut written = 0;
+                while written < n {
+                    match log.writer().write(&part[written..n]) {
+                        Ok(0) => break,
+                        Ok(count) => { written += count; log.bytes += count; }
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(_) => break,
+                    }
                 }
+                budget = budget.saturating_sub(n);
+                if n < part.len() { break; }
             }
             let _ = log.writer().flush();
         }
     }
 }
 
-pub(crate) fn record_log(message: &str) {
+/// Absolute path of the active log file, or the path `init()` would use.
+///
+/// Never blocks on a writer lock: during a callback or a crash the path simply
+/// reports the fallback location.
+pub fn path() -> Option<PathBuf> {
+    if let Some(lock) = LOG.get() {
+        if let Ok(log) = lock.try_lock() {
+            return Some(log.path.clone());
+        }
+    }
+    fcae_runtime::deps::dir()
+        .or_else(fallback_dir)
+        .map(|dir| dir.join("logs.txt"))
+}
+
+/// Write one timestamped line, using the record's own instant.
+pub(crate) fn record_log_at(message: &str, ts_ms: u64) {
     #[cfg(windows)]
     let tagged = format!("[pid {}] {message}", std::process::id());
     #[cfg(windows)]
@@ -178,12 +203,14 @@ pub(crate) fn record_log(message: &str) {
         let Ok(size) = log.file.seek(SeekFrom::End(0)) else { return };
         log.bytes = size as usize;
     }
+    let stamp = crate::logger::format_local_hms(ts_ms);
+    const STAMP_LEN: usize = 9; // "HH:MM:SS "
     let limit = MAX_LOG - MAX_PANIC;
-    let mut end = message.len().min(limit.saturating_sub(32));
+    let mut end = message.len().min(limit.saturating_sub(32 + STAMP_LEN));
     while !message.is_char_boundary(end) { end -= 1; }
     let truncated = end < message.len();
     let suffix = if truncated { " [log truncated]\n" } else { "\n" };
-    let needed = end + suffix.len();
+    let needed = STAMP_LEN + end + suffix.len();
     if log.bytes.saturating_add(needed) > limit {
         let keep = KEEP_LOG.min(log.bytes).min(limit.saturating_sub(needed));
         let size = log.bytes;
@@ -200,8 +227,16 @@ pub(crate) fn record_log(message: &str) {
         if log.writer().write_all(&tail).is_err() { return; }
         log.bytes = tail.len();
     }
-    let line = format!("{}{}", &message[..end], suffix);
-    if log.writer().write_all(line.as_bytes()).is_ok() { log.bytes += line.len(); }
+    let mut line = Vec::with_capacity(needed);
+    line.extend_from_slice(&stamp);
+    line.push(b' ');
+    line.extend_from_slice(&message[..end]);
+    line.extend_from_slice(suffix.as_bytes());
+    if log.writer().write_all(&line).is_ok() { log.bytes += line.len(); }
+}
+
+pub(crate) fn record_log(message: &str) {
+    record_log_at(message, crate::logger::now_ms());
 }
 
 pub fn init() {

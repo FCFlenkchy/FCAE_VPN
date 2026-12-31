@@ -843,6 +843,16 @@ const char *fcae_last_error(void);
  * or 0 if empty / invalid. */
 size_t      fcae_last_error_copy(char *buf, size_t buf_len);
 
+/* Unix epoch milliseconds of the log record being delivered to the host log
+ * callback on the calling thread, or 0 outside a callback. The core's log
+ * file carries the same instant. Lock-free; call from inside the callback. */
+uint64_t    fcae_log_event_timestamp_ms(void);
+
+/* Copy the core's current log file path (NUL-terminated) into buf and return
+ * the bytes written excluding the terminator, or 0 when no log file exists on
+ * this platform or the buffer is too small. */
+size_t      fcae_log_file_path(char *buf, size_t buf_len);
+
 /* ABI version this binary was built with. */
 uint32_t   fcae_abi_version(void);
 

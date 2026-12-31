@@ -530,12 +530,14 @@ struct AppState {
         return age <= hold ? 1.0f : 1.0f - (age - hold) / fade;
     }
 
-    // Thread-safe: called from Rust FFI callback thread.
-    void add_log(int level, const char* msg) {
+    // Thread-safe: called from Rust FFI callback thread. `event_ts_ms` is the
+    // core's own record time (fcae_log_event_timestamp_ms); 0 falls back to
+    // the wall clock for lines the host itself generates.
+    void add_log(int level, const char* msg, uint64_t event_ts_ms = 0) {
         if (!msg) return;
         std::string s(msg);
         if (s.rfind("[psiphon] {", 0) != 0 && s.size() > 256) s.resize(256);
-        const uint64_t ts_ms = static_cast<uint64_t>(
+        const uint64_t ts_ms = event_ts_ms != 0 ? event_ts_ms : static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::system_clock::now().time_since_epoch()).count());
         std::lock_guard<std::mutex> lock(logs_mutex);
@@ -1315,7 +1317,7 @@ bool ui_firefox_relay_set(const std::string& value);
 
 // Renderer-neutral access to the existing URnetwork account job state.
 // Auto followed by cached/discovered Psiphon region IDs; preserves custom selection.
-std::vector<std::string> ui_psiphon_regions();
+const std::vector<std::string>& ui_psiphon_regions();
 struct UiUrAccount { std::string id, email, usage; };
 struct UiUrSnapshot {
     bool busy=false, verify=false, signed_in=false;

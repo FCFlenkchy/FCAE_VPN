@@ -1465,6 +1465,46 @@ pub extern "C" fn fcae_last_error_copy(buf: *mut c_char, buf_len: usize) -> usiz
     copy_len
 }
 
+/// Unix epoch milliseconds of the log record currently being delivered to the
+/// host's `FcaeLogCallback` on this thread, or 0 outside a callback.
+///
+/// The same instant is written into the core's log file, so the UI timestamp
+/// column and `logs.txt` show one clock. Lock-free: safe to call from inside
+/// the callback.
+#[no_mangle]
+pub extern "C" fn fcae_log_event_timestamp_ms() -> u64 {
+    logger::event_timestamp_ms()
+}
+
+/// Copy the core's current log file path into `buf`, NUL-terminated, and
+/// return the number of bytes written excluding the terminator. Returns 0
+/// when no log file exists on this platform or the buffer is too small.
+#[no_mangle]
+pub extern "C" fn fcae_log_file_path(buf: *mut c_char, buf_len: usize) -> usize {
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    {
+        if buf.is_null() || buf_len == 0 {
+            return 0;
+        }
+        let Some(path) = crash_log::path() else { return 0; };
+        let text = path.to_string_lossy();
+        let bytes = text.as_bytes();
+        if bytes.len() + 1 > buf_len {
+            return 0;
+        }
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr() as *const c_char, buf, bytes.len());
+            *buf.add(bytes.len()) = 0;
+        }
+        bytes.len()
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (buf, buf_len);
+        0
+    }
+}
+
 /// ABI version this library was built with; compare against
 /// `FCAE_ABI_VERSION` from the header to detect a stale binary.
 #[no_mangle]

@@ -454,6 +454,11 @@ void ui_logo_texture_release() {
 ImTextureID sponsor_texture_update(const uint8_t* rgba, int width, int height, uint64_t generation, int slot) {
     if (!rgba || width <= 0 || height <= 0 || slot < 0 || slot >= kUiTextureSlotCount) return ImTextureID{};
     Texture& texture = textures[slot];
+    // Already uploaded at this size and generation: return without touching
+    // the GL state, which the per-glyph and sponsor draws hit every frame.
+    if (texture.id && texture.width == width && texture.height == height
+            && texture.generation == generation)
+        return static_cast<ImTextureID>(texture.id);
     if (!texture.id) glGenTextures(1, &texture.id);
     GLint previous = 0;
     glGetIntegerv(GL_TEXTURE_BINDING_2D, &previous);

@@ -2348,7 +2348,9 @@ static bool load_config() {
 void log_callback(FcaeLogLevel level, const char* message, void* user_data) {
     (void)user_data;
     if (g_app.logging_enabled.load(std::memory_order_relaxed)) {
-        g_app.add_log((int)level, message);
+        // The core stamps each record once and writes that instant to its log
+        // file; reuse it here so the Logs page and logs.txt agree.
+        g_app.add_log((int)level, message, fcae_log_event_timestamp_ms());
         ui_request_redraw();
     }
 }
@@ -3703,6 +3705,68 @@ static void open_link(const char* url) {
     g_app.add_log(FCAE_LOG_WARN, "[ui] could not open the link in a browser; it is on the clipboard");
 }
 
+// Path of the core's log file (desktop crash_log, Android JNI writer). This is
+// the same logs.txt whose lines carry the timestamps shown on the Logs page.
+static std::string latest_log_file_path() {
+#if defined(ANDROID)
+    return android_log_file_path();
+#elif defined(FCAE_IOS)
+    return {};
+#else
+    char buf[1024];
+    const size_t n = fcae_log_file_path(buf, sizeof(buf));
+    if (n == 0 || n >= sizeof(buf)) return {};
+    return std::string(buf, n);
+#endif
+}
+
+// Open a local file with the system handler. The path is passed as one argv
+// entry (never shell text) and never reaches a URL allowlist.
+static bool open_external_file(const std::string& path) {
+    if (path.empty() || path.size() > 900) return false;
+    for (char c : path) {
+        if ((unsigned char)c < 0x20 || c == '\'' || c == '"' || c == '`') return false;
+    }
+#if defined(FCAE_IOS)
+    return false;
+#elif defined(_WIN32)
+    return (INT_PTR)ShellExecuteA(nullptr, "open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL) > 32;
+#elif defined(ANDROID)
+    android_ui_command("logFile", path);
+    return true;
+#else
+    pid_t pid = fork();
+    if (pid == 0) {
+#if defined(__APPLE__)
+        execlp("open", "open", path.c_str(), static_cast<char*>(nullptr));
+#else
+        int devnull = open("/dev/null", O_WRONLY);
+        if (devnull >= 0) { dup2(devnull, STDERR_FILENO); close(devnull); }
+        execlp("xdg-open", "xdg-open", path.c_str(), static_cast<char*>(nullptr));
+#endif
+        _exit(127);
+    }
+    if (pid < 0) return false;
+    int status = 0;
+    waitpid(pid, &status, 0);
+    return status == 0;
+#endif
+}
+
+static void open_latest_log_file() {
+    const std::string path = latest_log_file_path();
+    if (path.empty() || !file_exists(path)) {
+        g_app.add_log(FCAE_LOG_WARN, "[ui] the core log file is not available yet");
+        g_app.note_copy("No log file yet");
+        return;
+    }
+    if (open_external_file(path)) return;
+    // No handler available: at least leave the path on the clipboard.
+    ImGui::SetClipboardText(path.c_str());
+    g_app.note_copy("Log path copied");
+    g_app.add_log(FCAE_LOG_WARN, "[ui] could not open the log file; its path is on the clipboard");
+}
+
 void ui_open_sponsor_link(bool policy) {
     const char* url = policy || !s_sponsor.available
         ? "https://github.com/FCFlenkchy/FCAE_VPN/blob/main/SPONSOR_POLICY.md"
@@ -3990,8 +4054,13 @@ static void firefox_account_rows(const std::string& root) {
 
 // The discovery cache is shared by both frontends; never rewrite the selected
 // identifier just because a provider temporarily omits it from its list.
-std::vector<std::string> ui_psiphon_regions() {
+// Returns a reference to a cache refreshed only when the list changes, so the
+// Settings page does not allocate a fresh vector every frame.
+const std::vector<std::string>& ui_psiphon_regions() {
     static std::vector<std::string> codes;
+    static std::vector<std::string> result;
+    static std::string last_codes;
+    static std::string last_selected;
     static bool seeded=false;
     static double last_poll=-100;
     auto add_list = [&](const char* input) {
@@ -4019,9 +4088,17 @@ std::vector<std::string> ui_psiphon_regions() {
             ui_save_config();
         }
     }
-    std::vector<std::string> result={""}; result.insert(result.end(),codes.begin(),codes.end());
+    std::string joined; joined.reserve(codes.size()*3);
+    for (const auto& c : codes) { joined += c; joined.push_back(','); }
     std::string selected=RegionUi::upper(g_app.psiphon_region);
-    if(!selected.empty() && std::find(result.begin(),result.end(),selected)==result.end())result.push_back(selected);
+    if (joined != last_codes || selected != last_selected) {
+        last_codes = joined;
+        last_selected = selected;
+        result.assign(1, std::string());
+        result.insert(result.end(),codes.begin(),codes.end());
+        if(!selected.empty() && std::find(result.begin(),result.end(),selected)==result.end())
+            result.push_back(selected);
+    }
     return result;
 }
 
@@ -8078,23 +8155,22 @@ static float home_panel_padding() {
 // Aurora Glass: controls shared by Home, Settings, Logs and the dock.
 // ---------------------------------------------------------------------------
 
+// PushFont(NULL, size) keeps the current font and only changes the size, so
+// passing the current font and `size` straight to AddText/CalcTextSizeA is
+// the same draw without the font-stack push/pop on every label every frame.
 static void aurora_text(ImDrawList* draw, const ImVec2& pos, ImU32 col, const char* text,
                         float size, bool bold = false) {
     if (!draw || !text || !*text) return;
-    ImGui::PushFont(nullptr, size);
     ImFont* const font = ImGui::GetFont();
-    const float fs = ImGui::GetFontSize();
-    draw->AddText(font, fs, pos, col, text);
+    draw->AddText(font, size, pos, col, text);
     if (bold)
-        draw->AddText(font, fs, ImVec2(pos.x + std::max(0.45f, size * 0.022f), pos.y), col, text);
-    ImGui::PopFont();
+        draw->AddText(font, size, ImVec2(pos.x + std::max(0.45f, size * 0.022f), pos.y), col, text);
 }
 
 static ImVec2 aurora_text_size(const char* text, float size, bool bold = false) {
     if (!text || !*text) return ImVec2(0.0f, size);
-    ImGui::PushFont(nullptr, size);
-    ImVec2 s = ImGui::CalcTextSize(text);
-    ImGui::PopFont();
+    ImVec2 s = ImGui::GetFont()->CalcTextSizeA(size, FLT_MAX, 0.0f, text);
+    s.x = std::ceil(s.x); // matches ImGui::CalcTextSize's rounding
     if (bold) s.x += std::max(0.45f, size * 0.022f);
     return s;
 }
@@ -8325,18 +8401,19 @@ static bool aurora_pill_button(const char* id, const char* label, const ImVec2& 
 /// log line can carry non-ASCII, and a fallback glyph is not one cell wide. So
 /// this bisects on the rendered width of the prefix rather than dividing by the
 /// advance, which is a handful of CalcTextSize calls per row and exact.
-static int log_caret_for_x(const std::string& shown, ImFont* font, float size, float x)
+static int log_caret_for_x(const char* shown, ImFont* font, float size, float x)
 {
-    if (shown.empty() || x <= 0.0f)
+    if (!shown || !shown[0] || x <= 0.0f)
         return 0;
-    const ImVec2 full = font->CalcTextSizeA(size, FLT_MAX, 0.0f, shown.c_str());
+    const int len = (int)strlen(shown);
+    const ImVec2 full = font->CalcTextSizeA(size, FLT_MAX, 0.0f, shown);
     if (x >= full.x)
-        return (int)shown.size();
-    int lo = 0, hi = (int)shown.size();
+        return len;
+    int lo = 0, hi = len;
     while (lo < hi)
     {
         const int mid = (lo + hi + 1) / 2;
-        const ImVec2 part = font->CalcTextSizeA(size, FLT_MAX, 0.0f, shown.c_str(), shown.c_str() + mid);
+        const ImVec2 part = font->CalcTextSizeA(size, FLT_MAX, 0.0f, shown, shown + mid);
         if (part.x <= x)
             lo = mid;
         else
@@ -8348,10 +8425,10 @@ static int log_caret_for_x(const std::string& shown, ImFont* font, float size, f
 /// The last byte boundary at or below `at`, so a slice is never split inside a
 /// UTF-8 sequence -- a selection that ended mid-character would print as
 /// mojibake when it reached the clipboard.
-static size_t log_utf8_floor(const std::string& text, int at)
+static size_t log_utf8_floor(const char* text, size_t len, int at)
 {
-    size_t i = (size_t)std::max(0, std::min(at, (int)text.size()));
-    while (i > 0 && i < text.size() && ((unsigned char)text[i] & 0xC0) == 0x80)
+    size_t i = (size_t)std::max(0, std::min(at, (int)len));
+    while (i > 0 && i < len && ((unsigned char)text[i] & 0xC0) == 0x80)
         --i;
     return i;
 }
@@ -8384,10 +8461,10 @@ static std::string log_selection_text(const LogSelection& selection,
             continue;
         const std::string& raw = rows[(size_t)src].second;
         const std::string shown = raw.empty() ? std::string(" ") : UiText::rtl(raw);
-        const int a = (r == r0) ? log_caret_for_x(shown, font, size, x0) : 0;
-        const int b = (r == r1) ? log_caret_for_x(shown, font, size, x1) : (int)shown.size();
-        const size_t lo = log_utf8_floor(raw, a);
-        const size_t hi = log_utf8_floor(raw, b);
+        const int a = (r == r0) ? log_caret_for_x(shown.c_str(), font, size, x0) : 0;
+        const int b = (r == r1) ? log_caret_for_x(shown.c_str(), font, size, x1) : (int)shown.size();
+        const size_t lo = log_utf8_floor(raw.c_str(), raw.size(), a);
+        const size_t hi = log_utf8_floor(raw.c_str(), raw.size(), b);
         if (hi > lo)
             picked.append(raw, lo, hi - lo);
         if (r != r1)
@@ -8596,36 +8673,66 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
         }
         const float avail_w = std::max(1.0f,
             (show_cc ? chip_left - 6.0f * q : pmax.x - 8.0f * q) - addr_x);
-        auto measure = [&](const std::string& text, float size) {
-            return code->CalcTextSizeA(size, FLT_MAX, 0.0f, text.c_str()).x;
-        };
         const float min_size = std::max(7.5f * q, address_size * 0.68f);
-        auto fit_size = [&](const std::string& text, float start) {
-            float size = start;
-            while (size > min_size && measure(text, size) > avail_w) size -= 0.25f;
-            return size;
+        // Fitting is cached per pill and recomputed only when the address or
+        // its box changes. Measuring the whole address at every 0.25 px step,
+        // and copying a candidate string per trimmed byte, ran every frame.
+        struct IpFit {
+            std::string address, shown;
+            float avail = -1.0f, start = -1.0f, size = 0.0f;
         };
-        // Show the whole address whenever it fits, shrinking a little first.
-        // Only when the line is truly too narrow, shorten the IPv6 middle or,
-        // as a last resort, trim the end; never hide a full address that fits.
-        std::string shown = address;
-        float shown_size = fit_size(shown, address_size);
-        if (measure(shown, shown_size) > avail_w && row == 1) {
-            const std::string shorter = AddressText::shorten_ipv6(address);
-            if (shorter != address) {
-                shown = shorter;
-                shown_size = fit_size(shown, address_size);
+        static IpFit fit_cache[2];
+        IpFit& cached = fit_cache[row < 2 ? row : 0];
+        if (cached.address != address || cached.avail != avail_w || cached.start != address_size) {
+            auto measure = [&](const std::string& text, float size) {
+                return code->CalcTextSizeA(size, FLT_MAX, 0.0f, text.c_str()).x;
+            };
+            auto fit_size = [&](const std::string& text, float start_size) {
+                const float full_w = measure(text, start_size);
+                if (full_w <= avail_w || full_w <= 0.0f) return start_size;
+                // Width scales with font size; one proportional step and a
+                // small nudge for rounding replace the 0.25 px search.
+                float size = std::max(min_size, start_size * avail_w / full_w);
+                for (int step = 0; step < 4 && size > min_size && measure(text, size) > avail_w; ++step)
+                    size -= 0.25f;
+                return size;
+            };
+            // Show the whole address whenever it fits, shrinking a little first.
+            // Only when the line is truly too narrow, shorten the IPv6 middle or,
+            // as a last resort, trim the end; never hide a full address that fits.
+            std::string fitted = address;
+            float fitted_size = fit_size(fitted, address_size);
+            if (measure(fitted, fitted_size) > avail_w && row == 1) {
+                const std::string shorter = AddressText::shorten_ipv6(address);
+                if (shorter != address) {
+                    fitted = shorter;
+                    fitted_size = fit_size(fitted, address_size);
+                }
             }
-        }
-        if (measure(shown, shown_size) > avail_w) {
-            const char* const ellipsis = "\xE2\x80\xA6";
-            std::string cut = address;
-            while (cut.size() > 1) {
-                cut.pop_back();
-                const std::string candidate = cut + ellipsis;
-                if (measure(candidate, shown_size) <= avail_w) { shown = candidate; break; }
+            if (measure(fitted, fitted_size) > avail_w) {
+                const char* const ellipsis = "\xE2\x80\xA6";
+                const float ell_w = measure(ellipsis, fitted_size);
+                // Drop trailing code points and measure the prefix in place;
+                // no temporary string is built per trimmed character.
+                size_t len = address.size();
+                while (len > 0) {
+                    --len;
+                    while (len > 0 && ((unsigned char)address[len] & 0xC0) == 0x80) --len;
+                    const float w = code->CalcTextSizeA(fitted_size, FLT_MAX, 0.0f,
+                        address.c_str(), address.c_str() + len).x;
+                    if (w + ell_w <= avail_w) break;
+                }
+                fitted.assign(address, 0, len);
+                fitted += ellipsis;
             }
+            cached.address = address;
+            cached.shown = std::move(fitted);
+            cached.avail = avail_w;
+            cached.start = address_size;
+            cached.size = fitted_size;
         }
+        const std::string& shown = cached.shown;
+        const float shown_size = cached.size;
         ImGui::PushFont(code, shown_size);
         draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
             ImVec2(addr_x, pmin.y + (pill_h - ImGui::GetFontSize()) * 0.5f),
@@ -8988,11 +9095,17 @@ static void render_home_summary(const ImVec2& sponsor_origin, float sponsor_widt
         const float link_area_left = sdot.x + dot_r + 9.0f * q + sponsor_label_sz.x + 10.0f * q;
         const float link_area_right = refresh_x - 8.0f * q;
         const float link_area_w = std::max(1.0f, link_area_right - link_area_left);
-        float link_size = 11.5f * q;
+        const float link_base = 11.5f * q;
+        float link_size = link_base;
         ImVec2 link_box = aurora_text_size(link_label, link_size, true);
-        while (link_size > 8.5f * q && link_box.x > link_area_w) {
-            link_size -= 0.25f * q;
+        if (link_box.x > link_area_w && link_box.x > 0.0f) {
+            // Scale once to the band's width instead of stepping 0.25 px.
+            link_size = std::max(8.5f * q, link_base * link_area_w / link_box.x);
             link_box = aurora_text_size(link_label, link_size, true);
+            if (link_box.x > link_area_w && link_box.x > 0.0f) {
+                link_size = std::max(8.5f * q, link_size * link_area_w / link_box.x);
+                link_box = aurora_text_size(link_label, link_size, true);
+            }
         }
         if (link_box.x <= link_area_w) {
             const float band_cx = std::floor(header_min.x + (header_max.x - header_min.x) * 0.5f);
@@ -9620,40 +9733,43 @@ static float render_aurora_hero(const ImVec2& top_center, float q, const AuroraH
     }
 
     // Soft shadow beneath the whole dial, then the ring track.
-    draw->AddCircleFilled(ImVec2(dc.x, dc.y + 12.0f * q), dr * 0.80f, IM_COL32(0, 0, 0, 66), 64);
-    draw->AddCircleFilled(ImVec2(dc.x, dc.y + 7.0f * q), dr * 0.92f, IM_COL32(0, 0, 0, 44), 64);
+    draw->AddCircleFilled(ImVec2(dc.x, dc.y + 12.0f * q), dr * 0.80f, IM_COL32(0, 0, 0, 66), 40);
+    draw->AddCircleFilled(ImVec2(dc.x, dc.y + 7.0f * q), dr * 0.92f, IM_COL32(0, 0, 0, 44), 40);
     const float ring_r = hs * 0.4798f;
     const float ring_w = 4.4f * q;
-    draw->AddCircle(dc, ring_r, IM_COL32(255, 255, 255, 18), 72, ring_w);
+    draw->AddCircle(dc, ring_r, IM_COL32(255, 255, 255, 18), 48, ring_w);
 
+    // The ring used to be one thick AddLine per 5-degree segment (plus a
+    // second pass for the glow), rebuilt with trig every frame. It now builds
+    // its points once and emits a few colour-graded polylines.
     auto draw_ring_arc = [&](float a0, float a1, float thick,
                              ImU32 flat, float grad_mix, int glow_alpha) {
-        constexpr int kSegs = 72;
+        const float sweep = a1 - a0;
+        const int segs = std::clamp((int)std::ceil(std::fabs(sweep) / 6.2831853f * 64.0f), 4, 64);
+        ImVec2 pts[65];
+        for (int i = 0; i <= segs; ++i) {
+            const float ang = a0 + sweep * ((float)i / (float)segs);
+            pts[i] = ImVec2(dc.x + cosf(ang) * ring_r, dc.y + sinf(ang) * ring_r);
+        }
         auto seg_col = [&](float t) {
             return grad_mix > 0.001f ? aurora::Mix(flat, aurora_ramp(t), grad_mix) : flat;
         };
         if (glow_alpha > 0) {
-            for (int i = 0; i < kSegs; ++i) {
-                const float t0 = (float)i / kSegs, t1 = (float)(i + 1) / kSegs;
-                const float p0 = a0 + (a1 - a0) * t0, p1 = a0 + (a1 - a0) * t1;
-                const ImVec2 v0(dc.x + cosf(p0) * ring_r, dc.y + sinf(p0) * ring_r);
-                const ImVec2 v1(dc.x + cosf(p1) * ring_r, dc.y + sinf(p1) * ring_r);
-                const ImU32 c = seg_col((t0 + t1) * 0.5f);
-                draw->AddLine(v0, v1, aurora::Alpha(c, glow_alpha), thick + 8.0f * q);
-            }
+            draw->AddPolyline(pts, segs + 1, aurora::Alpha(seg_col(0.5f), glow_alpha),
+                              0, thick + 8.0f * q);
         }
-        for (int i = 0; i < kSegs; ++i) {
-            const float t0 = (float)i / kSegs, t1 = (float)(i + 1) / kSegs;
-            const float p0 = a0 + (a1 - a0) * t0, p1 = a0 + (a1 - a0) * t1;
-            const ImVec2 v0(dc.x + cosf(p0) * ring_r, dc.y + sinf(p0) * ring_r);
-            const ImVec2 v1(dc.x + cosf(p1) * ring_r, dc.y + sinf(p1) * ring_r);
-            draw->AddLine(v0, v1, seg_col((t0 + t1) * 0.5f), thick);
+        const int chunks = std::clamp(segs / 8, 1, 8);
+        int start_seg = 0;
+        for (int c = 0; c < chunks; ++c) {
+            const int end_seg = (c + 1) * segs / chunks;
+            const float mid_t = ((float)start_seg + (float)end_seg) * 0.5f / (float)segs;
+            draw->AddPolyline(&pts[start_seg], end_seg - start_seg + 1,
+                              seg_col(mid_t), 0, thick);
+            start_seg = end_seg;
         }
         const float cap_r = thick * 0.5f;
-        const ImVec2 e0(dc.x + cosf(a0) * ring_r, dc.y + sinf(a0) * ring_r);
-        const ImVec2 e1(dc.x + cosf(a1) * ring_r, dc.y + sinf(a1) * ring_r);
-        draw->AddCircleFilled(e0, cap_r, seg_col(0.0f), 16);
-        draw->AddCircleFilled(e1, cap_r, seg_col(1.0f), 16);
+        draw->AddCircleFilled(pts[0], cap_r, seg_col(0.0f), 12);
+        draw->AddCircleFilled(pts[segs], cap_r, seg_col(1.0f), 12);
     };
 
     const float arc_start = -1.57079633f;
@@ -9677,7 +9793,7 @@ static float render_aurora_hero(const ImVec2& top_center, float q, const AuroraH
             const float breath = 0.5f + 0.5f * sinf((float)hero_now * 1.7f);
             draw->AddCircle(dc, ring_r + (5.0f + 3.0f * breath) * q,
                             aurora::Alpha(aurora::Mint(), (int)std::lround((8.0f + 10.0f * breath) * lit_t)),
-                            72, 1.6f * q);
+                            48, 1.6f * q);
             ui_request_redraw();
         }
     }
@@ -9689,25 +9805,26 @@ static float render_aurora_hero(const ImVec2& top_center, float q, const AuroraH
         // Idle disc: aurora gradient (mint -> sky -> periwinkle), fading out as
         // the session comes up.
         const int ga = (int)std::lround(255.0f * (1.0f - dark_t));
-        draw->AddCircleFilled(dc, cr + 7.0f * q, IM_COL32(56, 189, 248, (int)std::lround(26.0f * (1.0f - dark_t))), 64);
-        draw->AddCircleFilled(dc, cr, IM_COL32(45, 212, 191, ga), 72);
+        draw->AddCircleFilled(dc, cr + 7.0f * q, IM_COL32(56, 189, 248, (int)std::lround(26.0f * (1.0f - dark_t))), 48);
+        draw->AddCircleFilled(dc, cr, IM_COL32(45, 212, 191, ga), 48);
         // Deeper teal -> sky -> indigo so the idle dial reads as rich glass
-        // instead of a washed pastel.
+        // instead of a washed pastel. 16 bands at 40 segments instead of 26
+        // at 72: the same gradient for roughly a third of the triangles.
         const ImU32 c0 = IM_COL32(45, 212, 191, 255);
         const ImU32 c1 = IM_COL32(56, 189, 248, 255);
         const ImU32 c2 = IM_COL32(129, 140, 248, 255);
         if (dark_t < 0.90f) {
-            for (int i = 1; i <= 26; ++i) {
-                const float t = (float)i / 26.0f;
+            for (int i = 1; i <= 16; ++i) {
+                const float t = (float)i / 16.0f;
                 const ImU32 c = t < 0.52f ? aurora::Mix(c0, c1, t / 0.52f)
                                           : aurora::Mix(c1, c2, (t - 0.52f) / 0.48f);
                 const float rr = cr * (1.0f - 0.54f * t);
                 draw->AddCircleFilled(ImVec2(dc.x + cr * 0.34f * t, dc.y + cr * 0.44f * t),
-                                      rr, aurora::Alpha(c, ga), 72);
+                                      rr, aurora::Alpha(c, ga), 40);
             }
             draw->AddCircleFilled(ImVec2(dc.x - cr * 0.30f, dc.y - cr * 0.38f), cr * 0.55f,
-                                  IM_COL32(255, 255, 255, (int)std::lround(18.0f * (1.0f - dark_t))), 48);
-            draw->AddCircle(dc, cr - 0.8f * q, IM_COL32(255, 255, 255, (int)std::lround(78.0f * (1.0f - dark_t))), 72, 1.6f * q);
+                                  IM_COL32(255, 255, 255, (int)std::lround(18.0f * (1.0f - dark_t))), 36);
+            draw->AddCircle(dc, cr - 0.8f * q, IM_COL32(255, 255, 255, (int)std::lround(78.0f * (1.0f - dark_t))), 48, 1.6f * q);
             draw->PathArcTo(dc, cr - 4.0f * q, -2.55f, -0.78f, 24);
             draw->PathStroke(IM_COL32(255, 255, 255, (int)std::lround(54.0f * (1.0f - dark_t))), 0, 1.5f * q);
         }
@@ -9715,24 +9832,22 @@ static float render_aurora_hero(const ImVec2& top_center, float q, const AuroraH
     if (dark_t > 0.005f) {
         // Connected / connecting / failed disc: dark glass with a lit rim.
         const ImU32 rim = st.errored ? aurora::Rose() : (st.busy ? aurora::Sky() : aurora::Mint());
-        const int da = (int)std::lround(dark_t);
-        draw->AddCircleFilled(dc, cr + 5.0f * q, aurora::Alpha(rim, (int)std::lround(26.0f * dark_t)), 64);
-        draw->AddCircleFilled(dc, cr, IM_COL32(10, 20, 36, (int)std::lround(236.0f * dark_t)), 72);
+        draw->AddCircleFilled(dc, cr + 5.0f * q, aurora::Alpha(rim, (int)std::lround(26.0f * dark_t)), 40);
+        draw->AddCircleFilled(dc, cr, IM_COL32(10, 20, 36, (int)std::lround(236.0f * dark_t)), 48);
         draw->AddCircleFilled(ImVec2(dc.x - cr * 0.26f, dc.y - cr * 0.32f), cr * 0.60f,
-                              IM_COL32(125, 211, 252, (int)std::lround(16.0f * dark_t)), 48);
+                              IM_COL32(125, 211, 252, (int)std::lround(16.0f * dark_t)), 36);
         draw->AddCircleFilled(ImVec2(dc.x - cr * 0.34f, dc.y - cr * 0.40f), cr * 0.30f,
-                              IM_COL32(125, 211, 252, (int)std::lround(10.0f * dark_t)), 40);
-        draw->AddCircle(dc, cr - 0.8f * q, aurora::Alpha(rim, (int)std::lround(112.0f * dark_t)), 72, 1.8f * q);
+                              IM_COL32(125, 211, 252, (int)std::lround(10.0f * dark_t)), 32);
+        draw->AddCircle(dc, cr - 0.8f * q, aurora::Alpha(rim, (int)std::lround(112.0f * dark_t)), 48, 1.8f * q);
         draw->PathArcTo(dc, cr - 4.0f * q, -2.55f, -0.78f, 24);
         draw->PathStroke(IM_COL32(255, 255, 255, (int)std::lround(52.0f * dark_t)), 0, 1.5f * q);
-        (void)da;
     }
     if (hover > 0.01f && !st.disabled)
-        draw->AddCircleFilled(dc, cr, IM_COL32(255, 255, 255, (int)std::lround(22.0f * hover)), 72);
+        draw->AddCircleFilled(dc, cr, IM_COL32(255, 255, 255, (int)std::lround(22.0f * hover)), 48);
     if (press > 0.01f)
-        draw->AddCircleFilled(dc, cr, IM_COL32(4, 14, 26, (int)std::lround(30.0f * press)), 72);
+        draw->AddCircleFilled(dc, cr, IM_COL32(4, 14, 26, (int)std::lround(30.0f * press)), 48);
     if (st.disabled)
-        draw->AddCircleFilled(dc, cr, IM_COL32(5, 14, 26, 120), 72);
+        draw->AddCircleFilled(dc, cr, IM_COL32(5, 14, 26, 120), 48);
 
     ImU32 glyph_col;
     if (st.disabled)
@@ -9993,29 +10108,56 @@ static float render_home_exit_card(const ImVec2& pos, float width, float q, bool
             return w;
         };
         const float min_size = std::max(7.5f * q, address_size * (row == 1 ? 0.54f : 0.68f));
-        auto fit_size = [&](const std::string& text, float start) {
-            float size = start;
-            while (size > min_size && measure(text, size) > avail_w) size -= 0.25f;
-            return size;
+        // Same cache as the other address pills: fitting depends only on the
+        // address and the available width, never on the frame.
+        struct RowFit {
+            std::string address, key, shown;
+            float avail = -1.0f, start = -1.0f, size = 0.0f;
         };
-        std::string shown = address;
-        float shown_size = fit_size(shown, address_size);
-        if (measure(shown, shown_size) > avail_w && row == 1) {
-            const std::string shorter = AddressText::shorten_ipv6(address);
-            if (shorter != address) {
-                shown = shorter;
-                shown_size = fit_size(shown, address_size);
+        static RowFit row_fit_cache[2];
+        RowFit& cached = row_fit_cache[row < 2 ? row : 0];
+        const bool cache_hit = cached.address == address && cached.key == key
+            && cached.avail == avail_w && cached.start == address_size;
+        if (!cache_hit) {
+            auto fit_size = [&](const std::string& text, float start_size) {
+                const float full_w = measure(text, start_size);
+                if (full_w <= avail_w || full_w <= 0.0f) return start_size;
+                float size = std::max(min_size, start_size * avail_w / full_w);
+                for (int step = 0; step < 4 && size > min_size && measure(text, size) > avail_w; ++step)
+                    size -= 0.25f;
+                return size;
+            };
+            std::string fitted = address;
+            float fitted_size = fit_size(fitted, address_size);
+            if (measure(fitted, fitted_size) > avail_w && row == 1) {
+                const std::string shorter = AddressText::shorten_ipv6(address);
+                if (shorter != address) {
+                    fitted = shorter;
+                    fitted_size = fit_size(fitted, address_size);
+                }
             }
-        }
-        if (measure(shown, shown_size) > avail_w) {
-            const char* const ellipsis = "\xE2\x80\xA6";
-            std::string cut = address;
-            while (cut.size() > 1) {
-                cut.pop_back();
-                const std::string candidate = cut + ellipsis;
-                if (measure(candidate, shown_size) <= avail_w) { shown = candidate; break; }
+            if (measure(fitted, fitted_size) > avail_w) {
+                const char* const ellipsis = "\xE2\x80\xA6";
+                const float ell_w = measure(ellipsis, fitted_size);
+                size_t len = address.size();
+                while (len > 0) {
+                    --len;
+                    while (len > 0 && ((unsigned char)address[len] & 0xC0) == 0x80) --len;
+                    const std::string prefix(address, 0, len);
+                    if (measure(prefix, fitted_size) + ell_w <= avail_w) break;
+                }
+                fitted.assign(address, 0, len);
+                fitted += ellipsis;
             }
+            cached.address = address;
+            cached.key = key;
+            cached.shown = std::move(fitted);
+            cached.avail = avail_w;
+            cached.start = address_size;
+            cached.size = fitted_size;
         }
+        const std::string& shown = cached.shown;
+        const float shown_size = cached.size;
         const float addr_y = std::floor(row_mid - shown_size * 0.66f);
         draw->PushClipRect(ImVec2(addr_x, y), ImVec2(lines_right, y + row_h), true);
         if (code) ImGui::PushFont(code, shown_size);
@@ -10981,23 +11123,31 @@ static bool aurora_chip_rail(const char* const* items, int count, int* selected,
     const float gap = 5.0f * q;
     const ImVec2 base = ImGui::GetCursorScreenPos();
     ImDrawList* const draw = ImGui::GetWindowDrawList();
+    if (count > 8) count = 8;
     char labels[8][64];
     const char* shown[8] = {};
-    float fs = 11.0f * q;
+    for (int i = 0; i < count; ++i) {
+        if (counts) snprintf(labels[i], sizeof(labels[i]), "%s %d", items[i], counts[i]);
+        else snprintf(labels[i], sizeof(labels[i]), "%s", items[i]);
+        shown[i] = labels[i];
+    }
+    const float fs_base = 11.0f * q;
+    float fs = fs_base;
     auto measure_all = [&](float size) {
         float t = 0.0f;
         for (int i = 0; i < count; ++i)
             t += aurora_text_size(shown[i], size, true).x + pad * 2.0f + (i ? gap : 0.0f);
         return t;
     };
-    for (int pass = 0; pass < 2; ++pass) {
-        for (int i = 0; i < count; ++i) {
-            if (counts) snprintf(labels[i], sizeof(labels[i]), "%s %d", items[i], counts[i]);
-            else snprintf(labels[i], sizeof(labels[i]), "%s", items[i]);
-            shown[i] = labels[i];
-        }
-        while (fs > 8.0f * q && measure_all(fs) > width) fs -= 0.25f;
-        break;
+    const float full_w = measure_all(fs);
+    if (full_w > width && full_w > 0.0f) {
+        // Text width is proportional to font size: one scaling step, then a
+        // single correction for bold rounding, instead of a 0.25 px search
+        // that re-measured every label on every frame.
+        fs = std::max(8.0f * q, fs_base * width / full_w);
+        const float fitted_w = measure_all(fs);
+        if (fitted_w > width && fitted_w > 0.0f)
+            fs = std::max(8.0f * q, fs * width / fitted_w);
     }
     float xcur = base.x;
     for (int i = 0; i < count; ++i) {
@@ -11908,7 +12058,12 @@ void render_ui() {
 
                 settings_section_title("Privacy & shared", aurora::Violet());
                 {
-                    const float total = sw_h * 3.0f + 52.0f * q;
+#if defined(FCAE_IOS)
+                    const float log_file_row_h = 0.0f; // no logs.txt file on iOS
+#else
+                    const float log_file_row_h = 52.0f * q;
+#endif
+                    const float total = sw_h * 3.0f + 52.0f * q + log_file_row_h;
                     const ImVec2 p = ImGui::GetCursorScreenPos();
                     list_draw(p, total);
                     float y = p.y;
@@ -11930,6 +12085,28 @@ void render_ui() {
                         g_app.logging_enabled.store(logging_enabled, std::memory_order_relaxed);
                     y += sw_h;
                     hairline(p, y - p.y);
+#if !defined(FCAE_IOS)
+                    {
+                        // Opens the core's logs.txt (same file the Logs page
+                        // mirrors, with the same timestamps). On Android the
+                        // file is handed to the share sheet so it is reachable
+                        // without a file manager.
+                        const float rh = 52.0f * q;
+                        const float label_size = 14.5f * q;
+                        const ImVec2 ls = aurora_text_size("Latest log file", label_size);
+                        aurora_text(sdraw, ImVec2(p.x + row_pad, std::floor(y + (rh - ls.y) * 0.5f)),
+                                    aurora::Ink(), "Latest log file", label_size);
+                        const float ph = 25.0f * q;
+                        const float bw = aurora_text_size("Open", 10.5f * q, true).x + 22.0f * q;
+                        if (aurora_pill_button("##log_file_open", "Open",
+                                               ImVec2(p.x + row_w - row_pad - bw, std::floor(y + (rh - ph) * 0.5f)),
+                                               ImVec2(bw, ph), q, AuroraPillKind::Neutral)) {
+                            open_latest_log_file();
+                        }
+                        y += rh;
+                        hairline(p, y - p.y);
+                    }
+#endif
                     {
                         const float rh = 52.0f * q;
                         const float label_size = 14.5f * q;
@@ -12169,7 +12346,7 @@ void render_ui() {
 
                 // Region selection with human-readable country names and dynamic discovery
                 {
-                    const std::vector<std::string> codes = ui_psiphon_regions();
+                    const std::vector<std::string>& codes = ui_psiphon_regions();
 
                     std::string wanted = g_app.psiphon_region;
                     for (auto& ch : wanted) ch = (char)toupper((unsigned char)ch);
@@ -12178,15 +12355,21 @@ void render_ui() {
                         if (codes[i] == wanted) { sel = (int)i; break; }
                     }
 
-                    std::vector<std::string> label_strs;
-                    label_strs.reserve(codes.size());
-                    for (const auto& c : codes) {
-                        label_strs.push_back(UiText::rtl(RegionUi::psiphon_label(c)));
-                    }
-                    std::vector<const char*> labels;
-                    labels.reserve(label_strs.size());
-                    for (const auto& s : label_strs) {
-                        labels.push_back(s.c_str());
+                    // Labels are rebuilt only when the code list changes, not
+                    // on every frame of the Settings page.
+                    static std::vector<std::string> cached_codes;
+                    static std::vector<std::string> label_strs;
+                    static std::vector<const char*> labels;
+                    if (cached_codes != codes) {
+                        cached_codes = codes;
+                        label_strs.clear();
+                        label_strs.reserve(codes.size());
+                        for (const auto& c : codes)
+                            label_strs.push_back(UiText::rtl(RegionUi::psiphon_label(c)));
+                        labels.clear();
+                        labels.reserve(label_strs.size());
+                        for (const auto& s : label_strs)
+                            labels.push_back(s.c_str());
                     }
 
                     if (fcae::Combo("Psiphon region", &sel, labels.data(), (int)labels.size())) {
@@ -12484,18 +12667,26 @@ void render_ui() {
             const size_t log_total = logs_snapshot.size();
 
             // Displayed rows in the current filter, mapped back to snapshot
-            // indices. Selection is stored in this displayed order.
+            // indices. Selection is stored in this displayed order. The map
+            // only depends on the snapshot revision and the filter, so it is
+            // rebuilt when either changes, not on every frame.
             static std::vector<int> s_log_visible;
-            s_log_visible.clear();
-            s_log_visible.reserve(logs_snapshot.size());
-            for (int li = 0; li < (int)logs_snapshot.size(); ++li) {
-                const int lv = logs_snapshot[(size_t)li].first;
-                const bool keep = s_log_filter == 0
-                    || (s_log_filter == 1 && lv == 3)
-                    || (s_log_filter == 2 && lv == 2)
-                    || (s_log_filter == 3 && lv == 1)
-                    || (s_log_filter == 4 && (lv == 0 || lv >= 4));
-                if (keep) s_log_visible.push_back(li);
+            static uint64_t s_log_visible_revision = ~0ULL;
+            static int s_log_visible_filter = -1;
+            if (s_log_visible_revision != revision || s_log_visible_filter != s_log_filter) {
+                s_log_visible_revision = revision;
+                s_log_visible_filter = s_log_filter;
+                s_log_visible.clear();
+                s_log_visible.reserve(logs_snapshot.size());
+                for (int li = 0; li < (int)logs_snapshot.size(); ++li) {
+                    const int lv = logs_snapshot[(size_t)li].first;
+                    const bool keep = s_log_filter == 0
+                        || (s_log_filter == 1 && lv == 3)
+                        || (s_log_filter == 2 && lv == 2)
+                        || (s_log_filter == 3 && lv == 1)
+                        || (s_log_filter == 4 && (lv == 0 || lv >= 4));
+                    if (keep) s_log_visible.push_back(li);
+                }
             }
 
             // The widest line in the buffer. Every row is made that wide, so
@@ -12619,7 +12810,10 @@ void render_ui() {
                     // keeps its colour.
                     ImGui::PushStyleColor(ImGuiCol_Text, c);
                     ImGui::PushID(i);
-                    const std::string shown = msg.empty() ? std::string(" ") : UiText::rtl(msg);
+                    // rtl() returns a borrowed pointer for lines without RTL
+                    // text; keeping it as a pointer avoids copying (and
+                    // allocating) every visible line on every frame.
+                    const char* const shown = msg.empty() ? " " : UiText::rtl(msg);
                     ImFont* const row_font = ImGui::GetFont();
                     const float row_size = ImGui::GetFontSize();
                     const float row_h = ImGui::GetTextLineHeight();
@@ -12648,10 +12842,11 @@ void render_ui() {
                     // phone, where a finger has no resting pointer to aim with.
                     if (row_hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
 
-                    // The character under the pointer, measured inside the row's
-                    // message column (the timestamp and level sit before it).
+                    // The pointer position inside the row's message column (the
+                    // timestamp and level sit before it). The character lookup
+                    // is only needed for a double click, not for every visible
+                    // row on every frame.
                     const float caret_x = lio.MousePos.x - (row_min.x + prefix_w);
-                    const int caret = log_caret_for_x(shown, row_font, row_size, caret_x);
 
                     // A warning row carries a soft amber wash from the left
                     // edge fading out to the right.
@@ -12675,7 +12870,7 @@ void render_ui() {
                         if (vi >= r0 && vi <= r1)
                         {
                             const ImVec2 text_w = row_font->CalcTextSizeA(
-                                row_size, FLT_MAX, 0.0f, shown.c_str());
+                                row_size, FLT_MAX, 0.0f, shown);
                             float sel_a = (vi == r0) ? x0 : 0.0f;
                             float sel_b = (vi == r1) ? x1 : text_w.x;
                             sel_a = ImClamp(sel_a, 0.0f, text_w.x);
@@ -12713,7 +12908,7 @@ void render_ui() {
                         rd->AddText(sub_font, sub_size,
                                     ImVec2(lv_x + std::max(0.45f, sub_size * 0.022f), sub_y), lv_col, lv_txt);
                         rd->AddText(row_font, row_size, ImVec2(row_min.x + prefix_w, row_min.y),
-                                    ImGui::GetColorU32(c), shown.c_str());
+                                    ImGui::GetColorU32(c), shown);
                     }
 
                     // A press on a row is the start of a selection; while the
@@ -12735,7 +12930,9 @@ void render_ui() {
                     if (row_hovered && ImGui::IsMouseDoubleClicked(0)) {
                         // A double click on a word takes the word, as in any
                         // text control. The word is found from the caret.
-                        const size_t at = log_utf8_floor(shown, caret);
+                        const size_t shown_len = strlen(shown);
+                        const int caret = log_caret_for_x(shown, row_font, row_size, caret_x);
+                        const size_t at = log_utf8_floor(shown, shown_len, caret);
                         size_t lo = at, hi = at;
                         const auto word = [](char ch) {
                             const unsigned char u = (unsigned char)ch;
@@ -12744,9 +12941,10 @@ void render_ui() {
                                      || u == '\'' || u == '[' || u == ']');
                         };
                         while (lo > 0 && word(shown[lo - 1])) --lo;
-                        while (hi < shown.size() && word(shown[hi])) ++hi;
+                        while (hi < shown_len && word(shown[hi])) ++hi;
                         if (hi > lo) {
-                            ImGui::SetClipboardText(shown.substr(lo, hi - lo).c_str());
+                            const std::string word_text(shown + lo, hi - lo);
+                            ImGui::SetClipboardText(word_text.c_str());
                             g_app.note_copy("Word copied");
                             s_log_word_taken = true;
                         }
