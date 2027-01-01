@@ -80,7 +80,7 @@ inline const char* pill_label(State state)
     case State::Failed: return "Check failed";
     case State::Latest: return "Up to date";
     case State::Idle:
-    default: return "Update";
+    default: return "Check";
     }
 }
 

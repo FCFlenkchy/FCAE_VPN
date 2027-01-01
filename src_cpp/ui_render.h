@@ -488,7 +488,7 @@ struct AppState {
     /// of clipping. 110 is the default comfortable zoom (the "UI zoom" slider
     /// in App Settings changes it live); 100 = as originally designed, and
     /// 75..250 is the accepted range.
-    int  ui_scale_percent = 110;
+    int  ui_scale_percent = 120;
     bool auto_update_check  = true;
     // Show the device's public address on the Home card only while fully
     // disconnected. Connected sessions always use their active tunnel route.
@@ -1155,6 +1155,11 @@ const char* ui_connection_error_message();
 void ui_dismiss_connection_error();
 bool ui_should_render(bool interacting);
 bool ui_animating();
+/// Frame interval (seconds) the host should target while ui_animating() is
+/// true and the user is not interacting: the 60 FPS interaction cadence while
+/// UI animations run, the core's 30 FPS cadence when only the sponsor card is
+/// moving.
+double ui_animation_interval();
 void ui_autosave_tick();
 
 void ui_update_channel_changed();
@@ -1227,7 +1232,8 @@ void ui_logo_texture_release();
 void ui_touch_horizontal_drag_item();
 
 /// How long (ms) the platform waits before calling ui_should_render() again:
-/// one 30 FPS frame while animating, longer when idle or unfocused.
+/// one 60 FPS frame while UI animations run, 33 ms while only the animated
+/// sponsor card moves, longer when idle or unfocused.
 unsigned ui_sleep_ms();
 
 /// Request one extra repaint (call from window event handlers).

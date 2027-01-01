@@ -442,7 +442,7 @@ static id g_eventMonitor = nil;
             const BOOL waiting_interaction = (before - self.lastEventTime) < kInteractionTail;
             const BOOL wait_animating = ui_animating() || g_app.redraw_requested.load();
             const double interval = waiting_interaction ? kMinFrameInterval
-                                                        : UiFrame::animation_interval;
+                                                        : ui_animation_interval();
             const double wait = hidden ? kHiddenWakeSeconds : UiFrame::wait_seconds(before,
                 self.lastFrameTime, interval,
                 std::min(kMaxWakeSeconds, cadence),

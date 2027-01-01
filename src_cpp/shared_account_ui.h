@@ -11,9 +11,9 @@ static bool begin_account_dialog(const char* title, float width) {
 /// A dialog's quieter action (Cancel, Close, Later): the shape of the primary
 /// button without competing with it for the eye.
 static bool secondary_button(const char* label, const ImVec2& size = ImVec2(0, 0)) {
-    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.25f, 0.34f, 0.90f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.27f, 0.34f, 0.46f, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.17f, 0.22f, 0.30f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.137f, 0.184f, 0.263f, 0.92f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.196f, 0.255f, 0.349f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.110f, 0.153f, 0.227f, 1.0f));
     const bool pressed = fcae::Button(label, size);
     ImGui::PopStyleColor(3);
     return pressed;
@@ -44,7 +44,7 @@ static bool account_region_combo(const char* id, std::string& selected,
     for (const auto& row : options) if (row.first == selected) preview = RegionUi::display(row.first, row.second);
     preview = UiText::rtl(preview);
     ImGui::PushID(id);
-    ImGui::TextUnformatted("Region");
+    fcae::FieldCaption("Region");
     ImGui::SetNextItemWidth(-FLT_MIN);
     bool changed = false;
     int region_rows = 1;
@@ -67,7 +67,7 @@ static bool account_region_combo(const char* id, std::string& selected,
 
 static void backend_log_combo(const char* label, uint32_t backend, int& level) {
     static const char* const levels[] = {"Silent", "Error", "Warning", "Info", "Debug"};
-    ImGui::TextUnformatted(label);
+    fcae::FieldCaption(label);
     ImGui::PushID(label);
     ImGui::SetNextItemWidth(-FLT_MIN);
     if (fcae::Combo("##log_level", &level, levels, 5))

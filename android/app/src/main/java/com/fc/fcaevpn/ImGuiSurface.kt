@@ -27,6 +27,7 @@ class ImGuiSurface(context: Context) : GLSurfaceView(context), GLSurfaceView.Ren
     @Volatile private var acceptingEvents = false
     private var nativeReady = false // GL-thread owned
     private var freshUiSession = true // New View, not an EGL resume.
+    private var releasingOnGl = true // Stop queued the native release; skip it in pause.
     private var renderingResumed = false
     private var keyboard = false
     private var popupOpen = false
@@ -68,6 +69,7 @@ class ImGuiSurface(context: Context) : GLSurfaceView(context), GLSurfaceView.Ren
     fun resumeRendering() {
         if (renderingResumed) return
         renderingResumed = true
+        releasingOnGl = false
         ImGuiBridge.invalidateView()
         acceptingEvents = true
         onResume()
@@ -81,20 +83,36 @@ class ImGuiSurface(context: Context) : GLSurfaceView(context), GLSurfaceView.Ren
     }
 
     fun pauseRendering(closeUi: Boolean = false) {
-        if (!renderingResumed) return
+        if (!renderingResumed) {
+            // The Activity can be destroyed without onResume ever having run
+            // (back out of the splash). The release must still be queued so the
+            // next Activity starts from a clean native session.
+            if (closeUi && !releasingOnGl) {
+                releasingOnGl = true
+                queueEvent {
+                    ImGuiBridge.nativeRelease()
+                    nativeReady = false
+                }
+            }
+            return
+        }
         renderingResumed = false
         ImGuiBridge.invalidateView()
         acceptingEvents = false
         frames.stop()
         activePointer = MotionEvent.INVALID_POINTER_ID
         val events = synchronized(pending) { pending.toList().also { pending.clear() } }
+        // onPause() below drains queued events before GLSurfaceView agrees the
+        // surface is paused, so "release until the next resume" is decided
+        // once: either the View is stopping (release on GL, skip suspend) or
+        // only paused (suspend: keep the ImGui context and editor state).
+        if (closeUi) releasingOnGl = true
         queueEvent {
             events.forEach { it() }
             ImGuiBridge.nativeVisibility(false)
             if (closeUi) ImGuiBridge.nativeRelease() else ImGuiBridge.nativeSuspend()
             nativeReady = false
         }
-        // GLSurfaceView drains queued events before acknowledging pause.
         // Release GPU resources before EGL is discarded, retaining UI state.
         onPause()
         keyboard = false
@@ -103,10 +121,17 @@ class ImGuiSurface(context: Context) : GLSurfaceView(context), GLSurfaceView.Ren
     }
 
     fun stopRendering() {
+        // The View is going away for good: one release, on the GL thread, and
+        // nothing after it. A second queueEvent here would run after the EGL
+        // context is gone and release the next Activity's session instead.
+        val wasResumed = renderingResumed
         pauseRendering(closeUi = true)
-        queueEvent {
-            ImGuiBridge.nativeRelease()
-            nativeReady = false
+        if (!wasResumed && !releasingOnGl) {
+            releasingOnGl = true
+            queueEvent {
+                ImGuiBridge.nativeRelease()
+                nativeReady = false
+            }
         }
         acceptingEvents = false
         frames.stop()
@@ -133,6 +158,7 @@ class ImGuiSurface(context: Context) : GLSurfaceView(context), GLSurfaceView.Ren
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         nativeReady = false
+        releasingOnGl = false
         ensureNative()
     }
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {

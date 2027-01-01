@@ -114,11 +114,11 @@ public:
 #endif
         ui_.platform_controls([this] {if(!flow_message_.empty())UiText::TextWrapped("%s",flow_message_.c_str());});
     }
-    void routing() {
+    float routing(float width = -1.0f) {
         poll();
         const auto support = local_support();
         ui_.capabilities(support.enforcement, support.inventory, support.explanation);
-        ui_.routing();
+        return ui_.routing(width);
     }
     void picker() { poll(); ui_.picker(); }
     void renderer_open() { poll(); const auto support=local_support(); ui_.capabilities(support.enforcement,support.inventory,support.explanation);ui_.renderer_open(); }
@@ -168,7 +168,7 @@ inline std::string connection_policy() {
     request += "]}";
     return request;
 }
-inline void routing() { panel().routing(); }
+inline float routing(float width = -1.0f) { return panel().routing(width); }
 inline void picker() { if (instance()) instance()->picker(); }
 inline void shutdown() { instance().reset(); }
 } // namespace PlatformAppRouting

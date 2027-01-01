@@ -53,6 +53,25 @@ inline void begin_frame() {
     animated_dialogs().clear();
 }
 
+// Move (and optionally scale) a draw list's clip rectangles with its vertices.
+// Without this a dialog or page sliding in keeps its old scissor rectangle, so
+// child content is clipped to where it used to sit and the motion flickers at
+// the edges on the frame the animation ends.
+inline void transform_draw_list_clips(ImDrawList* dl, const ImVec2& center, float scale,
+                                      float dx, float dy) {
+    if (!dl) return;
+    const auto tf = [&](ImVec4& r) {
+        const float x1 = center.x + (r.x - center.x) * scale + dx;
+        const float y1 = center.y + (r.y - center.y) * scale + dy;
+        const float x2 = center.x + (r.z - center.x) * scale + dx;
+        const float y2 = center.y + (r.w - center.y) * scale + dy;
+        r = ImVec4(x1, y1, x2, y2);
+    };
+    for (int i = 0; i < dl->_ClipRectStack.Size; ++i) tf(dl->_ClipRectStack[i]);
+    tf(dl->_CmdHeader.ClipRect);
+    for (int i = 0; i < dl->CmdBuffer.Size; ++i) tf(dl->CmdBuffer[i].ClipRect);
+}
+
 inline void finish_frame() {
     ImGuiContext& g = *GImGui;
     for (const AnimatedDialog& d : animated_dialogs()) {
@@ -82,6 +101,7 @@ inline void finish_frame() {
                 const ImU32 na = (a * a255 + 127u) / 255u;
                 v.col = (v.col & ~IM_COL32_A_MASK) | (na << IM_COL32_A_SHIFT);
             }
+            transform_draw_list_clips(dl, d.center, d.scale, d.dx, d.dy);
         }
     }
     animated_dialogs().clear();

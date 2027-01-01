@@ -49,7 +49,6 @@ float density = 1.0f;
 int surface_width = 1;
 int surface_height = 1;
 double last_frame = 0.0;
-int settle_frames = 0;
 struct Texture {
     GLuint id = 0;
     int width = 0;
@@ -659,8 +658,9 @@ Java_com_fc_fcaevpn_ImGuiBridge_nativeFrame(JNIEnv*, jclass) {
     glClear(GL_COLOR_BUFFER_BIT);
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
     // 0 means the next display VSYNC (60 FPS while interacting); otherwise the
-    // scheduler sleeps for this many milliseconds (16 animating, 500 caret,
-    // 1000 idle) while worker/product redraw requests still wake it at once.
+    // scheduler sleeps for this many milliseconds (16 for UI animation, 33
+    // for the 30 FPS sponsor card alone, 500 caret, 1000 idle) while
+    // worker/product redraw requests still wake it at once.
     const unsigned delay = interacting ? 0u : ui_sleep_ms();
     return static_cast<jint>(delay & 0xFFFFu) | result_flags();
 }
@@ -710,7 +710,6 @@ Java_com_fc_fcaevpn_ImGuiBridge_nativeVisibility(JNIEnv*, jclass, jboolean visib
     ImGui::GetIO().AddFocusEvent(visible);
     if (visible && settings) settings->refresh();
     last_frame = 0.0;
-    settle_frames = visible ? 2 : 0;
     if (!visible) {
         input->reset();
         interaction_until = 0.0;
@@ -752,7 +751,7 @@ Java_com_fc_fcaevpn_ImGuiBridge_nativeUpdateFailed(JNIEnv* env, jclass, jstring 
 
 
 void android_ui_render_controls() { if (settings) settings->controls(); }
-void android_ui_render_routing() { if (settings) settings->routing(); }
+void android_ui_render_routing(float width) { if (settings) settings->routing(width); }
 void android_app_routing_open() { if(settings)settings->renderer_open(); }
 UiAppRoutingSnapshot android_app_routing_snapshot() { return settings?settings->renderer_snapshot():UiAppRoutingSnapshot{}; }
 bool android_app_routing_mode(int mode) {return settings && settings->renderer_mode(mode);}

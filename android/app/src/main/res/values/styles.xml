@@ -4,9 +4,12 @@
         <item name="colorPrimary">#FF1A3A5C</item>
         <item name="colorPrimaryDark">#FF0D2137</item>
         <item name="colorAccent">#FF60A5FA</item>
-        <item name="android:windowBackground">#FF14141F</item>
-        <item name="android:statusBarColor">#FF14141F</item>
-        <item name="android:navigationBarColor">#FF14141F</item>
+        <!-- The UI canvas (fcae_paint::col_canvas) is #06101C; matching it here
+             removes the dark flash between the window appearing and the first
+             GL frame, and fills the bars the same way. -->
+        <item name="android:windowBackground">#FF06101C</item>
+        <item name="android:statusBarColor">#FF06101C</item>
+        <item name="android:navigationBarColor">#FF06101C</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowLightNavigationBar">false</item>
         <item name="android:textColorPrimary">#FFE8ECF4</item>

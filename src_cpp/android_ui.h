@@ -16,7 +16,7 @@ void android_ui_flush_settings();
 void android_ui_wake();
 
 void android_ui_render_controls();
-void android_ui_render_routing();
+void android_ui_render_routing(float width = -1.0f);
 void android_ui_render_app_picker();
 
 void android_ui_horizontal_drag_item();

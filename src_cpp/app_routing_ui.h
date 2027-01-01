@@ -104,15 +104,21 @@ public:
     }
 
 
-    void routing() {
+    float routing(float width = -1.0f) {
         ensure_loaded();
-        ImGui::Spacing();
-        ImGui::TextUnformatted(draft_only_ ? "App-selection draft" : "Split tunneling");
+        const float q = std::max(0.5f, ImGui::GetFontSize() / 22.0f);
+        const float avail = width > 0.0f ? width : std::max(1.0f, ImGui::GetContentRegionAvail().x);
+        // Standalone callers get their own heading; the Settings page provides
+        // the section title above the glass sheet and skips this one.
+        if (width <= 0.0f)
+            fcae::SectionCaption(draft_only_ ? "App-selection draft" : "Split tunneling",
+                                 fcae::detail::Accent());
+        fcae::FieldCaption("Routing mode");
         ImGui::BeginDisabled(!loaded_ || !editable_);
         static const char* live_modes[] = {"Off", "Only Selected Apps (Whitelist)", "Bypass Selected Apps (Blacklist)"};
         static const char* draft_modes[] = {"Off (draft)", "Only selected apps (draft)", "Bypass selected apps (draft)"};
         const char* const* modes = draft_only_ ? draft_modes : live_modes;
-        ImGui::SetNextItemWidth(-FLT_MIN);
+        ImGui::SetNextItemWidth(avail);
         if (allowed_modes_ == 7u) {
             if (fcae::Combo("##split_tunnel_mode", &mode_, modes, 3)) save();
         } else if (fcae::BeginCombo("##split_tunnel_mode", modes[mode_], ImGuiComboFlags_None, 3)) {
@@ -123,16 +129,22 @@ public:
             fcae::EndCombo();
         }
         ImGui::EndDisabled();
+        const bool stack_buttons = avail < 460.0f * q;
         if (inventory_) {
             const std::string label = editable_ ? std::string(draft_only_ ? "Edit app draft (" : "Select Apps (") + std::to_string(selected_.size()) + ")"
                                                : (application_action_ ? "Choose application for controlled launch" : "View running applications");
-            if (fcae::Button(label.c_str())) open_picker_ = true;
+            if (stack_buttons) {
+                if (fcae::Button(label.c_str(), ImVec2(avail, 0.0f))) open_picker_ = true;
+            } else {
+                if (fcae::Button(label.c_str())) open_picker_ = true;
+                ImGui::SameLine();
+            }
         }
-        if (ImGui::GetContentRegionAvail().x > ImGui::CalcTextSize("Add destination").x + ImGui::GetStyle().FramePadding.x*2 + ImGui::GetStyle().ItemSpacing.x) ImGui::SameLine();
-        destination_routing_ui();
+        destination_routing_ui(!stack_buttons, avail);
         if (!capability_reason_.empty())
             UiText::TextColoredWrapped(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled), "%s", capability_reason_.c_str());
         if (platform_controls_) platform_controls_();
+        return ImGui::GetCursorScreenPos().y;
     }
 
     void picker() {

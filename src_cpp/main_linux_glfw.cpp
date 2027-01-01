@@ -491,7 +491,7 @@ int main(int argc, char** argv) {
 
         const double idle = (double)ui_sleep_ms() / 1000.0;
         const bool active = interacting || ui_animating() || g_app.redraw_requested.load();
-        const double interval = interacting ? min_frame_interval : UiFrame::animation_interval;
+        const double interval = interacting ? min_frame_interval : ui_animation_interval();
         const double timeout = hidden ? 1.0 : UiFrame::wait_seconds(t_before, last_frame_time,
             interval, idle, active);
         if (timeout > 0.0) glfwWaitEventsTimeout(timeout);

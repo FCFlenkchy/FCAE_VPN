@@ -156,134 +156,6 @@ inline bool SmallButton(const char* label) { return PaintedButton(label,ImVec2(0
 /// same colours, so each needs the same hairline, or a dialog's search box is
 /// a box and the combo beside it is not. Only the widget's own frame is
 /// affected -- the border colour is pushed for the duration of the call.
-namespace detail {
-
-// Dear ImGui owns the combo's arrow and its popup id. Keep a small, read-only
-// description of the frame before calling it so the FCAE wrapper can replace
-// just that arrow while the popup is open. The submodule itself is not changed.
-struct ComboArrow {
-    ImGuiWindow* window = nullptr;
-    ImRect frame;
-    ImVec2 arrow_min;
-    ImVec2 arrow_pos;
-    ImVec2 clip_min;
-    ImVec2 clip_max;
-    ImGuiID popup_id = 0;
-    ImU32 background = 0;
-    ImU32 text = 0;
-    ImU32 border = 0;
-    ImU32 border_shadow = 0;
-    float rounding = 0.0f;
-    float border_size = 0.0f;
-    int draw_flags = ImDrawFlags_RoundRight;
-};
-
-inline ComboArrow CaptureComboArrow(const char* label, const char* preview_value,
-                                    ImGuiComboFlags flags) {
-    ComboArrow out;
-    if (!label) return out;
-    ImGuiWindow* window = ImGui::GetCurrentWindow();
-    if (!window || window->SkipItems || !window->DrawList) return out;
-
-    const ImGuiStyle& style = ImGui::GetStyle();
-    const float arrow_size = ImGui::GetFrameHeight();
-    const char* label_end = ImGui::FindRenderedTextEnd(label);
-    const ImVec2 label_size = ImGui::CalcTextSize(label, label_end, false);
-    const float preview_width = (flags & ImGuiComboFlags_WidthFitPreview) && preview_value
-        ? ImGui::CalcTextSize(preview_value, nullptr, false).x : 0.0f;
-    const float width = (flags & ImGuiComboFlags_NoPreview) ? arrow_size
-        : (flags & ImGuiComboFlags_WidthFitPreview)
-            ? arrow_size + preview_width + style.FramePadding.x * 2.0f
-            : ImGui::CalcItemWidth();
-    const ImVec2 min = window->DC.CursorPos;
-    out.frame = ImRect(min, Offset(min, width, label_size.y + style.FramePadding.y * 2.0f));
-    // The frame is useful even without an arrow: the popup below anchors to it.
-    if (flags & ImGuiComboFlags_NoArrowButton) return out;
-    const float value_x2 = ImMax(out.frame.Min.x, out.frame.Max.x - arrow_size);
-    // This is the same visibility condition used by BeginCombo(). A very
-    // narrow frame has no arrow to flip.
-    if (value_x2 + arrow_size - style.FramePadding.x > out.frame.Max.x) return out;
-
-    out.window = window;
-    out.arrow_min = ImVec2(value_x2, out.frame.Min.y);
-    out.arrow_pos = ImVec2(value_x2 + style.FramePadding.y,
-                           out.frame.Min.y + style.FramePadding.y);
-    out.clip_min = window->DrawList->GetClipRectMin();
-    out.clip_max = window->DrawList->GetClipRectMax();
-    out.popup_id = ImHashStr("##ComboPopup", 0, window->GetID(label));
-    out.background = ImGui::GetColorU32(ImGuiCol_FrameBgHovered);
-    out.text = ImGui::GetColorU32(ImGuiCol_Text);
-    out.border = ImGui::GetColorU32(ImGuiCol_Border);
-    out.border_shadow = ImGui::GetColorU32(ImGuiCol_BorderShadow);
-    out.rounding = style.FrameRounding;
-    out.border_size = style.FrameBorderSize;
-    out.draw_flags = out.frame.GetWidth() <= arrow_size
-        ? ImDrawFlags_RoundAll : ImDrawFlags_RoundRight;
-    return out;
-}
-
-inline void FlipComboArrow(const ComboArrow& arrow) {
-    if (!arrow.window || arrow.popup_id == 0) return;
-    if (!ImGui::IsPopupOpen(arrow.popup_id, ImGuiPopupFlags_AnyPopupLevel)) return;
-    const ImRect clip(arrow.clip_min, arrow.clip_max);
-    if (!clip.Overlaps(arrow.frame) || !arrow.window->DrawList) return;
-
-    ImDrawList* draw = arrow.window->DrawList;
-    draw->PushClipRect(clip.Min, clip.Max, true);
-    // Cover the stock downward arrow with the same open-button surface, then
-    // draw the upward one. Redraw the border afterwards, as BeginCombo does.
-    draw->AddRectFilled(arrow.arrow_min, arrow.frame.Max, arrow.background,
-                        arrow.rounding, arrow.draw_flags);
-    ImGui::RenderArrow(draw, arrow.arrow_pos, arrow.text, ImGuiDir_Up, 1.0f);
-    if (arrow.border_size > 0.0f) {
-        draw->AddRect(Offset(arrow.frame.Min, 1, 1), Offset(arrow.frame.Max, 1, 1),
-                      arrow.border_shadow, arrow.rounding, arrow.border_size);
-        draw->AddRect(arrow.frame.Min, arrow.frame.Max, arrow.border,
-                      arrow.rounding, arrow.border_size);
-    }
-    draw->PopClipRect();
-}
-
-// A combo box is a button-shaped field. When the host installed a backdrop
-// painter (a wallpaper is behind the page and this is not a popup), paint the
-// blurred slice behind the frame and thin the frame fill so the glass reads
-// through. The frame's own rounded outline comes from the stock widget.
-struct FrostedComboFill {
-    bool active = false;
-    FrostedComboFill(const ImRect& frame, float rounding) {
-        if (!fcae_paint::FrostedButtons()) return;
-        fcae_paint::BackdropBlurFn fn = fcae_paint::BackdropBlur();
-        if (!fn || frame.GetWidth() <= 0.0f || frame.GetHeight() <= 0.0f) return;
-        ImGuiWindow* window = ImGui::GetCurrentWindow();
-        if (!window || !window->DrawList) return;
-        if (!fn(window->DrawList, fcae_paint::Rect(frame.Min, frame.Max), rounding, 0)) return;
-        active = true;
-        const ImVec4 bg = ImGui::GetStyleColorVec4(ImGuiCol_FrameBg);
-        const ImVec4 hv = ImGui::GetStyleColorVec4(ImGuiCol_FrameBgHovered);
-        const ImVec4 ac = ImGui::GetStyleColorVec4(ImGuiCol_FrameBgActive);
-        ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(bg.x, bg.y, bg.z, 0.78f));
-        ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(hv.x, hv.y, hv.z, 0.86f));
-        ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(ac.x, ac.y, ac.z, 0.92f));
-    }
-    ~FrostedComboFill() { if (active) ImGui::PopStyleColor(3); }
-    FrostedComboFill(const FrostedComboFill&) = delete;
-    FrostedComboFill& operator=(const FrostedComboFill&) = delete;
-};
-
-} // namespace detail
-
-/// The stock combo paints its arrow button with the global button colours,
-/// which are much brighter than the field body and read as a square patch
-/// inside the capsule. Match them to the frame body so the arrow sits on the
-/// same glass while keeping the stock open/focus/arrow behaviour.
-inline void PushComboArrowColors() {
-    const ImVec4 bg = ImGui::GetStyleColorVec4(ImGuiCol_FrameBg);
-    const ImVec4 hv = ImGui::GetStyleColorVec4(ImGuiCol_FrameBgHovered);
-    const ImVec4 ac = ImGui::GetStyleColorVec4(ImGuiCol_FrameBgActive);
-    ImGui::PushStyleColor(ImGuiCol_Button, bg);
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, hv);
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ac);
-}
 // ---- Unified Aurora dropdown ------------------------------------------------
 //
 // Every combo box in the app (saved-core backend pickers, transport, log level,
@@ -332,6 +204,115 @@ struct ActiveCombo {
 };
 inline ActiveCombo& CurrentCombo() { static ActiveCombo state; return state; }
 
+// The screen rectangle the open combo was last drawn at. When the field
+// scrolls out of its parent's clip rect the menu stays open and anchored to
+// the last place the field was seen instead of disappearing with it.
+struct ComboAnchor {
+    ImGuiID popup_id = 0;
+    ImVec2 min{};
+    ImVec2 max{};
+};
+inline ComboAnchor& CurrentComboAnchor() { static ComboAnchor anchor; return anchor; }
+
+// A destroyed view can leave a combo half-open: the popup belonged to an ImGui
+// context that no longer exists, so the next one would resume from stale
+// geometry. Reset it with the rest of the per-view UI state.
+inline void ResetComboState() {
+    CurrentCombo() = ActiveCombo{};
+    CurrentComboAnchor() = ComboAnchor{};
+}
+
+struct MenuPlacement {
+    float x = 0.0f;
+    float y = 0.0f;
+    float w = 0.0f;
+    float h = 0.0f;
+    bool above = false;
+};
+
+// A dropdown menu sits below its field when there is room, flips above when
+// the room below is smaller and the room above is larger, and is always kept
+// inside the work area. Both fcae::BeginCombo and the hand-painted Aurora
+// popups use this so placement and the slide direction match everywhere.
+inline MenuPlacement PlaceDropdownMenu(const ImVec2& anchor_min, const ImVec2& anchor_max,
+                                       float want_w, float want_h, float q, float min_h) {
+    const ImGuiViewport* const vp = ImGui::GetMainViewport();
+    MenuPlacement mp;
+    mp.w = std::min(want_w, std::max(1.0f, vp->WorkSize.x - 24.0f * q));
+    mp.h = want_h;
+    const float work_x0 = vp->WorkPos.x + 8.0f * q;
+    const float work_x1 = vp->WorkPos.x + vp->WorkSize.x - mp.w - 8.0f * q;
+    mp.x = std::max(work_x0, std::min(anchor_min.x, std::max(work_x0, work_x1)));
+    const float work_top = vp->WorkPos.y + 8.0f * q;
+    const float work_bottom = vp->WorkPos.y + vp->WorkSize.y - 8.0f * q;
+    const float below_y = anchor_max.y + 6.0f * q;
+    const float room_below = work_bottom - below_y;
+    mp.y = below_y;
+    if (mp.h > room_below) {
+        const float room_above = anchor_min.y - 6.0f * q - work_top;
+        if (room_above > room_below && room_above > min_h) {
+            mp.above = true;
+            mp.h = std::min(mp.h, room_above);
+            mp.y = anchor_min.y - 6.0f * q - mp.h;
+        } else {
+            mp.h = std::max(min_h, room_below);
+        }
+    }
+    mp.y = std::max(work_top, std::min(mp.y, work_bottom - mp.h));
+    return mp;
+}
+
+inline void PaintDropdownMenu(ImDrawList* mdraw, const ImVec2& pmin, const ImVec2& pmax,
+                              float q, float radius, float reveal) {
+    mdraw->PushClipRect(ImVec2(pmin.x - 40.0f * q, pmin.y - 40.0f * q),
+                        ImVec2(pmax.x + 40.0f * q, pmax.y + 40.0f * q), false);
+    for (int i = 3; i >= 1; --i) {
+        const float grow = (float)i * 5.0f * q;
+        mdraw->AddRectFilled(ImVec2(pmin.x - grow, pmin.y - grow + 6.0f * q),
+                             ImVec2(pmax.x + grow, pmax.y + grow + 8.0f * q),
+                             FadeColor(IM_COL32(0, 0, 0, 34 - i * 7), reveal),
+                             radius + grow);
+    }
+    mdraw->PopClipRect();
+    mdraw->AddRectFilled(pmin, pmax, FadeColor(IM_COL32(12, 20, 36, 250), reveal), radius);
+    mdraw->AddLine(ImVec2(pmin.x + radius, pmin.y + 1.2f),
+                   ImVec2(pmax.x - radius, pmin.y + 1.2f),
+                   FadeColor(IM_COL32(255, 255, 255, 34), reveal), 1.0f);
+    mdraw->AddRect(pmin, pmax, FadeColor(IM_COL32(255, 255, 255, 46), reveal), radius, 0, 1.0f);
+}
+
+// One line of text starting at pos, trimmed with an ellipsis on a UTF-8 glyph
+// boundary when it is wider than max_w. Explicit font and size so callers can
+// draw labels at any scale; the cut never slices a glyph in half.
+inline void DrawDropdownText(ImDrawList* draw, ImFont* font, float size, const ImVec2& pos,
+                             float max_w, ImU32 col, const char* text) {
+    if (!draw || !font || !text || !*text || max_w <= 0.0f) return;
+    const char* end = ImGui::FindRenderedTextEnd(text);
+    if (end <= text) return;
+    const float full = font->CalcTextSizeA(size, FLT_MAX, 0.0f, text, end).x;
+    if (full <= max_w) {
+        draw->AddText(font, size, pos, col, text, end);
+        return;
+    }
+    const bool uni = font->EllipsisChar != 0;
+    const char* const ell = uni ? "\xE2\x80\xA6" : "...";
+    const float ell_w = font->CalcTextSizeA(size, FLT_MAX, 0.0f, ell, ell + 3).x;
+    const float avail = std::max(0.0f, max_w - ell_w);
+    const char* cut = text;
+    float cut_w = 0.0f;
+    for (const char* p = text; p < end;) {
+        const char* next = p + 1;
+        while (next < end && (((unsigned char)*next) & 0xC0) == 0x80) ++next;
+        const float w = font->CalcTextSizeA(size, FLT_MAX, 0.0f, text, next).x;
+        if (w > avail) break;
+        cut = next;
+        cut_w = w;
+        p = next;
+    }
+    if (cut > text) draw->AddText(font, size, pos, col, text, cut);
+    draw->AddText(font, size, ImVec2(pos.x + cut_w, pos.y), col, ell, ell + 3);
+}
+
 } // namespace detail
 
 inline bool BeginCombo(const char* label, const char* preview_value, ImGuiComboFlags flags = 0,
@@ -354,65 +335,84 @@ inline bool BeginCombo(const char* label, const char* preview_value, ImGuiComboF
     const ImRect bb(pos, ImVec2(pos.x + w, pos.y + label_size.y + style.FramePadding.y * 2.0f));
     const ImRect total_bb(bb.Min, ImVec2(bb.Max.x + (label_size.x > 0.0f
         ? style.ItemInnerSpacing.x + label_size.x : 0.0f), bb.Max.y));
-    ImGui::ItemSize(total_bb, style.FramePadding.y);
-    if (!ImGui::ItemAdd(total_bb, id, &bb)) return false;
-
-    bool hovered = false, held = false;
-    const bool pressed = ImGui::ButtonBehavior(bb, id, &hovered, &held);
+    // The popup must keep being submitted while it is open, even when the
+    // field has scrolled outside its parent's clip rectangle: ItemAdd reports
+    // clipped items with false, and returning here used to drop BeginPopupEx
+    // and close the menu the instant its field left the viewport. Remember
+    // the last on-screen rectangle so the menu stays anchored where the field
+    // was last seen.
     const ImGuiID popup_id = ImHashStr("##ComboPopup", 0, id);
     bool popup_open = ImGui::IsPopupOpen(popup_id, ImGuiPopupFlags_None);
-    if (pressed && !popup_open) {
-        ImGui::OpenPopupEx(popup_id, ImGuiPopupFlags_None);
-        popup_open = true;
+    ImGui::ItemSize(total_bb, style.FramePadding.y);
+    const bool item_visible = ImGui::ItemAdd(total_bb, id, &bb);
+    if (!item_visible && !popup_open) return false;
+
+    bool hovered = false, held = false;
+    bool pressed = false;
+    if (item_visible) {
+        pressed = ImGui::ButtonBehavior(bb, id, &hovered, &held);
+        if (pressed && !popup_open) {
+            ImGui::OpenPopupEx(popup_id, ImGuiPopupFlags_None);
+            popup_open = true;
+        }
     }
+    detail::ComboAnchor& saved_anchor = detail::CurrentComboAnchor();
+    if (popup_open && item_visible)
+        saved_anchor = { popup_id, bb.Min, bb.Max };
+    const bool have_saved_anchor = !item_visible && popup_open
+        && saved_anchor.popup_id == popup_id;
+    const ImVec2 anchor_min = have_saved_anchor ? saved_anchor.min : bb.Min;
+    const ImVec2 anchor_max = have_saved_anchor ? saved_anchor.max : bb.Max;
 
     const float q = std::max(0.5f, g.FontSize / 22.0f);
     const float radius = style.FrameRounding > 0.0f
         ? std::min(bb.GetHeight() * 0.5f, style.FrameRounding)
         : std::min(bb.GetHeight() * 0.5f, 10.0f * q);
-    ImDrawList* const draw = window->DrawList;
-    const float hv = detail::EaseFloat(id ^ 0x27D4EB2Fu, (hovered || popup_open) ? 1.0f : 0.0f, 18.0f);
-    const ImU32 fill = fcae_paint::Mix(IM_COL32(255, 255, 255, 16),
-                                       IM_COL32(255, 255, 255, 26), hv);
-    const ImU32 border = fcae_paint::Mix(IM_COL32(255, 255, 255, 34),
-        popup_open ? IM_COL32(94, 234, 212, 150) : IM_COL32(255, 255, 255, 62),
-        std::max(hv, popup_open ? 1.0f : 0.0f));
-    draw->AddRectFilled(bb.Min, bb.Max, fill, radius);
-    draw->AddRect(bb.Min, bb.Max, border, radius, 0, 1.0f);
-    if (g.IO.NavVisible && ImGui::IsItemFocused())
-        draw->AddRect(ImVec2(bb.Min.x - 2.0f, bb.Min.y - 2.0f),
-                      ImVec2(bb.Max.x + 2.0f, bb.Max.y + 2.0f),
-                      IM_COL32(173, 220, 255, 210), radius + 2.0f, 0, 1.2f);
+    if (item_visible) {
+        ImDrawList* const draw = window->DrawList;
+        const float hv = detail::EaseFloat(id ^ 0x27D4EB2Fu, (hovered || popup_open) ? 1.0f : 0.0f, 18.0f);
+        const ImU32 fill = fcae_paint::Mix(IM_COL32(255, 255, 255, 16),
+                                           IM_COL32(255, 255, 255, 26), hv);
+        const ImU32 border = fcae_paint::Mix(IM_COL32(255, 255, 255, 34),
+            popup_open ? IM_COL32(94, 234, 212, 150) : IM_COL32(255, 255, 255, 62),
+            std::max(hv, popup_open ? 1.0f : 0.0f));
+        draw->AddRectFilled(bb.Min, bb.Max, fill, radius);
+        draw->AddRect(bb.Min, bb.Max, border, radius, 0, 1.0f);
+        if (g.IO.NavVisible && ImGui::IsItemFocused())
+            draw->AddRect(ImVec2(bb.Min.x - 2.0f, bb.Min.y - 2.0f),
+                          ImVec2(bb.Max.x + 2.0f, bb.Max.y + 2.0f),
+                          IM_COL32(173, 220, 255, 210), radius + 2.0f, 0, 1.2f);
 
-    const float arrow_w = (flags & ImGuiComboFlags_NoArrowButton) ? 10.0f * q : 28.0f * q;
-    if (preview_value && !(flags & ImGuiComboFlags_NoPreview)) {
-        const float text_y = std::floor(bb.Min.y + (bb.GetHeight() - g.FontSize) * 0.5f);
-        draw->PushClipRect(ImVec2(bb.Min.x + 12.0f * q, bb.Min.y),
-                           ImVec2(std::max(bb.Min.x + 13.0f * q, bb.Max.x - arrow_w), bb.Max.y), true);
-        draw->AddText(g.Font, g.FontSize, ImVec2(bb.Min.x + 12.0f * q, text_y),
-                      IM_COL32(243, 248, 255, 255), preview_value, nullptr);
-        draw->PopClipRect();
-    }
-    if (!(flags & ImGuiComboFlags_NoArrowButton)) {
-        const ImVec2 c(bb.Max.x - 15.0f * q, bb.Min.y + bb.GetHeight() * 0.5f);
-        const float s = 4.0f * q;
-        const float t = std::max(1.3f, 1.5f * q);
-        const ImU32 col = popup_open ? IM_COL32(155, 248, 235, 255)
-            : (hv > 0.01f ? fcae_paint::Mix(IM_COL32(159, 178, 206, 255),
-                                            IM_COL32(243, 248, 255, 255), hv)
-                          : IM_COL32(159, 178, 206, 255));
-        if (popup_open) {
-            draw->AddLine(ImVec2(c.x - s, c.y + s * 0.45f), ImVec2(c.x, c.y - s * 0.65f), col, t);
-            draw->AddLine(ImVec2(c.x, c.y - s * 0.65f), ImVec2(c.x + s, c.y + s * 0.45f), col, t);
-        } else {
-            draw->AddLine(ImVec2(c.x - s, c.y - s * 0.45f), ImVec2(c.x, c.y + s * 0.65f), col, t);
-            draw->AddLine(ImVec2(c.x, c.y + s * 0.65f), ImVec2(c.x + s, c.y - s * 0.45f), col, t);
+        const float arrow_w = (flags & ImGuiComboFlags_NoArrowButton) ? 10.0f * q : 28.0f * q;
+        if (preview_value && !(flags & ImGuiComboFlags_NoPreview)) {
+            const float text_y = std::floor(bb.Min.y + (bb.GetHeight() - g.FontSize) * 0.5f);
+            const float text_x = bb.Min.x + 12.0f * q;
+            detail::DrawDropdownText(draw, g.Font, g.FontSize,
+                                     ImVec2(text_x, text_y),
+                                     std::max(1.0f, bb.Max.x - arrow_w - text_x),
+                                     IM_COL32(243, 248, 255, 255), preview_value);
         }
+        if (!(flags & ImGuiComboFlags_NoArrowButton)) {
+            const ImVec2 c(bb.Max.x - 15.0f * q, bb.Min.y + bb.GetHeight() * 0.5f);
+            const float s = 4.0f * q;
+            const float t = std::max(1.3f, 1.5f * q);
+            const ImU32 col = popup_open ? IM_COL32(155, 248, 235, 255)
+                : (hv > 0.01f ? fcae_paint::Mix(IM_COL32(159, 178, 206, 255),
+                                                IM_COL32(243, 248, 255, 255), hv)
+                              : IM_COL32(159, 178, 206, 255));
+            if (popup_open) {
+                draw->AddLine(ImVec2(c.x - s, c.y + s * 0.45f), ImVec2(c.x, c.y - s * 0.65f), col, t);
+                draw->AddLine(ImVec2(c.x, c.y - s * 0.65f), ImVec2(c.x + s, c.y + s * 0.45f), col, t);
+            } else {
+                draw->AddLine(ImVec2(c.x - s, c.y - s * 0.45f), ImVec2(c.x, c.y + s * 0.65f), col, t);
+                draw->AddLine(ImVec2(c.x, c.y + s * 0.65f), ImVec2(c.x + s, c.y - s * 0.45f), col, t);
+            }
+        }
+        if (label_size.x > 0.0f)
+            ImGui::RenderText(ImVec2(bb.Max.x + style.ItemInnerSpacing.x, bb.Min.y + style.FramePadding.y),
+                              label, label_end, false);
+        if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     }
-    if (label_size.x > 0.0f)
-        ImGui::RenderText(ImVec2(bb.Max.x + style.ItemInnerSpacing.x, bb.Min.y + style.FramePadding.y),
-                          label, label_end, false);
-    if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
 
     detail::ActiveCombo& ac = detail::CurrentCombo();
     ac.open = false;
@@ -422,27 +422,18 @@ inline bool BeginCombo(const char* label, const char* preview_value, ImGuiComboF
     const float menu_pad = 8.0f * q;
     const float row_h = std::max(ImGui::GetFrameHeight(), 34.0f * q);
     const float row_gap = 4.0f * q;
-    float menu_w = std::min(std::max(bb.GetWidth(), 190.0f * q),
-                            std::max(1.0f, ImGui::GetMainViewport()->WorkSize.x - 24.0f * q));
     const float body_h = count * row_h + std::max(0, count - 1) * row_gap;
-    float menu_h = menu_pad * 2.0f + body_h;
-    const ImGuiViewport* const vp = ImGui::GetMainViewport();
-    const float work_x0 = vp->WorkPos.x + 8.0f * q;
-    const float work_x1 = vp->WorkPos.x + vp->WorkSize.x - menu_w - 8.0f * q;
-    const float menu_x = std::max(work_x0, std::min(bb.Min.x, std::max(work_x0, work_x1)));
-    const float below_y = bb.Max.y + 6.0f * q;
-    const float work_bottom = vp->WorkPos.y + vp->WorkSize.y - 8.0f * q;
-    const float room_below = work_bottom - below_y;
-    float menu_y = below_y;
-    if (menu_h > room_below) {
-        const float room_above = bb.Min.y - 6.0f * q - (vp->WorkPos.y + 8.0f * q);
-        if (room_above > room_below && room_above > row_h + menu_pad * 2.0f) {
-            menu_h = std::min(menu_h, room_above);
-            menu_y = bb.Min.y - 6.0f * q - menu_h;
-        } else {
-            menu_h = std::max(row_h + menu_pad * 2.0f, room_below);
-        }
-    }
+    const float min_h = row_h + menu_pad * 2.0f;
+    // The menu is at least wide enough for the longer option labels ("Preview
+    // engine", "Dual-Stack"...) so a choice is never cut mid-glyph.
+    const detail::MenuPlacement mp = detail::PlaceDropdownMenu(
+        anchor_min, anchor_max,
+        std::max(anchor_max.x - anchor_min.x, 220.0f * q),
+        menu_pad * 2.0f + body_h, q, min_h);
+    const float menu_x = mp.x;
+    const float menu_y = mp.y;
+    const float menu_w = mp.w;
+    const float menu_h = mp.h;
     const bool scrolling = menu_h + 0.5f < menu_pad * 2.0f + body_h;
     const float scroll_reserve = scrolling ? style.ScrollbarSize : 0.0f;
 
@@ -457,8 +448,11 @@ inline bool BeginCombo(const char* label, const char* preview_value, ImGuiComboF
     storage->SetFloat(popup_id, reveal_t);
     const float inv = 1.0f - reveal_t;
     const float reveal = 1.0f - inv * inv * inv;
+    // A menu that opened upwards slides down into place from above, the
+    // mirror of one that opens below.
+    const float slide = (1.0f - reveal) * 8.0f * q * (mp.above ? 1.0f : -1.0f);
 
-    ImGui::SetNextWindowPos(ImVec2(menu_x, menu_y - (1.0f - reveal) * 8.0f * q),
+    ImGui::SetNextWindowPos(ImVec2(menu_x, menu_y + slide),
                             ImGuiCond_Always, ImVec2(0.0f, 0.0f));
     ImGui::SetNextWindowSize(ImVec2(menu_w, menu_h), ImGuiCond_Always);
     ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(0, 0, 0, 0));
@@ -479,22 +473,7 @@ inline bool BeginCombo(const char* label, const char* preview_value, ImGuiComboF
     const ImVec2 pmin = ImGui::GetWindowPos();
     const ImVec2 pmax(pmin.x + menu_w, pmin.y + menu_h);
     const float menu_radius = 20.0f * q;
-    mdraw->PushClipRect(ImVec2(pmin.x - 40.0f * q, pmin.y - 40.0f * q),
-                        ImVec2(pmax.x + 40.0f * q, pmax.y + 40.0f * q), false);
-    for (int i = 3; i >= 1; --i) {
-        const float grow = (float)i * 5.0f * q;
-        mdraw->AddRectFilled(ImVec2(pmin.x - grow, pmin.y - grow + 6.0f * q),
-                             ImVec2(pmax.x + grow, pmax.y + grow + 8.0f * q),
-                             detail::FadeColor(IM_COL32(0, 0, 0, 34 - i * 7), reveal),
-                             menu_radius + grow);
-    }
-    mdraw->PopClipRect();
-    mdraw->AddRectFilled(pmin, pmax, detail::FadeColor(IM_COL32(12, 20, 36, 250), reveal), menu_radius);
-    mdraw->AddLine(ImVec2(pmin.x + menu_radius, pmin.y + 1.2f),
-                   ImVec2(pmax.x - menu_radius, pmin.y + 1.2f),
-                   detail::FadeColor(IM_COL32(255, 255, 255, 34), reveal), 1.0f);
-    mdraw->AddRect(pmin, pmax, detail::FadeColor(IM_COL32(255, 255, 255, 46), reveal),
-                   menu_radius, 0, 1.0f);
+    detail::PaintDropdownMenu(mdraw, pmin, pmax, q, menu_radius, reveal);
 
     ac.open = true;
     ac.popup_id = popup_id;
@@ -554,15 +533,14 @@ inline bool ComboItem(const char* label, bool selected, bool disabled_arg = fals
     const ImU32 title_col = disabled ? IM_COL32(140, 156, 180, 220)
         : (selected ? IM_COL32(236, 253, 248, 255)
                     : fcae_paint::Mix(fcae_paint::col_ink(), IM_COL32(255, 255, 255, 255), hv));
-    mdraw->PushClipRect(ImVec2(text_x, rmin.y), ImVec2(std::max(text_x + 1.0f, check_x - 14.0f * q), rmax.y), true);
     const float ty = std::floor(rmin.y + (rh - g.FontSize) * 0.5f);
-    mdraw->AddText(g.Font, g.FontSize, ImVec2(text_x, ty),
-                   detail::FadeColor(title_col, reveal), label, nullptr);
+    const float text_max_w = std::max(1.0f, check_x - 14.0f * q - text_x);
+    detail::DrawDropdownText(mdraw, g.Font, g.FontSize, ImVec2(text_x, ty), text_max_w,
+                             detail::FadeColor(title_col, reveal), label);
     if (selected)
-        mdraw->AddText(g.Font, g.FontSize,
-                       ImVec2(text_x + std::max(0.4f, q * 0.5f), ty),
-                       detail::FadeColor(title_col, reveal), label, nullptr);
-    mdraw->PopClipRect();
+        detail::DrawDropdownText(mdraw, g.Font, g.FontSize,
+                                 ImVec2(text_x + std::max(0.4f, q * 0.5f), ty), text_max_w,
+                                 detail::FadeColor(title_col, reveal), label);
 
     const ImVec2 ck(check_x, rmin.y + rh * 0.5f);
     if (selected) {
@@ -618,6 +596,48 @@ inline bool Combo(const char* label, int* current_item, const char* const items[
     EndCombo();
     if (changed) ImGui::MarkItemEdited(ImGui::GetItemID());
     return changed;
+}
+
+// ---- Shared Aurora captions -------------------------------------------------
+//
+// Section captions and field captions for screens that build their controls in
+// headers outside ui_render.cpp (routing, URnetwork, destination editor). Same
+// dot, size and spacing as the Settings page so every surface reads alike.
+
+inline void SectionCaption(const char* title, ImU32 dot_col = detail::Accent()) {
+    if (!title || !*title) return;
+    const float q = std::max(0.5f, ImGui::GetFontSize() / 22.0f);
+    const ImVec2 pos = ImGui::GetCursorScreenPos();
+    ImDrawList* const draw = ImGui::GetWindowDrawList();
+    ImFont* const font = ImGui::GetFont();
+    const float size = 10.0f * q;
+    const ImVec2 ts = font->CalcTextSizeA(size, FLT_MAX, 0.0f, title);
+    const float dot_r = 2.2f * q;
+    const float mid_y = pos.y + std::ceil(ts.y * 0.5f);
+    const ImVec2 dc(pos.x + 4.0f * q + dot_r, mid_y);
+    draw->AddCircleFilled(dc, dot_r * 2.6f,
+        (dot_col & ~IM_COL32_A_MASK) | (44u << IM_COL32_A_SHIFT), 16);
+    draw->AddCircleFilled(dc, dot_r, dot_col, 16);
+    const float text_x = dc.x + dot_r + 7.0f * q;
+    const ImU32 ink = IM_COL32(147, 169, 200, 255);
+    draw->AddText(font, size, ImVec2(text_x, pos.y), ink, title);
+    draw->AddText(font, size, ImVec2(text_x + std::max(0.45f, size * 0.022f), pos.y), ink, title);
+    ImGui::SetCursorScreenPos(ImVec2(pos.x, pos.y + std::ceil(ts.y) + 7.0f * q));
+    ImGui::Dummy(ImVec2(0, 0));
+}
+
+inline void FieldCaption(const char* text, ImU32 col = IM_COL32(173, 194, 222, 255)) {
+    if (!text || !*text) return;
+    const float q = std::max(0.5f, ImGui::GetFontSize() / 22.0f);
+    const float sz = 12.5f * q;
+    ImFont* const font = ImGui::GetFont();
+    const ImVec2 ts = font->CalcTextSizeA(sz, FLT_MAX, 0.0f, text);
+    ImDrawList* const draw = ImGui::GetWindowDrawList();
+    const ImVec2 pos = ImGui::GetCursorScreenPos();
+    draw->AddText(font, sz, pos, col, text);
+    draw->AddText(font, sz, ImVec2(pos.x + std::max(0.45f, sz * 0.022f), pos.y), col, text);
+    ImGui::SetCursorScreenPos(ImVec2(pos.x, pos.y + ts.y + 5.0f * q));
+    ImGui::Dummy(ImVec2(0, 0));
 }
 
 // ---- Aurora selection controls ----------------------------------------------

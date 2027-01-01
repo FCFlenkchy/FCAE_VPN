@@ -33,7 +33,7 @@ public:
     }
     void apps(std::vector<App> values) { routing_.apps(std::move(values)); }
     void discard_inventory() { routing_.discard_inventory(); }
-    void routing() { routing_.routing(); }
+    float routing(float width = -1.0f) { return routing_.routing(width); }
     void picker() { routing_.picker(); }
     void renderer_open() { routing_.renderer_open(); }
     UiAppRoutingSnapshot renderer_snapshot() { auto out=routing_.renderer_snapshot();out.android_controls=true;out.tile=tile_;out.widgets=widgets_;return out; }

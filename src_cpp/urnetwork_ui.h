@@ -34,9 +34,33 @@ static bool ur_requests_working() {
 }
 static void ur_request_status() {
     const bool background = s_ur_op == "usage" || s_ur_op == "regions" || s_ur_op == "load";
-    if (s_ur_pending_signin) ImGui::TextUnformatted("Waiting for the current account request…");
-    else if (ur_requests_working() && !background) ImGui::TextUnformatted("Working…");
-    else if (!s_ur_status.empty() && !background) UiText::TextWrapped("%s", s_ur_status.c_str());
+    if (s_ur_pending_signin) {
+        ImGui::PushStyleColor(ImGuiCol_Text, aurora::Ink2());
+        ImGui::TextUnformatted("Waiting for the current account request…");
+        ImGui::PopStyleColor();
+    } else if (ur_requests_working() && !background) {
+        ImGui::PushStyleColor(ImGuiCol_Text, aurora::Ink2());
+        ImGui::TextUnformatted("Working…");
+        ImGui::PopStyleColor();
+    } else if (!s_ur_status.empty() && !background) {
+        const bool failed = strstr(s_ur_status.c_str(), "Could not") != nullptr
+            || strstr(s_ur_status.c_str(), "Cannot") != nullptr
+            || strstr(s_ur_status.c_str(), "unavailable") != nullptr
+            || strstr(s_ur_status.c_str(), "failed") != nullptr
+            || strstr(s_ur_status.c_str(), "error") != nullptr;
+        ImGui::PushStyleColor(ImGuiCol_Text, failed ? aurora::Rose() : aurora::Amber());
+        UiText::TextWrapped("%s", s_ur_status.c_str());
+        ImGui::PopStyleColor();
+    }
+}
+
+// The same hairline every account dialog draws between its groups.
+static void ur_hairline() {
+    const ImVec2 hp = ImGui::GetCursorScreenPos();
+    const float w = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+    ImGui::GetWindowDrawList()->AddRectFilled(hp, ImVec2(hp.x + w, hp.y + 1.0f), IM_COL32(255, 255, 255, 22));
+    ImGui::Dummy(ImVec2(0, 1.0f));
+    ImGui::Spacing();
 }
 
 static char s_ur_email[320] = {}, s_ur_password[1024] = {}, s_ur_code[512] = {};
@@ -205,12 +229,17 @@ static void render_urnetwork_settings() {
         return;
     }
     ur_request_status();
-    ImGui::BeginChild("##ur_scroll", ImVec2(0, -ImGui::GetFrameHeightWithSpacing() - 8));
+    ImGui::BeginChild("##ur_scroll", ImVec2(0, -ImGui::GetFrameHeightWithSpacing() - 8),
+                      ImGuiChildFlags_None, ImGuiWindowFlags_AlwaysVerticalScrollbar);
+    const float q = std::max(0.5f, ImGui::GetFontSize() / 22.0f);
+    fcae::SectionCaption("Connection");
     if (account_region_combo("urnetwork", s_ur_region, s_ur_regions)) { s_ur_dirty = true; s_ur_save_failed = false; }
-    ImGui::TextUnformatted("Transport"); ImGui::SetNextItemWidth(-FLT_MIN);
+    fcae::FieldCaption("Transport");
+    ImGui::SetNextItemWidth(-FLT_MIN);
     const char* labels[] = {"Auto", "HTTP/1.1 (H1)", "HTTP/3 (H3)", "DNS", "DNS pump"};
     if (fcae::Combo("##ur_transport", &s_ur_transport, labels, 5)) { s_ur_dirty = true; s_ur_save_failed = false; }
-    ImGui::SeparatorText("Accounts");
+    ImGui::Spacing(); ur_hairline();
+    fcae::SectionCaption("Accounts");
     if (s_ur_accounts.empty()) {
         ImGui::TextUnformatted("Don't have an account?");
         ImGui::SameLine();
@@ -220,23 +249,40 @@ static void render_urnetwork_settings() {
     for (const auto& account : s_ur_accounts) {
         ImGui::PushID(account.first.c_str());
         const bool selected = account.first == s_ur_selected;
-        UiText::TextWrapped("%s", account.second.empty() ? "URnetwork account" : account.second.c_str());
+        {
+            // Email is the row's title: full ink, ellipsized on a glyph
+            // boundary so a narrow phone column never clips it mid-letter.
+            const float ew = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+            const float es = 15.0f * q;
+            const std::string email = account.second.empty() ? "URnetwork account" : account.second;
+            const ImVec2 et = ImGui::GetFont()->CalcTextSizeA(es, FLT_MAX, 0.0f, email.c_str());
+            fcae::detail::DrawDropdownText(ImGui::GetWindowDrawList(), ImGui::GetFont(), es,
+                                           ImGui::GetCursorScreenPos(), ew,
+                                           IM_COL32(243, 248, 255, 255), email.c_str());
+            ImGui::Dummy(ImVec2(ew, et.y));
+        }
         const auto usage = s_ur_usage.find(account.first);
         if (usage != s_ur_usage.end() && !usage->second.text.empty()) {
-            ImGui::TextDisabled("Usage: %s", usage->second.text.c_str());
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(IM_COL32(112, 134, 166, 255)));
+            ImGui::Text("Usage: %s", usage->second.text.c_str());
+            ImGui::PopStyleColor();
             if (ImGui::IsItemHovered()) UiText::Tooltip("Total is the start-of-day balance, or what the account holds now when that is more. Used data excludes open transfers.");
         } else if (selected) {
-            ImGui::TextDisabled("%s", usage != s_ur_usage.end() && usage->second.refresh_failed
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(IM_COL32(112, 134, 166, 255)));
+            ImGui::Text("%s", usage != s_ur_usage.end() && usage->second.refresh_failed
                 ? "Usage: Unavailable" : "Usage: Loading…");
+            ImGui::PopStyleColor();
         }
         ImGui::BeginDisabled(selected);
         if (fcae::SmallButton(selected ? "Selected" : "Use"))
             ur_submit("select", ",\"account_id\":\"" + firefox_json_escape(account.first.c_str()) + "\"");
         ImGui::EndDisabled();
         ImGui::SameLine();
+        ImGui::BeginDisabled(s_ur_job != 0);
         if (fcae::SmallButton("Remove"))
             ur_submit("remove", ",\"account_id\":\"" + firefox_json_escape(account.first.c_str()) + "\"");
-        ImGui::Separator();
+        ImGui::EndDisabled();
+        ur_hairline();
         ImGui::PopID();
     }
     ImGui::EndDisabled();
@@ -249,11 +295,13 @@ static void render_urnetwork_settings() {
     }
     if (s_ur_verify) { ImGui::SameLine(); if (fcae::Button("Continue verification")) s_ur_code_prompt = true; }
     ImGui::EndDisabled();
-    ImGui::SeparatorText("Local listeners");
+    ImGui::Spacing(); ur_hairline();
+    fcae::SectionCaption("Local listeners");
     listener_row("URnetwork SOCKS5", &g_app.ur_socks_enabled, &g_app.ur_socks_port, 1, 65535);
     listener_row("URnetwork HTTP", &g_app.ur_http_enabled, &g_app.ur_http_port, 1, 65535);
     backend_log_combo("URnetwork log level", 6, g_app.urnetwork_log);
     if (s_ur_save_failed && fcae::Button("Retry saving settings")) s_ur_save_failed = false;
+    ImGui::Dummy(ImVec2(0, 4.0f * q));
     ImGui::EndChild();
     // Closing the dialog does not cancel requests or discard queued autosaves.
     if (fcae::Button("Close")) { s_ur_pending_signin = 0; s_ur_editing_account = false; ur_clear_secrets(); s_ur_visible = false; ImGui::CloseCurrentPopup(); }
@@ -290,7 +338,7 @@ static void render_urnetwork_settings() {
             button_row_next("Cancel");
             if (secondary_button("Cancel")) { s_ur_pending_signin = 0; s_ur_editing_account = false; ur_clear_secrets(); ImGui::CloseCurrentPopup(); }
             ur_request_status();
-            ImGui::Separator();
+            ImGui::Spacing(); ur_hairline();
             if (ImGui::TextLink(s_ur_use_code ? "Use email instead" : "Use an authorization code instead")) {
                 s_ur_use_code = !s_ur_use_code;
                 ur_clear_secrets();

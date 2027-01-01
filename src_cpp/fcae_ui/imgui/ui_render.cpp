@@ -2,6 +2,7 @@
 #include "ui_text_input.h"
 #include "ui_media_fit.h"
 #include "ui_render.h"
+#include "ui_frame_pacing.h"
 #include "fcae_ui/shared/update_status.h"
 #include "fcae_ui/shared/fcae_icons.h"
 #include "fcae_ui/fcae_widgets_extra.h" // fcae::Switch: a switch, on any widget layer
@@ -535,7 +536,20 @@ static bool s_log_word_taken = false;
 static int s_main_page = 1; // 0 = Settings, 1 = Home, 2 = Logs
 static int s_settings_category = 0;
 static int s_aether_settings_section = 0;
+static int s_settings_scroll_cat = -1;
 static bool s_log_follow_tail = true;
+// Page and dock transitions. File scope like s_main_page so a released view
+// starts with a settled page and dock instead of replaying the previous
+// view's slide on its first frame.
+static int s_page_shown = -1;
+static float s_page_fade = 1.0f;
+static float s_page_dir = 0.0f;
+static float s_nav_sel = 1.0f;
+static float s_nav_from = 1.0f;
+static float s_nav_to = 1.0f;
+static float s_nav_t = 1.0f;
+static bool s_nav_sel_init = false;
+static float s_nav_hover[3] = {};
 
 static const std::string& data_dir();
 static std::string join_path(const std::string& dir, const char* name);
@@ -782,11 +796,14 @@ static void draw_sponsor_text(const SponsorText& t, const ImVec2& origin, const 
 static uint64_t s_frame_log_revision = 0;
 static bool s_log_scroll_pending = false;
 
-// Every platform targets 60 FPS for interaction and animation. A completely
-// idle window sleeps until a worker wakes it or the 1 Hz telemetry poll sees
-// a change, so animation never drops to a lower cadence.
+// Every platform targets 60 FPS for interaction and UI animation; the sponsor
+// card's media is capped at 30 FPS by the core, so when only it is moving the
+// host wakes at that cadence and the poll/repaint budget is halved. A
+// completely idle window sleeps until a worker wakes it or the 1 Hz telemetry
+// poll sees a change, so animation never drops to a lower cadence.
 static constexpr unsigned kUiFrameIntervalMs = 16;
 static constexpr unsigned kUiAnimFrameMs = 16;
+static constexpr unsigned kUiSponsorFrameMs = 33;
 static constexpr unsigned kUiIdleSleepMs = 1000;
 static constexpr unsigned kUiCaretSleepMs = 500;
 // The platform loop already paces frames to 60 FPS. Keep this acceptance
@@ -1237,6 +1254,14 @@ void ui_set_window_visible(bool visible) {
         background_forget_pixels();
         mountain_forget_pixels();
         firefox_captcha_forget_pixels();
+    } else {
+        // A window or GL surface that just became paintable may have nothing
+        // on it yet (Android recreates its EGL surface, which starts black),
+        // and the idle fingerprint cached for the previous surface must not
+        // suppress its first paint. Force one frame and wake the host thread.
+        s_idle_signature_valid = false;
+        s_anim_frame_requested.store(false, std::memory_order_relaxed);
+        ui_request_redraw();
     }
 }
 
@@ -1345,7 +1370,10 @@ bool ui_should_render(bool interacting) {
             poll_sponsor();
             const bool sponsor_moving = s_sponsor.available && s_sponsor.animated
                 && s_ui_window_visible.load() && g_app.ui_animations;
-            s_next_sponsor_poll = now + (sponsor_moving ? (1.0 / 60.0) : 1.0);
+            // The core publishes sponsor frames at 30 Hz; polling at that
+            // cadence halves the FFI clone/lock work and keeps the host's
+            // sponsor-only wake-ups at the same 30 FPS budget.
+            s_next_sponsor_poll = now + (sponsor_moving ? UiFrame::sponsor_interval : 1.0);
         }
     }
     {
@@ -1426,12 +1454,28 @@ bool ui_should_render(bool interacting) {
     return false;
 }
 
+// UI motion that belongs on the 60 FPS interaction cadence: connect/scan
+// spinners, page/modal/chip easing and the exit-IP lookup spinner.
+static bool ui_fast_animating() {
+    return s_busy_anim || s_anim_frame_requested.load(std::memory_order_relaxed)
+        || s_live_exit_loading;
+}
+
+// The sponsor card's own media animation. The core caps its frames at 30 FPS,
+// so it alone does not earn a 60 Hz wake-up schedule.
+static bool ui_sponsor_animating() {
+    return s_sponsor.available && s_sponsor.animated && s_ui_window_visible.load();
+}
+
 bool ui_animating() {
     if (!g_app.ui_animations) return false;
-    const bool sponsor_moving = s_sponsor.available && s_sponsor.animated
-        && s_ui_window_visible.load();
-    return s_busy_anim || s_anim_frame_requested.load(std::memory_order_relaxed)
-        || s_live_exit_loading || sponsor_moving;
+    return ui_fast_animating() || ui_sponsor_animating();
+}
+
+double ui_animation_interval() {
+    if (g_app.ui_animations && !ui_fast_animating() && ui_sponsor_animating())
+        return UiFrame::sponsor_interval;
+    return UiFrame::animation_interval;
 }
 
 // How often an otherwise idle window has to check on its own: faster while a
@@ -1455,7 +1499,11 @@ static unsigned ui_poll_interval_ms() {
 unsigned ui_sleep_ms() {
     // Animation pacing wins over the caret blink: an active transition, modal
     // reveal or exit-IP spinner must keep 60 FPS even with a keyboard open.
-    if (ui_animating()) return kUiAnimFrameMs;
+    // The sponsor card alone is capped at the core's 30 FPS.
+    if (g_app.ui_animations) {
+        if (ui_fast_animating()) return kUiAnimFrameMs;
+        if (ui_sponsor_animating()) return kUiSponsorFrameMs;
+    }
     if (s_text_input_active) return kUiCaretSleepMs;
     return ui_poll_interval_ms();
 }
@@ -2831,28 +2879,32 @@ bool ui_tun_control_visible() {
 ///
 /// Returns true when the switch was toggled, so a caller that has to restart
 /// something can react; the toggle itself is already applied.
+static void aurora_draw_switch(ImDrawList* draw, const ImVec2& center_right, bool on, float anim,
+                               float hover, float q);
+static float aurora_ease(ImGuiID id, float target, float speed);
+
 static bool listener_row(const char* label, bool* enabled, ImU16* port,
-                         ImU16 min_port, ImU16 max_port) {
+                         ImU16 min_port, ImU16 max_port, float width = 0.0f) {
+    ImGuiContext& g = *GImGui;
+    const float q = std::max(0.5f, g.FontSize / 22.0f);
+    const float row_w = width > 0.0f ? width : std::max(1.0f, ImGui::GetContentRegionAvail().x);
+    const float row_h = 46.0f * q;
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    ImDrawList* const draw = ImGui::GetWindowDrawList();
     ImGui::PushID(label);
-    // The switch carries the port, so the row is: [x] SOCKS5   port [ 1819 ]
-    const bool row_toggled = fcae::Switch("##enabled", enabled);
-    // The checkbox, the label and the port field are three different heights on
-    // one line. ImGui aligns them by their top edge, so at anything above the
-    // default type size the label sat high against the box and the field -- the
-    // "status is not centred on the row" complaint. Centre each on the square
-    // one, which is the tallest of the three.
-    const float row_h = ImGui::GetFrameHeight();
-    const float label_dy = std::floor((row_h - ImGui::GetTextLineHeight()) * 0.5f);
-    const float field_dy = std::floor((row_h - ImGui::GetFrameHeight()) * 0.5f);
-    ImGui::SameLine(0, 8);
-    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + label_dy);
-    ImGui::TextUnformatted(label);
-    ImGui::SameLine(0, 10);
-    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + field_dy);
+    // Row anatomy: label on the left, a compact port field and an Aurora
+    // switch on the right. The label ellipsizes, so a phone-width column never
+    // pushes the port or the switch off the edge.
+    const float sw_w = 50.0f * q;
+    const float sw_h = 28.0f * q;
+    const ImRect sw_bb(ImVec2(p.x + row_w - sw_w, p.y + (row_h - sw_h) * 0.5f),
+                       ImVec2(p.x + row_w, p.y + (row_h + sw_h) * 0.5f));
+    const float port_w = std::max(66.0f * q,
+        ImGui::CalcTextSize("65535").x + g.Style.FramePadding.x * 2.0f);
+    const float port_x = sw_bb.Min.x - 8.0f * q - port_w;
+    const float fh = ImGui::GetFrameHeight();
+    ImGui::SetCursorScreenPos(ImVec2(port_x, p.y + (row_h - fh) * 0.5f));
     ImGui::BeginDisabled(!*enabled);
-    // Wide enough for the widest text this field can hold, so "65535" never
-    // touches the frame edge; 90 px was sized for the old font.
-    const float port_w = ImGui::CalcTextSize("65535").x + ImGui::GetStyle().FramePadding.x * 2.0f + 8.0f;
     ImGui::PushItemWidth(port_w);
     fcae::InputScalar("##port", ImGuiDataType_U16, port, nullptr, nullptr, "%u");
     ImGui::PopItemWidth();
@@ -2863,8 +2915,31 @@ static bool listener_row(const char* label, bool* enabled, ImU16* port,
         if (*port < min_port) *port = min_port;
         if (*port > max_port) *port = max_port;
     }
+    const ImGuiID sw_id = ImGui::GetID("##enabled");
+    ImGui::SetCursorScreenPos(sw_bb.Min);
+    const bool toggle = ImGui::InvisibleButton("##enabled_btn", sw_bb.GetSize(),
+                                               ImGuiButtonFlags_EnableNav);
+    const bool hov = ImGui::IsItemHovered();
+    const bool foc = ImGui::IsItemFocused();
+    if (hov) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    if (foc && g.IO.NavVisible)
+        draw->AddRect(ImVec2(sw_bb.Min.x - 2.0f, sw_bb.Min.y - 2.0f),
+                      ImVec2(sw_bb.Max.x + 2.0f, sw_bb.Max.y + 2.0f),
+                      IM_COL32(173, 220, 255, 210), sw_h * 0.5f + 2.0f, 0, 1.2f);
+    if (toggle) *enabled = !*enabled;
+    const float hover = aurora_ease(sw_id ^ 0x27D4EB2Fu, hov ? 1.0f : 0.0f, 18.0f);
+    const float anim = aurora_ease(sw_id ^ 0x85EBCA6Bu, *enabled ? 1.0f : 0.0f, 20.0f);
+    aurora_draw_switch(draw, ImVec2(sw_bb.Max.x, p.y + row_h * 0.5f), *enabled, anim, hover, q);
+    const float lsize = 14.0f * q;
+    const ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(lsize, FLT_MAX, 0.0f, label);
+    const float lx = p.x + 4.0f * q;
+    const float max_w = std::max(1.0f, port_x - 8.0f * q - lx);
+    fcae::detail::DrawDropdownText(draw, ImGui::GetFont(), lsize,
+        ImVec2(lx, std::floor(p.y + (row_h - ts.y) * 0.5f)), max_w,
+        *enabled ? IM_COL32(240, 247, 255, 255) : IM_COL32(196, 210, 232, 255), label);
+    ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + row_h + 2.0f * q));
     ImGui::PopID();
-    return row_toggled;
+    return toggle;
 }
 
 /// The ring alone, centred where the caller says. It reserves nothing, so it
@@ -4216,8 +4291,19 @@ static void firefox_account_rows(const std::string& root) {
         ImGui::PushID(account.id.c_str());
         const std::string email = account.email.empty() ? account.id : account.email;
         const bool selected = g_app.firefox_account_id == account.id;
-        ImGui::TextUnformatted(email.c_str());
-        ImGui::TextDisabled("Usage: %s", account.monthly_usage.empty() ? "Unavailable" : account.monthly_usage.c_str());
+        {
+            const float qe = std::max(0.5f, ImGui::GetFontSize() / 22.0f);
+            const float ew = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+            ImDrawList* const ed = ImGui::GetWindowDrawList();
+            const float es = 15.0f * qe;
+            const ImVec2 et = ImGui::GetFont()->CalcTextSizeA(es, FLT_MAX, 0.0f, email.c_str());
+            fcae::detail::DrawDropdownText(ed, ImGui::GetFont(), es, ImGui::GetCursorScreenPos(), ew,
+                                           IM_COL32(243, 248, 255, 255), email.c_str());
+            ImGui::Dummy(ImVec2(ew, et.y));
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(IM_COL32(112, 134, 166, 255)));
+            ImGui::Text("Usage: %s", account.monthly_usage.empty() ? "Unavailable" : account.monthly_usage.c_str());
+            ImGui::PopStyleColor();
+        }
         ImGui::BeginDisabled(selected);
         if (fcae::SmallButton(selected ? "Selected" : "Use")) firefox_select_account(account);
         ImGui::EndDisabled();
@@ -4231,7 +4317,13 @@ static void firefox_account_rows(const std::string& root) {
                 "Removing Firefox account…");
         }
         ImGui::EndDisabled();
-        ImGui::Separator();
+        {
+            const ImVec2 hp = ImGui::GetCursorScreenPos();
+            ImGui::GetWindowDrawList()->AddRectFilled(hp, ImVec2(hp.x + std::max(1.0f, ImGui::GetContentRegionAvail().x), hp.y + 1.0f),
+                                                      IM_COL32(255, 255, 255, 22));
+            ImGui::Dummy(ImVec2(0, 1.0f));
+        }
+        ImGui::Spacing();
         ImGui::PopID();
     }
     if (g_app.firefox_pending_id[0] && fcae::Button("Continue verification")) {
@@ -4561,8 +4653,20 @@ static bool firefox_requests_working() {
     return g_app.firefox_job || s_firefox_region_job || s_firefox_usage_job || !s_firefox_usage_queue.empty();
 }
 static void firefox_request_status() {
-    if (firefox_requests_working()) ImGui::TextUnformatted("Working…");
-    else if (g_app.firefox_status[0]) UiText::TextWrapped("%s", g_app.firefox_status);
+    if (firefox_requests_working()) {
+        ImGui::PushStyleColor(ImGuiCol_Text, aurora::Ink2());
+        ImGui::TextUnformatted("Working…");
+        ImGui::PopStyleColor();
+    } else if (g_app.firefox_status[0]) {
+        const bool failed = strstr(g_app.firefox_status, "Could not") != nullptr
+            || strstr(g_app.firefox_status, "invalid") != nullptr
+            || strstr(g_app.firefox_status, "missing") != nullptr
+            || strstr(g_app.firefox_status, "expired") != nullptr
+            || strstr(g_app.firefox_status, "blocked") != nullptr;
+        ImGui::PushStyleColor(ImGuiCol_Text, failed ? aurora::Rose() : aurora::Amber());
+        UiText::TextWrapped("%s", g_app.firefox_status);
+        ImGui::PopStyleColor();
+    }
 }
 
 static void firefox_start_regions(bool cached) {
@@ -4918,14 +5022,15 @@ static int core_config_group(const AppState::CoreConfigEntry& entry) {
 }
 
 /// The colour the tag is drawn in: distinct from the row's white name, and the
-/// same across all three cores so the list stays quiet.
-static const ImVec4 kCoreTagColor(0.55f, 0.72f, 0.98f, 1.0f);
+/// same across all three cores so the list stays quiet. Aurora sky, so the tag
+/// belongs to the same palette as the rest of the app.
+static const ImVec4 kCoreTagColor(125.0f / 255.0f, 211.0f / 255.0f, 252.0f / 255.0f, 1.0f);
 /// Space between a saved config's name and its tag.
 static constexpr float kCoreTagGap = 8.0f;
-/// A test result beside the name it was measured for: green when the route
-/// answered, red when it did not (#35d07f and #f2564b).
-static const ImVec4 kPingOkColor(0.208f, 0.816f, 0.498f, 1.0f);
-static const ImVec4 kPingFailedColor(0.949f, 0.337f, 0.294f, 1.0f);
+/// A test result beside the name it was measured for: Aurora mint when the
+/// route answered, Aurora rose when it did not.
+static const ImVec4 kPingOkColor(94.0f / 255.0f, 234.0f / 255.0f, 212.0f / 255.0f, 1.0f);
+static const ImVec4 kPingFailedColor(251.0f / 255.0f, 113.0f / 255.0f, 133.0f / 255.0f, 1.0f);
 /// The result text itself: "400ms" when the route answered, and nothing at all
 /// when it did not.
 ///
@@ -7075,7 +7180,7 @@ static std::string fit_core_name(const std::string& text, float width) {
 /// because no saved config declares that inbound is one the user cannot set
 /// before saving the config that needs it, and what a listener actually answers
 /// on is the engine's call at start time.
-static void core_listener_block(int backend) {
+static void core_listener_block(int backend, float width = 0.0f) {
     const char* label = AppState::core_backend_name(backend);
     bool& socks_enabled = backend == 2 ? g_app.mihomo_socks_enabled : backend == 1 ? g_app.singbox_socks_enabled : g_app.xray_socks_enabled;
     bool& http_enabled  = backend == 2 ? g_app.mihomo_http_enabled : backend == 1 ? g_app.singbox_http_enabled : g_app.xray_http_enabled;
@@ -7085,10 +7190,9 @@ static void core_listener_block(int backend) {
     // Both pairs stay live whatever the library holds. The switch is a stored
     // preference and the port is a stored value either way; what a listener can
     // answer on is decided at start time, by the config the session runs.
-    ImGui::Spacing();
-    ImGui::TextDisabled("%s listener", label);
-    listener_row(backend == 2 ? "Mihomo SOCKS5" : backend == 1 ? "sing-box SOCKS5" : "Xray SOCKS5", &socks_enabled, &socks_port, 1, 65535);
-    listener_row(backend == 2 ? "Mihomo HTTP" : backend == 1 ? "sing-box HTTP" : "Xray HTTP", &http_enabled, &http_port, 1, 65535);
+    fcae::SectionCaption(label);
+    listener_row(backend == 2 ? "Mihomo SOCKS5" : backend == 1 ? "sing-box SOCKS5" : "Xray SOCKS5", &socks_enabled, &socks_port, 1, 65535, width);
+    listener_row(backend == 2 ? "Mihomo HTTP" : backend == 1 ? "sing-box HTTP" : "Xray HTTP", &http_enabled, &http_port, 1, 65535, width);
 }
 
 /// The saved-config editor: the name the user gives a config, the core that runs
@@ -7101,11 +7205,9 @@ static void render_core_editor() {
         ImGui::OpenPopup(kTitle);
         s_core_editor_open = false;
     }
-    if (!fcae_dialog(kTitle, ImVec2(680.0f, 620.0f), nullptr, ImGuiWindowFlags_HorizontalScrollbar)) return;
+    if (!fcae_dialog(kTitle, ImVec2(680.0f, 620.0f))) return;
 
-    ImGui::TextColored(ImVec4(0.38f, 0.65f, 0.98f, 1.0f),
-                       s_core_editor_row < 0 ? "Add config" : "Edit config");
-    ImGui::Separator();
+    fcae::SectionCaption(s_core_editor_row < 0 ? "Add config" : "Edit config");
 
     // This frame's edits have to be validated whether or not anything was typed:
     // an entry can be pre-filled (an edit) and a name can collide with a row the
@@ -7116,7 +7218,7 @@ static void render_core_editor() {
     // laid out: a label and its field on one line collide as soon as one of them
     // grows, and the field gets the width the caption does not need. The Android
     // dialog does the same, so the two editors read alike.
-    ImGui::TextDisabled("Name");
+    fcae::FieldCaption("Name");
     ImGui::PushItemWidth(-FLT_MIN);
     // The engine's limit plus the terminator: typing past it does nothing.
     changed |= UiText::InputTextWithHint("##core_name", "optional: taken from the config when left empty",
@@ -7124,11 +7226,8 @@ static void render_core_editor() {
     ImGui::PopItemWidth();
     // Three cores, so all stay on screen: radio circles like Outbound IP
     // version, not a dropdown that hides a choice behind a click.
-    ImGui::TextDisabled("Core");
+    fcae::FieldCaption("Core");
     {
-        // The circles take the colour the saved-configs list gives the same
-        // core, so the row being saved already looks like the row it becomes.
-        ImGui::PushStyleColor(ImGuiCol_CheckMark, kCoreTagColor);
         if (fcae::RadioButton("xray", s_core_backend_buf == 0)) {
             s_core_backend_buf = 0;
             changed = true;
@@ -7143,11 +7242,9 @@ static void render_core_editor() {
             s_core_backend_buf = 2;
             changed = true;
         }
-        ImGui::PopStyleColor();
     }
     ImGui::Spacing();
-    UiText::TextColoredWrapped(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),
-                              "Config (share link or native config)");
+    fcae::FieldCaption("Config (share link or native config)");
     const float status_width = std::max(1.0f, ImGui::GetContentRegionAvail().x
         - ImGui::GetStyle().WindowPadding.x * 2.0f - ImGui::GetStyle().ScrollbarSize);
     const float status_height = std::clamp(ImGui::CalcTextSize(s_core_status, nullptr, false, status_width).y,
@@ -7189,8 +7286,7 @@ static void render_core_editor() {
     }
     if (changed) core_config_check(s_core_editor_row);
     ImGui::BeginChild("##core_validation", ImVec2(0, status_height));
-    UiText::TextColoredWrapped(s_core_status_error ? ImVec4(0.95f, 0.38f, 0.38f, 1.0f)
-                                           : ImVec4(0.3f, 0.9f, 0.4f, 1.0f),
+    UiText::TextColoredWrapped(s_core_status_error ? ImVec4(1.0f, 0.45f, 0.45f, 1.0f) : kPingOkColor,
                        "%s", s_core_status);
     ImGui::EndChild();
     ImGui::Spacing();
@@ -7214,9 +7310,9 @@ static void render_core_editor() {
 }
 
 static ImVec4 core_import_status_color() {
-    return s_core_import_status_error ? ImVec4(0.95f, 0.38f, 0.38f, 1.0f)
-        : s_core_import_status_warning ? ImVec4(0.95f, 0.72f, 0.25f, 1.0f)
-        : ImVec4(0.3f, 0.9f, 0.4f, 1.0f);
+    return s_core_import_status_error ? ImVec4(1.0f, 0.45f, 0.45f, 1.0f)
+        : s_core_import_status_warning ? ImVec4(251.0f / 255.0f, 191.0f / 255.0f, 36.0f / 255.0f, 1.0f)
+        : ImVec4(94.0f / 255.0f, 234.0f / 255.0f, 212.0f / 255.0f, 1.0f);
 }
 
 /// The tooltip of the button just drawn. Pressing the button puts it away until
@@ -7267,18 +7363,16 @@ static void render_core_subscription_import() {
     const bool busy = s_core_import_in_progress;
     const bool busy_here = busy && s_core_fetch_origin != kCoreFetchList;
 
-    ImGui::TextColored(ImVec4(0.38f, 0.65f, 0.98f, 1.0f),
-                       managing ? "Edit subscription group" : "Import a subscription URL");
-    ImGui::Separator();
+    fcae::SectionCaption(managing ? "Edit subscription group" : "Import a subscription URL");
     ImGui::BeginDisabled(busy_here);
     // Enter in either field is the dialog's primary button.
     bool enter = false;
-    ImGui::TextDisabled("Subscription URL");
+    fcae::FieldCaption("Subscription URL");
     ImGui::PushItemWidth(-FLT_MIN);
     enter |= UiText::InputTextWithHint("##core_subscription_url", "https://example.com/subscription",
                                        s_core_import_url, sizeof(s_core_import_url),
                                        ImGuiInputTextFlags_EnterReturnsTrue);
-    ImGui::TextDisabled("Group name (optional)");
+    fcae::FieldCaption("Group name (optional)");
     enter |= UiText::InputTextWithHint("##core_subscription_name", "named after the subscription when left empty",
                                        s_core_import_name, sizeof(s_core_import_name),
                                        ImGuiInputTextFlags_EnterReturnsTrue);
@@ -7286,8 +7380,10 @@ static void render_core_subscription_import() {
     ImGui::EndDisabled();
     if (managing) {
         const int count = core_group_size(s_core_import_group);
-        ImGui::TextDisabled("%d config%s, %s", count, count == 1 ? "" : "s",
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(IM_COL32(112, 134, 166, 255)));
+        UiText::TextWrapped("%d config%s, %s", count, count == 1 ? "" : "s",
             core_group_updated(g_app.core_groups[(size_t)s_core_import_group].updated).c_str());
+        ImGui::PopStyleColor();
     }
     ImGui::Spacing();
 
@@ -7679,6 +7775,9 @@ static void render_core_library() {
     }
 }
 
+static bool aurora_chip_rail(const char* const* items, int count, int* selected,
+                             float x, float width, float q, const int* counts);
+
 static void render_core_configs() {
     static const char* const kTitle = "Saved core configs";
     bool opened = false;
@@ -7691,7 +7790,7 @@ static void render_core_configs() {
     // setting; the saved-config list contains important controls and text.
     // fcae_dialog keeps the surface opaque and presents a card on desktop or
     // the full work area on a phone.
-    if (!fcae_dialog(kTitle, ImVec2(760.0f, 720.0f), nullptr, ImGuiWindowFlags_HorizontalScrollbar)) return;
+    if (!fcae_dialog(kTitle, ImVec2(760.0f, 720.0f))) return;
 
     // Before the list is drawn, so the frame the clipboard arrives on already
     // shows what was pasted.
@@ -7700,43 +7799,50 @@ static void render_core_configs() {
     // Two pages, because one could not hold both: the listeners and the log
     // level under the list left it a few rows and still pushed Close off the
     // bottom of a window that does not resize. The library comes first: one
-    // list of configs, because that is what all three cores run.
+    // list of configs, because that is what all three cores run. The switcher
+    // is the same Aurora chip rail the Settings and Logs pages use, so it
+    // slides with the same ease instead of ImGui's stock green tab highlight.
+    const float q = std::max(0.5f, ImGui::GetFontSize() / 22.0f);
+    static int s_core_page = 0;
+    if (opened) s_core_page = 0;
+    static const char* const kCorePages[] = { "Saved configs", "Listeners" };
+    const ImVec2 rail_pos = ImGui::GetCursorScreenPos();
+    const float rail_w = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+    ImGui::Dummy(ImVec2(0, 0));
+    aurora_chip_rail(kCorePages, IM_ARRAYSIZE(kCorePages), &s_core_page, rail_pos.x, rail_w, q, nullptr);
+    ImGui::Spacing();
     const float close_height = ImGui::GetFrameHeightWithSpacing();
-    if (ImGui::BeginTabBar("##core_pages")) {
-        if (ImGui::BeginTabItem("Saved configs", nullptr, opened ? ImGuiTabItemFlags_SetSelected : 0)) {
-            render_core_library();
-            ImGui::EndTabItem();
-        }
-        if (ImGui::BeginTabItem("Listeners")) {
-            ImGui::BeginChild("##core_listeners", ImVec2(0, -close_height), ImGuiChildFlags_None,
-                              ImGuiWindowFlags_HorizontalScrollbar);
-            core_listener_block(0);
-            core_listener_block(1);
-            core_listener_block(2);
+    if (s_core_page == 0) {
+        render_core_library();
+    } else {
+        ImGui::BeginChild("##core_listeners", ImVec2(0, -close_height),
+                          ImGuiChildFlags_AlwaysUseWindowPadding,
+                          ImGuiWindowFlags_AlwaysVerticalScrollbar);
+        const float lw = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+        const auto core_hairline = [&]() {
+            const ImVec2 hp = ImGui::GetCursorScreenPos();
+            ImGui::GetWindowDrawList()->AddRectFilled(hp, ImVec2(hp.x + lw, hp.y + 1.0f), IM_COL32(255, 255, 255, 22));
+            ImGui::Dummy(ImVec2(lw, 1.0f));
             ImGui::Spacing();
-            ImGui::Separator();
-            // The dropdown has to be wide enough for its own longest option, or the
-            // arrow crowds the text at a larger font. 200 was sized for 13 px type;
-            // this measures the options instead, with 200 kept as the floor.
-            {
-                static const char* const kCoreLogs[] = { "Silent", "Error", "Warn", "Info", "Debug", "Trace" };
-                float log_combo_w = 200.0f;
-                for (const char* level : kCoreLogs) {
-                    const float w = ImGui::CalcTextSize(level).x;
-                    if (w > log_combo_w) log_combo_w = w;
-                }
-                log_combo_w += ImGui::GetStyle().FramePadding.x * 2.0f
-                             + ImGui::GetFrameHeight() * 0.9f;   // room for the arrow
-                ImGui::TextWrapped("Xray / sing-box / Mihomo log level");
-                ImGui::SetNextItemWidth(std::min(log_combo_w, std::max(1.0f, ImGui::GetContentRegionAvail().x)));
-                fcae::Combo("##core_log_level", &g_app.core_log, kCoreLogs, 6);
-                if (ImGui::IsItemHovered())
-                    UiText::Tooltip("Applies on the next connection. Mihomo maps Trace to Debug.");
-            }
-            ImGui::EndChild();
-            ImGui::EndTabItem();
+        };
+        core_listener_block(0, lw);
+        ImGui::Spacing(); core_hairline();
+        core_listener_block(1, lw);
+        ImGui::Spacing(); core_hairline();
+        core_listener_block(2, lw);
+        ImGui::Spacing(); core_hairline();
+        // The dropdown has to be wide enough for its own longest option, or the
+        // arrow crowds the text at a larger font.
+        {
+            static const char* const kCoreLogs[] = { "Silent", "Error", "Warn", "Info", "Debug", "Trace" };
+            fcae::FieldCaption("Xray / sing-box / Mihomo log level");
+            ImGui::SetNextItemWidth(lw);
+            fcae::Combo("##core_log_level", &g_app.core_log, kCoreLogs, 6);
+            if (ImGui::IsItemHovered())
+                UiText::Tooltip("Applies on the next connection. Mihomo maps Trace to Debug.");
         }
-        ImGui::EndTabBar();
+        ImGui::Dummy(ImVec2(0, 4.0f * q));
+        ImGui::EndChild();
     }
     // The editor and the subscription dialog are modals of their own, opened
     // from the buttons above and drawn inside this one so they stay scoped to
@@ -7756,7 +7862,7 @@ static void render_protocol_editor() {
     // session is made of: the route on top, the chain of extra exits below it.
     // Mode stays on the card: it is the one setting that is flipped while a
     // session starts, and a dialog is a poor place for a two-value switch.
-    if (!fcae_dialog("Protocol##protocol-editor", ImVec2(560.0f, 470.0f), nullptr, ImGuiWindowFlags_HorizontalScrollbar)) return;
+    if (!fcae_dialog("Protocol##protocol-editor", ImVec2(560.0f, 470.0f))) return;
 
     bool changed = false;
     const float footer_width = ImGui::CalcTextSize("+ Add exit").x + ImGui::CalcTextSize("Test All").x + ImGui::CalcTextSize("Close").x
@@ -7764,7 +7870,14 @@ static void render_protocol_editor() {
     const bool compact_footer = ImGui::GetContentRegionAvail().x < footer_width;
     const float footer_height = ImGui::GetFrameHeightWithSpacing() * (compact_footer ? 2.0f : 1.0f) + 8.0f;
     ImGui::BeginChild("##protocol-scroll", ImVec2(0, -footer_height),
-                      ImGuiChildFlags_None, ImGuiWindowFlags_AlwaysVerticalScrollbar | ImGuiWindowFlags_HorizontalScrollbar);
+                      ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_AlwaysVerticalScrollbar);
+    const auto protocol_hairline = [&]() {
+        const ImVec2 hp = ImGui::GetCursorScreenPos();
+        ImGui::GetWindowDrawList()->AddRectFilled(hp, ImVec2(hp.x + std::max(1.0f, ImGui::GetContentRegionAvail().x), hp.y + 1.0f),
+                                                  IM_COL32(255, 255, 255, 22));
+        ImGui::Dummy(ImVec2(0, 1.0f));
+        ImGui::Spacing();
+    };
     TransportLabels labels;
     transport_labels(labels);
     const char* const* names = labels.pointers.data();
@@ -7775,7 +7888,7 @@ static void render_protocol_editor() {
 
     // The route, under its own heading: the list is twelve rows and a bookmark
     // each, and it sits above the chain that hangs off the chosen one.
-    ImGui::TextUnformatted("Route");
+    fcae::SectionCaption("Route");
     // Every main-route choice uses the same compact outline, including Auto.
     // Test All sits outside the Auto card because it acts on all routes.
     auto begin_route_card = [](bool selected) {
@@ -7882,7 +7995,7 @@ static void render_protocol_editor() {
             if (group != heading) {
                 end_protocol_group_surface();
                 heading = group;
-                if (group < 0) { ImGui::SeparatorText("Saved configs"); group_open = true; }
+                if (group < 0) { fcae::SectionCaption("Saved configs"); group_open = true; }
                 else {
                     ImGui::PushID("protocol_list_group");
                     ImGui::PushID(group);
@@ -7988,15 +8101,18 @@ static void render_protocol_editor() {
         ImGui::PopID();
     }
     end_protocol_group_surface();
-    ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
+    ImGui::Spacing(); protocol_hairline();
 
     // Additional exits are shown in the order the session walks them.
-    ImGui::TextUnformatted("Additional exits");
-    ImGui::Spacing();
+    fcae::SectionCaption("Additional exits");
     int remove_index = -1;
     for (size_t i = 0; i < s_chain_draft.size(); ++i) {
         ImGui::PushID((int)i);
-        ImGui::Text("Exit %d", (int)i + 1);
+        {
+            char exit_label[32];
+            snprintf(exit_label, sizeof(exit_label), "Exit %d", (int)i + 1);
+            fcae::FieldCaption(exit_label);
+        }
         const float remove_width = ImGui::CalcTextSize("Remove").x + 2.0f * ImGui::GetStyle().FramePadding.x;
         ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - remove_width - ImGui::GetStyle().ItemSpacing.x));
         changed |= fcae::Combo("##transport", &s_chain_draft[i], names, transport_choices);
@@ -8215,33 +8331,46 @@ static void render_firefox_settings() {
     firefox_request_status();
     ImGui::BeginChild("##firefox_scroll",
         ImVec2(0, -ImGui::GetFrameHeightWithSpacing() - 8.0f),
-        ImGuiChildFlags_None, ImGuiWindowFlags_AlwaysVerticalScrollbar | ImGuiWindowFlags_HorizontalScrollbar);
+        ImGuiChildFlags_None, ImGuiWindowFlags_AlwaysVerticalScrollbar);
+    const float q = std::max(0.5f, ImGui::GetFontSize() / 22.0f);
+    const float fw = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+    const auto ff_hairline = [&]() {
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        ImGui::GetWindowDrawList()->AddRectFilled(p, ImVec2(p.x + fw, p.y + 1.0f), IM_COL32(255, 255, 255, 22));
+        ImGui::Dummy(ImVec2(fw, 1.0f));
+        ImGui::Spacing();
+    };
     const std::string root = firefox_json_escape(data_dir().c_str());
     firefox_location_combo();
-    ImGui::Spacing();
-    ImGui::TextUnformatted("Firefox relay URL");
+    fcae::FieldCaption("Firefox relay URL");
     ImGui::SetNextItemWidth(-FLT_MIN);
     UiText::InputTextWithHint("##firefox_relay_url", "Optional HTTP or HTTPS URL", s_firefox_relay_url,
         sizeof(s_firefox_relay_url));
     if (ImGui::IsItemDeactivatedAfterEdit()) {
         s_firefox_relay_error = !fcae_firefox_relay_set(data_dir().c_str(), s_firefox_relay_url);
     }
-    if (s_firefox_relay_error)
+    if (s_firefox_relay_error) {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.45f, 0.45f, 1.0f));
         ImGui::TextWrapped("Could not save or load the relay URL. Use a valid HTTP or HTTPS URL; the previous setting may still be active.");
-    ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
+        ImGui::PopStyleColor();
+    }
+    ImGui::Spacing(); ff_hairline();
     firefox_account_rows(root);
-    ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
-    listener_row("Firefox SOCKS5", &g_app.firefox_socks_enabled, &g_app.firefox_socks_port, 1, 65535);
-    listener_row("Firefox HTTP", &g_app.firefox_http_enabled, &g_app.firefox_http_port, 1, 65535);
-    ImGui::TextUnformatted("Server override");
+    ImGui::Spacing(); ff_hairline();
+    listener_row("Firefox SOCKS5", &g_app.firefox_socks_enabled, &g_app.firefox_socks_port, 1, 65535,
+                 fw);
+    listener_row("Firefox HTTP", &g_app.firefox_http_enabled, &g_app.firefox_http_port, 1, 65535,
+                 fw);
+    fcae::FieldCaption("Server override");
     ImGui::SetNextItemWidth(-FLT_MIN);
     UiText::InputTextWithHint("##firefox_server", "Optional proxy host[:port]", g_app.firefox_server, sizeof(g_app.firefox_server));
     static const char* const firefox_transports[] = {"Auto (H3 > H2 > H1)", "HTTP/2", "HTTP/1.1", "HTTP/3"};
-    ImGui::TextUnformatted("Firefox transport");
+    fcae::FieldCaption("Firefox transport");
     ImGui::SetNextItemWidth(-FLT_MIN);
     fcae::Combo("##firefox_transport", &g_app.firefox_transport, firefox_transports, 4);
     render_ip_version_setting();
     backend_log_combo("Firefox log level", 2, g_app.firefox_log);
+    ImGui::Dummy(ImVec2(0, 4.0f * q));
     ImGui::EndChild();
     if (fcae::Button("Close")) {
         if (!g_app.firefox_job && !s_firefox_unblock_required) {
@@ -8564,21 +8693,17 @@ static bool aurora_dropdown_begin(AuroraDropdown& dd, const char* popup_name,
     const ImGuiID popup_id = ImGui::GetID(popup_name);
     const float reveal_t = ui_popup_reveal(popup_id ^ 0x51ED270Bu, true);
     const float reveal = ui_reveal_ease(reveal_t);
-    const ImGuiViewport* const vp = ImGui::GetMainViewport();
-    menu_w = std::min(menu_w, std::max(1.0f, vp->WorkSize.x - 24.0f * q));
     const float menu_pad = 8.0f * q;
     const float header_h = (header && *header) ? 30.0f * q : 0.0f;
-    const ImVec2 menu_size(menu_w, menu_pad * 2.0f + header_h + body_h);
-    const float work_x0 = vp->WorkPos.x + 8.0f * q;
-    const float work_x1 = vp->WorkPos.x + vp->WorkSize.x - menu_w - 8.0f * q;
-    const float menu_x = std::max(work_x0, std::min(anchor_min.x, std::max(work_x0, work_x1)));
-    float menu_y = anchor_max.y + 6.0f * q;
-    if (menu_y + menu_size.y > vp->WorkPos.y + vp->WorkSize.y - 8.0f * q)
-        menu_y = std::max(vp->WorkPos.y + 8.0f * q,
-                          vp->WorkPos.y + vp->WorkSize.y - 8.0f * q - menu_size.y);
-    ImGui::SetNextWindowPos(
-        ImVec2(menu_x, menu_y - (1.0f - reveal) * 8.0f * q),
-        ImGuiCond_Always, ImVec2(0.0f, 0.0f));
+    const float min_h = menu_pad * 2.0f + (row_h > 0.0f ? row_h : 40.0f * q);
+    const fcae::detail::MenuPlacement mp = fcae::detail::PlaceDropdownMenu(
+        anchor_min, anchor_max, menu_w, menu_pad * 2.0f + header_h + body_h, q, min_h);
+    menu_w = mp.w;
+    const ImVec2 menu_size(mp.w, mp.h);
+    // Mirrors the field menu: opening below slides up into place, opening
+    // above slides down into place.
+    const float slide = (1.0f - reveal) * 8.0f * q * (mp.above ? 1.0f : -1.0f);
+    ImGui::SetNextWindowPos(ImVec2(mp.x, mp.y + slide), ImGuiCond_Always, ImVec2(0.0f, 0.0f));
     ImGui::SetNextWindowSize(menu_size, ImGuiCond_Always);
     ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
@@ -8595,29 +8720,7 @@ static bool aurora_dropdown_begin(AuroraDropdown& dd, const char* popup_name,
     ImDrawList* const mdraw = ImGui::GetWindowDrawList();
     const ImVec2 pmin = ImGui::GetWindowPos();
     const ImVec2 pmax(pmin.x + menu_size.x, pmin.y + menu_size.y);
-    const float radius = 20.0f * q;
-    // Soft shadow in the same list, clipped to the panel plus its spread so a
-    // tear never leaves a stray band on the page.
-    mdraw->PushClipRect(
-        ImVec2(pmin.x - 40.0f * q, pmin.y - 40.0f * q),
-        ImVec2(pmax.x + 40.0f * q, pmax.y + 40.0f * q), false);
-    for (int i = 3; i >= 1; --i) {
-        const float grow = (float)i * 5.0f * q;
-        mdraw->AddRectFilled(
-            ImVec2(pmin.x - grow, pmin.y - grow + 6.0f * q),
-            ImVec2(pmax.x + grow, pmax.y + grow + 8.0f * q),
-            ui_fade_color(IM_COL32(0, 0, 0, 34 - i * 7), reveal),
-            radius + grow);
-    }
-    mdraw->PopClipRect();
-    mdraw->AddRectFilled(pmin, pmax,
-        ui_fade_color(IM_COL32(12, 20, 36, 250), reveal), radius);
-    mdraw->AddLine(
-        ImVec2(pmin.x + radius, pmin.y + 1.2f),
-        ImVec2(pmax.x - radius, pmin.y + 1.2f),
-        ui_fade_color(IM_COL32(255, 255, 255, 34), reveal), 1.0f);
-    mdraw->AddRect(pmin, pmax,
-        ui_fade_color(IM_COL32(255, 255, 255, 46), reveal), radius, 0, 1.0f);
+    fcae::detail::PaintDropdownMenu(mdraw, pmin, pmax, q, 20.0f * q, reveal);
     if (header_h > 0.0f) {
         aurora_text(mdraw,
             ImVec2(pmin.x + menu_pad + 12.0f * q, pmin.y + menu_pad + 4.0f * q),
@@ -8714,22 +8817,33 @@ static bool aurora_dropdown_row(AuroraDropdown& dd, const char* label, const cha
         aurora_glyph(mdraw, icon, ic, 18.0f * q, ui_fade_color(glyph_col, reveal));
     }
     const ImU32 title_col = selected ? IM_COL32(236, 253, 248, 255) : aurora::Ink();
+    const float check_x = rmax.x - (trailing_delete ? 52.0f * q : 26.0f * q);
+    const float text_max_w = std::max(1.0f, check_x - 12.0f * q - text_x);
+    ImFont* const row_font = ImGui::GetFont();
     if (has_hint) {
-        aurora_text(mdraw, ImVec2(text_x, rmin.y + 13.0f * q),
-            ui_fade_color(title_col, reveal), label, 16.0f * q, true);
-        aurora_text(mdraw, ImVec2(text_x, rmin.y + 34.0f * q),
-            ui_fade_color(IM_COL32(154, 176, 206, 235), reveal), hint, 11.5f * q);
+        const float lsize = 16.0f * q;
+        const ImU32 lcol = ui_fade_color(title_col, reveal);
+        fcae::detail::DrawDropdownText(mdraw, row_font, lsize, ImVec2(text_x, rmin.y + 13.0f * q),
+                                       text_max_w, lcol, label);
+        fcae::detail::DrawDropdownText(mdraw, row_font, lsize,
+                                       ImVec2(text_x + std::max(0.45f, lsize * 0.022f), rmin.y + 13.0f * q),
+                                       text_max_w, lcol, label);
+        fcae::detail::DrawDropdownText(mdraw, row_font, 11.5f * q,
+                                       ImVec2(text_x, rmin.y + 34.0f * q), text_max_w,
+                                       ui_fade_color(IM_COL32(154, 176, 206, 235), reveal), hint);
     } else {
         const float fs = 14.5f * q;
         const ImVec2 ts = aurora_text_size(label, fs, selected);
-        aurora_text(mdraw,
-            ImVec2(text_x, std::floor(rmin.y + (rh - ts.y) * 0.5f)),
-            ui_fade_color(selected ? title_col : aurora::Mix(aurora::Ink(), title_col, hv),
-                          reveal),
-            label, fs, selected);
+        const ImU32 lcol = ui_fade_color(selected ? title_col
+                                                  : aurora::Mix(aurora::Ink(), title_col, hv), reveal);
+        const float ty = std::floor(rmin.y + (rh - ts.y) * 0.5f);
+        fcae::detail::DrawDropdownText(mdraw, row_font, fs, ImVec2(text_x, ty),
+                                       text_max_w, lcol, label);
+        if (selected)
+            fcae::detail::DrawDropdownText(mdraw, row_font, fs,
+                                           ImVec2(text_x + std::max(0.45f, fs * 0.022f), ty),
+                                           text_max_w, lcol, label);
     }
-
-    const float check_x = rmax.x - (trailing_delete ? 52.0f * q : 26.0f * q);
     if (selected && !trailing_delete) {
         const ImVec2 ck(check_x, rmin.y + rh * 0.5f);
         mdraw->AddCircleFilled(ck, 10.0f * q,
@@ -8781,7 +8895,7 @@ static void render_ip_version_setting() {
     for (int k = 0; k < 3; ++k)
         if (g_app.ip_version == ip_vals[k]) ip_cur = k;
     ImGui::Spacing();
-    ImGui::TextUnformatted("Outbound IP version");
+    fcae::FieldCaption("Outbound IP version");
     ImGui::SetNextItemWidth(-FLT_MIN);
     if (fcae::Combo("##ipver", &ip_cur, ip_labels, 3)) {
         if (g_app.ip_version != ip_vals[ip_cur]) {
@@ -8847,9 +8961,18 @@ static bool aurora_switch_row(const char* id, const char* label, bool* value, co
                                h * 0.5f, 0, 1.0f);
     const float label_size = 15.0f * q;
     const ImVec2 ls = aurora_text_size(label, label_size);
-    aurora_text(draw, ImVec2(pos.x, std::floor(pos.y + (h - ls.y) * 0.5f)),
-                aurora::Mix(IM_COL32(234, 242, 255, 255), IM_COL32(255, 255, 255, 255), hover),
-                label, label_size);
+    // The switch is 50 q wide and sits on the right edge, so the label gets
+    // everything to its left; a long caption ellipsizes rather than running
+    // under the switch on a narrow phone column.
+    const float label_max = std::max(1.0f, width - 50.0f * q - 12.0f * q);
+    const ImU32 label_col = aurora::Mix(IM_COL32(234, 242, 255, 255), IM_COL32(255, 255, 255, 255), hover);
+    if (ls.x <= label_max) {
+        aurora_text(draw, ImVec2(pos.x, std::floor(pos.y + (h - ls.y) * 0.5f)),
+                    label_col, label, label_size);
+    } else {
+        fcae::detail::DrawDropdownText(draw, ImGui::GetFont(), label_size,
+            ImVec2(pos.x, std::floor(pos.y + (h - ls.y) * 0.5f)), label_max, label_col, label);
+    }
     aurora_draw_switch(draw, ImVec2(pos.x + width, pos.y + h * 0.5f), *value, active, hover, q);
     return pressed;
 }
@@ -8864,11 +8987,12 @@ static bool aurora_slider_row(const char* id, const char* label, int* value, int
     const float title_size = 14.5f * q;
     const float value_size = 12.5f * q;
     const ImVec2 label_pos(pos.x, pos.y + 3.0f * q);
-    aurora_text(draw, label_pos, aurora::Ink(), label, title_size);
     char buf[48];
     if (!format) format = "%d";
     snprintf(buf, sizeof(buf), format, *value);
     const ImVec2 vs = aurora_text_size(buf, value_size, true);
+    fcae::detail::DrawDropdownText(draw, ImGui::GetFont(), title_size,
+        label_pos, std::max(1.0f, width - vs.x - 12.0f * q), aurora::Ink(), label);
     aurora_text(draw, ImVec2(pos.x + width - vs.x, pos.y + 4.0f * q),
                 aurora::Mint(), buf, value_size, true);
 
@@ -9632,6 +9756,20 @@ static void render_home_metrics_card(const FcaeTelemetry& telem, bool connected)
     ImGui::Dummy(ImVec2(0.0f, 0.0f));
 }
 
+// Shared sponsor-card metrics: the heading band (accent dot, label, centred
+// invitation and the refresh/sound buttons) plus the minimum body height.
+// The callers on Home reserve this exact height after the card.
+static constexpr float kSponsorHeaderIcon = 34.0f;
+static constexpr float kSponsorHeaderPadV = 8.0f;
+static float ui_sponsor_header_height(float q) {
+    return (kSponsorHeaderIcon + kSponsorHeaderPadV * 2.0f) * q;
+}
+static float ui_sponsor_content_min_height(float q) {
+    return s_sponsor.available
+        ? std::max(ui_sponsor_card_height(s_sponsor.message_scale), 138.0f * q)
+        : 92.0f * q;
+}
+
 static void render_home_summary(const ImVec2& sponsor_origin, float sponsor_width) {
     // Aurora sponsor card: a medium glass sheet with a dark heading band and a
     // campaign body. A campaign fills it with its media and text; with none, a
@@ -9656,14 +9794,12 @@ static void render_home_summary(const ImVec2& sponsor_origin, float sponsor_widt
     // refresh and sound -- sits at the card's top edge, and everything below
     // it belongs to the campaign. No separate strip, panel or outline above or
     // around the card, so its full width and height show the sponsor.
-    const float header_icon = 30.0f * q;
-    const float header_pad_v = 7.0f * q;
-    const float header_h = header_icon + header_pad_v * 2.0f;
+    const float header_icon = kSponsorHeaderIcon * q;
+    const float header_pad_v = kSponsorHeaderPadV * q;
+    const float header_h = ui_sponsor_header_height(q);
     // With no campaign the invitation lives in the heading band, so the body
     // only needs a short wash instead of a full media-height panel.
-    const float content_min_h = sponsor_has_content
-        ? std::max(ui_sponsor_card_height(s_sponsor.message_scale), 130.0f * q)
-        : 78.0f * q;
+    const float content_min_h = ui_sponsor_content_min_height(q);
     const float card_h = header_h + content_min_h;
     const ImVec2 card_min(std::floor(sponsor_origin.x), std::floor(sponsor_origin.y));
     const ImVec2 card_max(card_min.x + card_w, card_min.y + card_h);
@@ -9694,38 +9830,65 @@ static void render_home_summary(const ImVec2& sponsor_origin, float sponsor_widt
                   IM_COL32(255, 255, 255, 22), 1.0f);
 
     const float header_mid_y = card_min.y + header_h * 0.5f;
-    const float dot_r = 3.2f * q;
-    const ImVec2 sdot(card_min.x + 19.5f * q + dot_r, header_mid_y);
+    const float dot_r = 3.8f * q;
+    const ImVec2 sdot(card_min.x + 18.0f * q + dot_r, header_mid_y);
     draw->AddCircleFilled(sdot, dot_r * 2.4f, IM_COL32(125, 211, 252, 28), 20);
     draw->AddCircleFilled(sdot, dot_r, aurora::Sky(), 16);
-    const float sponsor_label_size = 11.0f * q;
-    const ImVec2 sponsor_label_sz = aurora_text_size("SPONSORS", sponsor_label_size, true);
-    aurora_text(draw, ImVec2(sdot.x + dot_r + 9.0f * q,
-                             std::floor(header_mid_y - sponsor_label_sz.y * 0.5f)),
-                IM_COL32(169, 196, 232, 255), "SPONSORS", sponsor_label_size, true);
-    const float audio_x = card_max.x - 9.0f * q - header_icon;
-    const float refresh_x = audio_x - 5.0f * q - header_icon;
+    const float sponsor_label_size = 12.5f * q;
+    const char* const sponsor_label = "SPONSORS";
+    const ImVec2 sponsor_label_sz = aurora_text_size(sponsor_label, sponsor_label_size, true);
+    const float audio_x = card_max.x - 8.0f * q - header_icon;
+    const float refresh_x = audio_x - 4.0f * q - header_icon;
     const float header_icon_y = std::floor(card_min.y + (header_h - header_icon) * 0.5f);
     {
         // The invitation sits centred in the heading band, always visible
         // (the core serves the built-in demo card when no campaign is live),
         // and opens the sponsor policy. Its hit area spans the band height
-        // so it is a comfortable touch target.
+        // so it is a comfortable touch target. On narrow cards the decorative
+        // "SPONSORS" caption is dropped before the invitation is allowed to
+        // become small.
         const char* const link_label = "Become a sponsor";
-        const float link_area_left = sdot.x + dot_r + 9.0f * q + sponsor_label_sz.x + 10.0f * q;
-        const float link_area_right = refresh_x - 8.0f * q;
-        const float link_area_w = std::max(1.0f, link_area_right - link_area_left);
-        const float link_base = 11.5f * q;
-        float link_size = link_base;
-        ImVec2 link_box = aurora_text_size(link_label, link_size, true);
-        if (link_box.x > link_area_w && link_box.x > 0.0f) {
-            // Scale once to the band's width instead of stepping 0.25 px.
-            link_size = std::max(8.5f * q, link_base * link_area_w / link_box.x);
-            link_box = aurora_text_size(link_label, link_size, true);
-            if (link_box.x > link_area_w && link_box.x > 0.0f) {
-                link_size = std::max(8.5f * q, link_size * link_area_w / link_box.x);
-                link_box = aurora_text_size(link_label, link_size, true);
+        const float label_left = sdot.x + dot_r + 9.0f * q;
+        const float link_area_right = refresh_x - 6.0f * q;
+        const float link_with_label_left = label_left + sponsor_label_sz.x + 10.0f * q;
+        const float link_base = 14.0f * q;
+        const float link_min = 9.5f * q;
+        const auto fit_link = [&](float area_w) {
+            float size = link_base;
+            ImVec2 box = aurora_text_size(link_label, size, true);
+            if (box.x > area_w && box.x > 0.0f) {
+                // Scale once to the band's width instead of stepping 0.25 px.
+                size = std::max(link_min, link_base * area_w / box.x);
+                box = aurora_text_size(link_label, size, true);
+                if (box.x > area_w && box.x > 0.0f) {
+                    size = std::max(link_min, size * area_w / box.x);
+                    box = aurora_text_size(link_label, size, true);
+                }
             }
+            return std::pair<float, ImVec2>(size, box);
+        };
+        const float with_label_w = std::max(1.0f, link_area_right - link_with_label_left);
+        const float no_label_w = std::max(1.0f, link_area_right - label_left);
+        auto fitted = fit_link(with_label_w);
+        float link_size = fitted.first;
+        ImVec2 link_box = fitted.second;
+        const bool show_label = link_box.x <= with_label_w && link_size >= 11.5f * q;
+        if (!show_label) {
+            const auto plain = fit_link(no_label_w);
+            if (plain.first > link_size) { link_size = plain.first; link_box = plain.second; }
+        }
+        if (show_label) {
+            aurora_text(draw, ImVec2(label_left,
+                                     std::floor(header_mid_y - sponsor_label_sz.y * 0.5f)),
+                        IM_COL32(169, 196, 232, 255), sponsor_label, sponsor_label_size, true);
+        }
+        const float link_area_left = show_label ? link_with_label_left : label_left;
+        const float link_area_w = std::max(1.0f, link_area_right - link_area_left);
+        if (link_box.x > link_area_w && link_box.x > 0.0f) {
+            // Last resort on the narrowest cards: allow the invitation below
+            // the normal floor rather than hiding it entirely.
+            link_size = std::max(7.0f * q, link_size * link_area_w / link_box.x);
+            link_box = aurora_text_size(link_label, link_size, true);
         }
         if (link_box.x <= link_area_w) {
             const float band_cx = std::floor(header_min.x + (header_max.x - header_min.x) * 0.5f);
@@ -10136,113 +10299,6 @@ static void draw_update_pill(const UpdatePillState& pill, float q)
         }
         ui_request_redraw();
     }
-}
-
-static void render_home_transport_card()
-{
-    // FCAE transport controls share one row of frosted capsules: Protocol,
-    // Info and the connection mode, all the height of a comfortable touch
-    // target and rounded like the rest of the glass.
-    const ImGuiStyle& style = ImGui::GetStyle();
-    const float width = ImGui::GetContentRegionAvail().x;
-    const float pad = std::max(10.0f, home_panel_padding());
-    const bool compact = width < 340.0f;
-    if (compact) {
-        ImGui::PushFont(nullptr, ImGui::GetFontSize() * 0.78f);
-        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(5.0f, style.FramePadding.y));
-    }
-    const float gap = compact ? 7.0f : 10.0f;
-    const float combo_h = std::floor(std::max(40.0f, ImGui::GetFrameHeight() + 8.0f));
-    const float info_w = std::max(combo_h + 10.0f,
-        ImGui::CalcTextSize("Info").x + style.FramePadding.x * 2.0f + (compact ? 12.0f : 22.0f));
-    const float field_w = std::max(1.0f, std::floor((width - pad * 2.0f - info_w - gap * 2.0f) * 0.5f));
-    const float card_h = pad * 2.0f + combo_h;
-
-    const ImVec2 card_min = ImGui::GetCursorScreenPos();
-    home_panel_background(card_min, ImVec2(card_min.x + width, card_min.y + card_h), 0.0f, true);
-
-    const bool tun = (g_app.mode == 1);
-    const char* modes[] = { "PROXY", "TUN" };
-
-    const ImVec2 left_min(card_min.x + pad, card_min.y + pad);
-    const ImVec2 right_min(card_min.x + pad + field_w + info_w + gap * 2.0f, card_min.y + pad);
-    const float pill_radius = combo_h * 0.5f;
-
-    // The containing panel follows UI background opacity; the action buttons
-    // take the globally installed frosted backdrop, like every other button.
-    // The tint restores this card's glass behind each control so the blur
-    // slice never shows as a brighter patch inside the card.
-    fcae_paint::SetSurfaceOpacity(100);
-    fcae_paint::BackdropTint() = home_panel_fill(true);
-
-    // Protocol opens the route editor; it is an action, not a selection field.
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, pill_radius);
-    ImGui::SetCursorScreenPos(ImVec2(left_min.x, left_min.y));
-    if (fcae::Button("Protocol", ImVec2(field_w, combo_h))) {
-        open_protocol_editor();
-        ui_request_redraw();
-    }
-    // The page's own hint: only while the pointer rests, and away as soon as a
-    // press starts. Everything on this page that explains itself uses it.
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
-        UiText::Tooltip("Choose the route and the exits it chains through");
-
-    // Info opens the listeners popup.
-    ImGui::SetCursorScreenPos(ImVec2(left_min.x + field_w + gap, left_min.y));
-    if (fcae::Button("Info", ImVec2(info_w, combo_h))) {
-        s_connection_info_popup_open = true;
-        ui_request_redraw();
-    }
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
-        UiText::Tooltip("Connection listeners -- the ports the session opened.");
-
-    // The mode selector gets a quiet custom chevron instead of the stock
-    // square arrow button, so the capsule reads as one continuous glass field.
-    ImGui::SetCursorScreenPos(ImVec2(right_min.x, right_min.y));
-    ImGui::SetNextItemWidth(field_w);
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(style.FramePadding.x + 2.0f,
-        std::max(0.0f, (combo_h - ImGui::GetFontSize()) * 0.5f)));
-    const ImVec2 combo_min = ImGui::GetCursorScreenPos();
-    ImDrawList* const parent_draw = ImGui::GetWindowDrawList();
-    const bool combo_hovered = ImGui::IsMouseHoveringRect(combo_min,
-        ImVec2(combo_min.x + field_w, combo_min.y + combo_h));
-    int mode = tun ? 1 : 0;
-    const bool combo_open = fcae::BeginCombo("##mode", modes[mode], ImGuiComboFlags_NoArrowButton, 2);
-    {
-        const float cx = combo_min.x + field_w - 18.0f;
-        const float cy = combo_min.y + combo_h * 0.5f;
-        const float s = 4.4f;
-        const ImU32 arrow_col = combo_hovered ? IM_COL32(255, 255, 255, 255)
-                                              : IM_COL32(204, 222, 246, 235);
-        const float t = std::max(1.5f, 1.6f);
-        if (combo_open) {
-            parent_draw->AddLine(ImVec2(cx - s, cy + s * 0.45f), ImVec2(cx, cy - s * 0.65f), arrow_col, t);
-            parent_draw->AddLine(ImVec2(cx, cy - s * 0.65f), ImVec2(cx + s, cy + s * 0.45f), arrow_col, t);
-        } else {
-            parent_draw->AddLine(ImVec2(cx - s, cy - s * 0.45f), ImVec2(cx, cy + s * 0.65f), arrow_col, t);
-            parent_draw->AddLine(ImVec2(cx, cy + s * 0.65f), ImVec2(cx + s, cy - s * 0.45f), arrow_col, t);
-        }
-    }
-    if (combo_open) {
-        for (int i = 0; i < 2; i++) {
-            if (fcae::ComboItem(modes[i], i == mode) && i != mode) {
-                g_app.mode = i;
-                ui_save_config();
-                ui_request_redraw();
-            }
-            if (i == mode) ImGui::SetItemDefaultFocus();
-        }
-        fcae::EndCombo();
-    }
-    if (combo_hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-    ImGui::PopStyleVar();
-    ImGui::PopStyleVar();
-
-    fcae_paint::SetSurfaceOpacity(g_app.ui_background_opacity);
-    fcae_paint::BackdropTint() = 0;
-    if (compact) { ImGui::PopStyleVar(); ImGui::PopFont(); }
-
-    ImGui::SetCursorScreenPos(ImVec2(card_min.x, card_min.y + card_h + 12.0f));
 }
 
 // ---------------------------------------------------------------------------
@@ -11167,8 +11223,7 @@ static void render_home_aurora(const FcaeTelemetry& telem, bool connected, bool 
         const float transport_h = render_home_transport_row(ImVec2(x0, y), art_w, q);
         y += transport_h + 10.0f * q;
         render_home_summary(ImVec2(x0, y), art_w);
-        const float sponsor_h = 44.0f * q + (s_sponsor.available
-            ? std::max(ui_sponsor_card_height(s_sponsor.message_scale), 130.0f * q) : 78.0f * q);
+        const float sponsor_h = ui_sponsor_header_height(q) + ui_sponsor_content_min_height(q);
         y += sponsor_h + 14.0f * q;
         ImGui::SetCursorScreenPos(ImVec2(origin.x, y));
         ImGui::Dummy(ImVec2(1.0f, 1.0f));
@@ -11194,8 +11249,7 @@ static void render_home_aurora(const FcaeTelemetry& telem, bool connected, bool 
         const float transport_h = render_home_transport_row(ImVec2(right_x, ry), right_w, q);
         ry += transport_h + 14.0f * q;
         render_home_summary(ImVec2(right_x, ry), right_w);
-        const float sponsor_h = 44.0f * q + (s_sponsor.available
-            ? std::max(ui_sponsor_card_height(s_sponsor.message_scale), 130.0f * q) : 78.0f * q);
+        const float sponsor_h = ui_sponsor_header_height(q) + ui_sponsor_content_min_height(q);
         ry += sponsor_h + 14.0f * q;
         const float bottom = std::max(left_y, ry);
         ImGui::SetCursorScreenPos(ImVec2(origin.x, bottom));
@@ -11808,6 +11862,7 @@ static void aurora_transform_window_tree(ImGuiWindow* root, float dx, float dy, 
             const ImU32 na = (a * a255 + 127u) / 255u;
             v.col = (v.col & ~IM_COL32_A_MASK) | (na << IM_COL32_A_SHIFT);
         }
+        fcae_dialog_detail::transform_draw_list_clips(dl, ImVec2(0.0f, 0.0f), 1.0f, dx, dy);
     }
 }
 
@@ -12093,8 +12148,7 @@ void render_ui() {
                 ImGui::OpenPopup("##update_popup");
                 s_update_popup_open = false;
             }
-            if (fcae_dialog_sheet("##update_popup", ImVec2(520.0f, 0.0f), nullptr,
-                    ImGuiWindowFlags_HorizontalScrollbar)) {
+            if (fcae_dialog_sheet("##update_popup", ImVec2(520.0f, 0.0f))) {
                 ImGui::Text("Update Available");
                 ImGui::Spacing();
                 ImGui::Text("Current: %s  (%s)", fcae_display_version(),
@@ -12144,8 +12198,7 @@ void render_ui() {
             // Prose dialog: the release notes wrap, so a fixed readable width
             // is right here. 600 leaves the raw-response box the room 560 gave
             // it under the old outer padding.
-            if (fcae_dialog("##update_decode_popup", ImVec2(600.0f, 0.0f), nullptr,
-                    ImGuiWindowFlags_HorizontalScrollbar)) {
+            if (fcae_dialog("##update_decode_popup", ImVec2(600.0f, 0.0f))) {
                 ImGui::TextColored(ImVec4(0.95f, 0.3f, 0.3f, 1.0f), "JSON DECODING FAILED");
                 ImGui::Spacing();
                 ImGui::TextWrapped("The update manifest could not be decoded, so no version could be compared.");
@@ -12175,8 +12228,7 @@ void render_ui() {
                 s_update_error_popup_open = false;
             }
             // Prose dialog: see above.
-            if (fcae_dialog_sheet("##update_error_popup", ImVec2(460.0f, 0.0f), nullptr,
-                    ImGuiWindowFlags_HorizontalScrollbar)) {
+            if (fcae_dialog_sheet("##update_error_popup", ImVec2(460.0f, 0.0f))) {
                 ImGui::TextColored(ImVec4(0.95f, 0.3f, 0.3f, 1.0f), "Update Check Failed");
                 ImGui::Spacing();
                 UiText::TextWrapped("%s", s_update_status[0]
@@ -12357,8 +12409,7 @@ void render_ui() {
         connection_info_w = dialog_width_for(kWidest,
             (int)(sizeof(kWidest) / sizeof(kWidest[0])), 480.0f).x;
     }
-    if (fcae_dialog_sheet("##connection_info_popup", ImVec2(connection_info_w, 0.0f), nullptr,
-            ImGuiWindowFlags_HorizontalScrollbar)) {
+    if (fcae_dialog_sheet("##connection_info_popup", ImVec2(connection_info_w, 0.0f))) {
         // What the live cores are listening on, asked of the cores themselves.
         // The settings hold one port for a session that may run several
         // instances (a chained hop, a native config with more than one
@@ -12568,9 +12619,6 @@ void render_ui() {
     // Switching pages slides and fades the incoming content in the direction
     // of the tab change. The timer restarts only when the page really changes;
     // motion off leaves the page at rest with no transform at all.
-    static int s_page_shown = -1;
-    static float s_page_fade = 1.0f;
-    static float s_page_dir = 0.0f;
     if (s_page_shown != main_page) {
         s_page_dir = (s_page_shown >= 0 && main_page < s_page_shown) ? -1.0f : 1.0f;
         s_page_shown = main_page;
@@ -12618,7 +12666,7 @@ void render_ui() {
                               ImVec2(set_pane_w - set_glass_pad * 2.0f,
                                      std::max(1.0f, set_area_avail.y - set_glass_pad * 2.0f)),
                               ImGuiChildFlags_AlwaysUseWindowPadding,
-                              ImGuiWindowFlags_AlwaysVerticalScrollbar | ImGuiWindowFlags_HorizontalScrollbar);
+                              ImGuiWindowFlags_AlwaysVerticalScrollbar);
             int& settings_category = s_settings_category;
             int& aether_settings_section = s_aether_settings_section;
             static const char* const aether_settings_sections[] = {
@@ -12629,28 +12677,149 @@ void render_ui() {
             };
             if (settings_category < 0 || settings_category >= IM_ARRAYSIZE(settings_categories))
                 settings_category = 0;
+            // A new category starts at its top; keeping the previous scroll
+            // offset made the panel jump mid-content for a frame on every switch.
+            if (s_settings_scroll_cat != settings_category) {
+                s_settings_scroll_cat = settings_category;
+                ImGui::SetScrollY(0.0f);
+            }
             ImGui::Spacing();
 
+            // Settings blocks: every category lays its controls on the same
+            // rounded glass list, with captions above fields so a long label
+            // or a phone-width column never pushes a control off the edge.
+            const float row_w = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+            ImDrawList* const sdraw = ImGui::GetWindowDrawList();
+            const float list_radius = 18.0f * q;
+            const float row_pad = 14.0f * q;
+            const float sw_h = 44.0f * q;
+            const float sl_h = 54.0f * q;
+            auto list_draw = [&](const ImVec2& p, float h) {
+                sdraw->AddRectFilled(p, ImVec2(p.x + row_w, p.y + h), IM_COL32(255, 255, 255, 12), list_radius);
+                sdraw->AddRect(p, ImVec2(p.x + row_w, p.y + h), IM_COL32(255, 255, 255, 24), list_radius, 0, 1.0f);
+            };
+            auto hairline = [&](const ImVec2& p, float y) {
+                sdraw->AddRectFilled(ImVec2(p.x + row_pad, p.y + y),
+                                     ImVec2(p.x + row_w - row_pad, p.y + y + 1.0f),
+                                     IM_COL32(255, 255, 255, 18));
+            };
+            auto end_block = [&](const ImVec2& p, float h) {
+                ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + h + 10.0f * q));
+                ImGui::Dummy(ImVec2(0, 0));
+            };
+            // Content-sized glass sheet: content is drawn on a second channel
+            // and the panel is painted on the first once its height is known.
+            auto glass_begin = [&]() -> ImVec2 {
+                sdraw->ChannelsSplit(2);
+                sdraw->ChannelsSetCurrent(1);
+                return ImGui::GetCursorScreenPos();
+            };
+            auto glass_end = [&](const ImVec2& p, float bottom) {
+                const float h = std::max(row_pad * 2.0f, bottom - p.y + row_pad);
+                sdraw->ChannelsSetCurrent(0);
+                list_draw(p, h);
+                sdraw->ChannelsMerge();
+                ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + h + 10.0f * q));
+                ImGui::Dummy(ImVec2(0, 0));
+            };
+            auto s_label = [&](const ImVec2& p, float y, const char* text,
+                               ImU32 col = IM_COL32(173, 194, 222, 255)) -> float {
+                const float ss = 12.5f * q;
+                const ImVec2 ts = aurora_text_size(text, ss, true);
+                aurora_text(sdraw, ImVec2(p.x + row_pad, std::floor(y)), col, text, ss, true);
+                return y + ts.y + 5.0f * q;
+            };
+            auto s_input = [&](const ImVec2& p, float& y, const char* label, const char* id,
+                               const char* hint, char* buf, size_t cap) -> bool {
+                y = s_label(p, y, label);
+                ImGui::SetCursorScreenPos(ImVec2(p.x + row_pad, y));
+                ImGui::PushItemWidth(row_w - row_pad * 2.0f);
+                const bool ch = hint ? UiText::InputTextWithHint(id, hint, buf, cap)
+                                     : UiText::InputText(id, buf, cap);
+                ImGui::PopItemWidth();
+                y = ImGui::GetCursorScreenPos().y + 2.0f * q;
+                return ch;
+            };
+            auto s_switch = [&](const ImVec2& p, float& y, const char* id, const char* label,
+                                bool* val, const char* tip = nullptr) -> bool {
+                const bool ch = aurora_switch_row(id, label, val, ImVec2(p.x + row_pad, y),
+                                                  row_w - row_pad * 2.0f, q, tip, sw_h);
+                y += sw_h;
+                return ch;
+            };
+            auto s_combo = [&](const ImVec2& p, float& y, const char* label, const char* id,
+                               int* idx, const char* const* items, int n) -> bool {
+                y = s_label(p, y, label);
+                ImGui::SetCursorScreenPos(ImVec2(p.x + row_pad, y));
+                ImGui::PushItemWidth(row_w - row_pad * 2.0f);
+                const bool ch = fcae::Combo(id, idx, items, n);
+                ImGui::PopItemWidth();
+                y = ImGui::GetCursorScreenPos().y + 2.0f * q;
+                return ch;
+            };
+            auto s_hairline = [&](const ImVec2& p, float& y) {
+                y += 3.0f * q;
+                hairline(p, y - p.y);
+                y += 4.0f * q;
+            };
+            auto wrapped_note = [&](float x, float y, float w, ImU32 col, const char* text) -> float {
+                if (!text || !*text) return y;
+                ImGui::SetCursorScreenPos(ImVec2(x, y));
+                ImGui::PushStyleColor(ImGuiCol_Text, col);
+                ImGui::PushTextWrapPos(x + w);
+                ImGui::TextUnformatted(text);
+                ImGui::PopTextWrapPos();
+                ImGui::PopStyleColor();
+                return ImGui::GetCursorScreenPos().y;
+            };
+            auto s_nav_row = [&](const ImVec2& p, float y, const char* id, const char* title,
+                                 const char* hint, AuroraIcon icon, float h) -> bool {
+                ImGui::SetCursorScreenPos(ImVec2(p.x, y));
+                ImGui::PushID(id);
+                const bool clicked = ImGui::InvisibleButton("##nav", ImVec2(row_w, h),
+                                                            ImGuiButtonFlags_EnableNav);
+                const bool hov = ImGui::IsItemHovered();
+                const bool foc = ImGui::IsItemFocused();
+                if (hov) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                const float hv = aurora_ease(ImGui::GetID(id) ^ 0x7F4A7C15u,
+                                             hov ? 1.0f : 0.0f, 18.0f);
+                if (hv > 0.01f)
+                    sdraw->AddRectFilled(ImVec2(p.x + 6.0f * q, y + 4.0f * q),
+                                         ImVec2(p.x + row_w - 6.0f * q, y + h - 4.0f * q),
+                                         IM_COL32(255, 255, 255, (int)std::lround(12.0f * hv)),
+                                         12.0f * q);
+                if (foc && ImGui::GetIO().NavVisible)
+                    sdraw->AddRect(ImVec2(p.x + 5.0f * q, y + 3.0f * q),
+                                   ImVec2(p.x + row_w - 5.0f * q, y + h - 3.0f * q),
+                                   IM_COL32(173, 220, 255, 200), 13.0f * q, 0, 1.2f);
+                const ImVec2 ic(p.x + row_pad + 17.0f * q, y + h * 0.5f);
+                sdraw->AddCircleFilled(ic, 17.0f * q,
+                    aurora::Mix(IM_COL32(255, 255, 255, 20), IM_COL32(94, 234, 212, 44), hv), 32);
+                if (hv > 0.01f || foc)
+                    sdraw->AddCircle(ic, 17.0f * q,
+                        aurora::Mix(IM_COL32(255, 255, 255, 34), IM_COL32(94, 234, 212, 150), hv),
+                        32, 1.0f);
+                aurora_glyph(sdraw, icon, ic, 18.0f * q,
+                             aurora::Mix(aurora::Ink2(), IM_COL32(190, 246, 235, 255), hv));
+                const float tx = p.x + row_pad + 44.0f * q;
+                const float right = p.x + row_w - row_pad - 20.0f * q;
+                const float max_w = std::max(1.0f, right - tx);
+                ImFont* const font = ImGui::GetFont();
+                const float ts = 15.0f * q;
+                fcae::detail::DrawDropdownText(sdraw, font, ts, ImVec2(tx, y + h * 0.5f - 18.0f * q),
+                                               max_w, aurora::Ink(), title);
+                fcae::detail::DrawDropdownText(sdraw, font, 11.5f * q,
+                                               ImVec2(tx, y + h * 0.5f + 4.0f * q),
+                                               max_w, IM_COL32(154, 176, 206, 235), hint);
+                aurora_glyph(sdraw, AuroraIcon::ChevronRight,
+                             ImVec2(p.x + row_w - row_pad - 8.0f * q, y + h * 0.5f),
+                             12.0f * q,
+                             aurora::Mix(aurora::Ink3(), aurora::Mint(), hv));
+                ImGui::PopID();
+                return clicked;
+            };
+
             if (settings_category == 0) {
-                const float row_w = std::max(1.0f, ImGui::GetContentRegionAvail().x);
-                ImDrawList* const sdraw = ImGui::GetWindowDrawList();
-                const float list_radius = 18.0f * q;
-                const float row_pad = 14.0f * q;
-                const float sw_h = 44.0f * q;
-                const float sl_h = 54.0f * q;
-                auto list_draw = [&](const ImVec2& p, float h) {
-                    sdraw->AddRectFilled(p, ImVec2(p.x + row_w, p.y + h), IM_COL32(255, 255, 255, 12), list_radius);
-                    sdraw->AddRect(p, ImVec2(p.x + row_w, p.y + h), IM_COL32(255, 255, 255, 24), list_radius, 0, 1.0f);
-                };
-                auto hairline = [&](const ImVec2& p, float y) {
-                    sdraw->AddRectFilled(ImVec2(p.x + row_pad, p.y + y),
-                                         ImVec2(p.x + row_w - row_pad, p.y + y + 1.0f),
-                                         IM_COL32(255, 255, 255, 18));
-                };
-                auto end_block = [&](const ImVec2& p, float h) {
-                    ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + h + 10.0f * q));
-                    ImGui::Dummy(ImVec2(0, 0));
-                };
                 settings_section_title("Appearance", aurora::Mint());
     #if defined(ANDROID)
                 android_ui_render_controls();
@@ -12948,15 +13117,23 @@ void render_ui() {
 #endif
                     end_block(p, y - p.y);
                 }
-                ImGui::Text("Upstream Proxy");
-                ImGui::PushItemWidth(-FLT_MIN);
-                // The hint is a placeholder, not a value: it is drawn only while
-                // the field is empty. What was here passed the hint as the
-                // *contents* of an always-visible label, so the field looked
-                // filled with a URL the app had never been given.
-                UiText::InputTextWithHint("##upstream_proxy", "socks5://host:port or http://host:port",
-                                         g_app.upstream_proxy, sizeof(g_app.upstream_proxy));
-                ImGui::PopItemWidth();
+                settings_section_title("Upstream Proxy", aurora::Sky());
+                {
+                    const ImVec2 p = glass_begin();
+                    float y = p.y + row_pad;
+                    const float fx = p.x + row_pad;
+                    const float fw = row_w - row_pad * 2.0f;
+                    y = s_label(p, y, "Proxy URL");
+                    ImGui::SetCursorScreenPos(ImVec2(fx, y));
+                    ImGui::PushItemWidth(fw);
+                    // The hint is a placeholder, not a value: it is drawn only while
+                    // the field is empty. What was here passed the hint as the
+                    // *contents* of an always-visible label, so the field looked
+                    // filled with a URL the app had never been given.
+                    UiText::InputTextWithHint("##upstream_proxy", "socks5://host:port or http://host:port",
+                                             g_app.upstream_proxy, sizeof(g_app.upstream_proxy));
+                    ImGui::PopItemWidth();
+                    y = ImGui::GetCursorScreenPos().y + 2.0f * q;
                 {
                     // The normalised URL and the message kept from it are the same
                     // size, so the copy below cannot truncate; a smaller message
@@ -12979,190 +13156,367 @@ void render_ui() {
                         memcpy(checked, g_app.upstream_proxy, sizeof(checked));
                     }
                     if (proxy_err[0])
-                        UiText::TextColoredWrapped(ImVec4(1.0f, 0.45f, 0.45f, 1.0f), "%s", proxy_err);
+                        y = wrapped_note(fx, y, fw, aurora::Rose(), proxy_err) + 2.0f * q;
+                }
+                    glass_end(p, y);
                 }
             }
             if (settings_category == 1) {
-                if (ImGui::CollapsingHeader("TUN Settings", ImGuiTreeNodeFlags_DefaultOpen)) {
-                    ImGui::Text("TUN engine");
-                    ImGui::SameLine(0, 8);
-                    const uint32_t te_n = fcae_tun_engine_count();
-                    std::vector<FcaeTunEngineInfo> tei(te_n);
-                    std::vector<const char*> te_names(te_n);
-                    // The closed combo previews the selected entry, so it is sized to
-                    // the widest name: "hev-socks5-tunnel" was cut in half the moment
-                    // it was picked, the popup beside it having always been wide enough.
-                    float te_widest = 0.0f;
-                    for (uint32_t i = 0; i < te_n; ++i) {
-                        memset(&tei[i], 0, sizeof(tei[i]));
-                        tei[i].struct_size = sizeof(tei[i]);
-                        tei[i].abi_version = FCAE_ABI_VERSION;
-                        te_names[i] = fcae_tun_engine_info(i, &tei[i]) == FCAE_OK ? tei[i].display_name : "?";
-                        const float te_name_w = ImGui::CalcTextSize(te_names[i]).x;
-                        if (te_name_w > te_widest) te_widest = te_name_w;
-                    }
-                    float te_width = te_widest + ImGui::GetStyle().FramePadding.x * 2.0f + ImGui::GetFrameHeight();
-                    const float te_room = ImGui::GetContentRegionAvail().x;
-                    if (te_width > te_room) te_width = te_room;
-                    ImGui::PushItemWidth(te_width);
-                    int te_sel = (g_app.tun_engine >= 0 && g_app.tun_engine < (int)te_n) ? g_app.tun_engine : 0;
-                    if (fcae::Combo("##tun_engine", &te_sel, te_names.data(), (int)te_n)) {
+                settings_section_title("TUN Settings", aurora::Sky());
+                const uint32_t te_n = fcae_tun_engine_count();
+                std::vector<FcaeTunEngineInfo> tei(te_n);
+                std::vector<const char*> te_names(te_n);
+                for (uint32_t i = 0; i < te_n; ++i) {
+                    memset(&tei[i], 0, sizeof(tei[i]));
+                    tei[i].struct_size = sizeof(tei[i]);
+                    tei[i].abi_version = FCAE_ABI_VERSION;
+                    te_names[i] = fcae_tun_engine_info(i, &tei[i]) == FCAE_OK ? tei[i].display_name : "?";
+                }
+                int te_sel = (g_app.tun_engine >= 0 && g_app.tun_engine < (int)te_n) ? g_app.tun_engine : 0;
+                const char* t2s_logs[] = { "Silent", "Error", "Warn", "Info", "Debug" };
+                int t2s_pos = g_app.t2s_log > 0 ? g_app.t2s_log - 1 : 0;
+                if (t2s_pos > 4) t2s_pos = 4;
+                {
+                    const ImVec2 p = glass_begin();
+                    float y = p.y + row_pad;
+                    const float fx = p.x + row_pad;
+                    const float fw = row_w - row_pad * 2.0f;
+                    if (s_combo(p, y, "TUN engine", "##tun_engine", &te_sel, te_names.data(), (int)te_n)) {
                         g_app.tun_engine = te_sel;
                         fcae_ui_diagnostic(0, uint32_t(te_sel));
                     }
-                    ImGui::PopItemWidth();
-                    if (te_sel < (int)te_n && !tei[te_sel].available)
-                        UiText::TextColoredWrapped(ImVec4(1, 0.6f, 0.2f, 1), "%s", tei[te_sel].unavailable_reason);
-                    ImGui::Spacing();
-                    ImGui::PushItemWidth(160);
-                    UiText::InputText("TUN MTU (bytes)", g_app.tun_mtu, sizeof(g_app.tun_mtu));
-                    ImGui::PopItemWidth();
-                    fcae::Switch("Exclude private IPs", &g_app.tun_exclude_private);
-                    UiText::ItemTooltip("Keeps traffic to your own network -- printers, routers, other machines at home -- off the tunnel.");
-    #if defined(ANDROID)
-                    android_ui_render_routing();
-    #else
-                    PlatformAppRouting::routing();
-    #endif
+                    if (te_sel < (int)te_n && !tei[te_sel].available && tei[te_sel].unavailable_reason[0])
+                        y = wrapped_note(fx, y, fw, aurora::Amber(), tei[te_sel].unavailable_reason) + 4.0f * q;
+                    s_hairline(p, y);
+                    s_input(p, y, "TUN MTU (bytes)", "##tun_mtu", "1280..9000",
+                            g_app.tun_mtu, sizeof(g_app.tun_mtu));
                     if (g_app.parsed_tun_mtu() == 0xffffffffu)
-                        UiText::TextColoredWrapped(ImVec4(1, 0.4f, 0.3f, 1), "MTU: 1280..9000 bytes.");
-                    const char* t2s_logs[] = { "Silent", "Error", "Warn", "Info", "Debug" };
-                    int t2s_pos = g_app.t2s_log > 0 ? g_app.t2s_log - 1 : 0;
-                    if (t2s_pos > 4) t2s_pos = 4;
-                    if (fcae::Combo("TUN engine log", &t2s_pos, t2s_logs, 5))
+                        y = wrapped_note(fx, y, fw, aurora::Rose(), "MTU: 1280..9000 bytes.") + 4.0f * q;
+                    s_hairline(p, y);
+                    s_switch(p, y, "##sw_excl_private", "Exclude private IPs",
+                             &g_app.tun_exclude_private,
+                             "Keeps traffic to your own network -- printers, routers, other machines at home -- off the tunnel.");
+                    s_hairline(p, y);
+                    if (s_combo(p, y, "TUN engine log", "##tun_engine_log", &t2s_pos, t2s_logs, 5))
                         g_app.t2s_log = t2s_pos + 1;
                     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
                         UiText::Tooltip("Independent of proxy-core logging. A native TUN engine that attaches to the same already-running core may still share that core's logger.");
-
-                    ImGui::Spacing();
-                    ImGui::Text("TUN DNS (comma-separated IP addresses)");
-                    ImGui::PushItemWidth(-1);
-                    UiText::InputTextWithHint("##tun_dns4", "IPv4 DNS — e.g. 1.1.1.1,1.0.0.1", g_app.tun_dns4, sizeof(g_app.tun_dns4));
-                    UiText::InputTextWithHint("##tun_dns6", "IPv6 DNS — e.g. 2606:4700:4700::1111", g_app.tun_dns6, sizeof(g_app.tun_dns6));
-    #if !defined(ANDROID)
-                    if (fcae::Switch("DNS firewall", &g_app.dns_firewall)) {
+                    s_hairline(p, y);
+                    s_input(p, y, "TUN DNS (IPv4)", "##tun_dns4",
+                            "IPv4 DNS — e.g. 1.1.1.1,1.0.0.1", g_app.tun_dns4, sizeof(g_app.tun_dns4));
+                    s_input(p, y, "TUN DNS (IPv6)", "##tun_dns6",
+                            "IPv6 DNS — e.g. 2606:4700:4700::1111", g_app.tun_dns6, sizeof(g_app.tun_dns6));
+#if !defined(ANDROID)
+                    s_hairline(p, y);
+                    if (s_switch(p, y, "##sw_dns_firewall", "DNS firewall", &g_app.dns_firewall,
+                                 "Answers DNS only through the tunnel, so a look-up cannot leave around it and say where you are going."))
                         save_config();
-                    }
-                    UiText::ItemTooltip("Answers DNS only through the tunnel, so a look-up cannot leave around it and say where you are going.");
-    #endif
-    #if defined(_WIN32)
-                    fcae::Switch("Leak guard", &g_app.tun_leak_guard);
-    #endif
-                    ImGui::PopItemWidth();
-                    if (g_app.tun_engine == 0) {
-                        ImGui::Spacing();
-                        ImGui::Text("tun2socks TCP settings");
-                        ImGui::PushItemWidth(160);
-                        UiText::InputText("TCP send buffer (bytes)", g_app.tun_tcp_sndbuf, sizeof(g_app.tun_tcp_sndbuf));
-                        UiText::InputText("TCP receive buffer (bytes)", g_app.tun_tcp_rcvbuf, sizeof(g_app.tun_tcp_rcvbuf));
-                        ImGui::PopItemWidth();
-                        fcae::Switch("TCP auto-tuning", &g_app.tun_tcp_auto_tuning);
-                        if (!fcae_parse_tcp_buffer_size(g_app.tun_tcp_sndbuf) || !fcae_parse_tcp_buffer_size(g_app.tun_tcp_rcvbuf))
-                            UiText::TextColoredWrapped(ImVec4(1, 0.4f, 0.3f, 1), "Buffers: 4096..4194304 bytes.");
-                    }
+#endif
+#if defined(_WIN32)
+                    s_hairline(p, y);
+                    s_switch(p, y, "##sw_leak_guard", "Leak guard", &g_app.tun_leak_guard);
+#endif
+                    glass_end(p, y);
                 }
-                ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
+                // Split tunnelling keeps its own app picker and destination
+                // editor; they draw their own controls full width.
+                settings_section_title("Split tunneling", aurora::Violet());
+                {
+                    const ImVec2 p = glass_begin();
+                    const float inner_w = row_w - row_pad * 2.0f;
+                    ImGui::SetCursorScreenPos(ImVec2(p.x + row_pad, p.y + row_pad));
+    #if defined(ANDROID)
+                    android_ui_render_routing(inner_w);
+    #else
+                    PlatformAppRouting::routing(inner_w);
+    #endif
+                    glass_end(p, ImGui::GetCursorScreenPos().y);
+                }
+                if (g_app.tun_engine == 0) {
+                    settings_section_title("tun2socks TCP settings", aurora::Mint());
+                    const ImVec2 p = glass_begin();
+                    float y = p.y + row_pad;
+                    const float fx = p.x + row_pad;
+                    const float fw = row_w - row_pad * 2.0f;
+                    s_input(p, y, "TCP send buffer (bytes)", "##tun_tcp_sndbuf", "4096..4194304",
+                            g_app.tun_tcp_sndbuf, sizeof(g_app.tun_tcp_sndbuf));
+                    s_input(p, y, "TCP receive buffer (bytes)", "##tun_tcp_rcvbuf", "4096..4194304",
+                            g_app.tun_tcp_rcvbuf, sizeof(g_app.tun_tcp_rcvbuf));
+                    if (!fcae_parse_tcp_buffer_size(g_app.tun_tcp_sndbuf) || !fcae_parse_tcp_buffer_size(g_app.tun_tcp_rcvbuf))
+                        y = wrapped_note(fx, y, fw, aurora::Rose(), "Buffers: 4096..4194304 bytes.") + 4.0f * q;
+                    s_hairline(p, y);
+                    s_switch(p, y, "##sw_tcp_autotune", "TCP auto-tuning", &g_app.tun_tcp_auto_tuning);
+                    glass_end(p, y);
+                }
             }
             if (settings_category == 2) {
                 settings_section_title("Aether settings", aurora::Sky());
-                ImGui::SetNextItemWidth(-FLT_MIN);
-                fcae::Combo("Section", &aether_settings_section, aether_settings_sections,
-                             IM_ARRAYSIZE(aether_settings_sections));
-                ImGui::Spacing();
+                {
+                    const ImVec2 p = glass_begin();
+                    float y = p.y + row_pad;
+                    s_combo(p, y, "Aether section", "##aether_section", &aether_settings_section,
+                            aether_settings_sections, IM_ARRAYSIZE(aether_settings_sections));
+                    glass_end(p, y);
+                }
                 if (aether_settings_section == 0) {
-                    ImGui::Separator();
-                    listener_row("Aether SOCKS5", &g_app.socks_enabled, &g_app.socks_port, 1, 65535);
-                    listener_row("Aether HTTP", &g_app.http_enabled, &g_app.http_port, 1, 65535);
-                    ImGui::Text("Transport Options");
-                    fcae::Switch("ECH", &g_app.ech_enabled);
-                    UiText::ItemTooltip("Encrypted Client Hello: hides the name of the site being reached from anything on the path.");
-                    if (g_app.ech_enabled) {
-                        ImGui::PushItemWidth(260);
-                        UiText::InputTextWithHint("ECH resolver", "udp://1.1.1.1 | tcp:// | https:// DoH",
-                                                 g_app.ech_dns, sizeof(g_app.ech_dns));
-                        UiText::InputTextWithHint("ECH domain", "cloudflare-ech.com",
-                                                 g_app.ech_domain, sizeof(g_app.ech_domain));
-                        ImGui::PopItemWidth();
+                    {
+                        const ImVec2 p = glass_begin();
+                        float y = p.y + row_pad;
+                        const float fx = p.x + row_pad;
+                        const float fw = row_w - row_pad * 2.0f;
+                        ImGui::SetCursorScreenPos(ImVec2(fx, y));
+                        listener_row("Aether SOCKS5", &g_app.socks_enabled, &g_app.socks_port, 1, 65535, fw);
+                        y = ImGui::GetCursorScreenPos().y;
+                        ImGui::SetCursorScreenPos(ImVec2(fx, y));
+                        listener_row("Aether HTTP", &g_app.http_enabled, &g_app.http_port, 1, 65535, fw);
+                        y = ImGui::GetCursorScreenPos().y;
+                        s_hairline(p, y);
+                        s_switch(p, y, "##sw_ech", "ECH", &g_app.ech_enabled,
+                                 "Encrypted Client Hello: hides the name of the site being reached from anything on the path.");
+                        if (g_app.ech_enabled) {
+                            s_input(p, y, "ECH resolver", "##ech_dns",
+                                    "udp://1.1.1.1 | tcp:// | https:// DoH", g_app.ech_dns, sizeof(g_app.ech_dns));
+                            s_input(p, y, "ECH domain", "##ech_domain", "cloudflare-ech.com",
+                                    g_app.ech_domain, sizeof(g_app.ech_domain));
+                        }
+                        s_hairline(p, y);
+                        s_switch(p, y, "##sw_quick_reconnect", "Quick Reconnect", &g_app.quick_reconnect);
+                        if (g_app.protocol == 6) {
+                            s_hairline(p, y);
+                            s_input(p, y, "Inner WireGuard endpoint", "##gool_inner", "auto (ip:port)",
+                                    g_app.gool_inner, sizeof(g_app.gool_inner));
+                        }
+                        s_hairline(p, y);
+                        s_input(p, y, "Force peer (optional)", "##force_peer", "ip:port",
+                                g_app.force_peer, sizeof(g_app.force_peer));
+                        glass_end(p, y);
                     }
-                    fcae::Switch("Quick Reconnect", &g_app.quick_reconnect);
-                    if (g_app.protocol == 6) {
-                        ImGui::PushItemWidth(260);
-                        UiText::InputTextWithHint("Inner WireGuard endpoint", "auto (ip:port)",
-                                                 g_app.gool_inner, sizeof(g_app.gool_inner));
-                        ImGui::PopItemWidth();
+                    {
+                        const ImVec2 p = glass_begin();
+                        float y = p.y + row_pad;
+                        const char* sysprofiles[] = { "Auto", "Low", "Medium", "High" };
+                        s_combo(p, y, "Performance profile", "##sys_profile", &g_app.sys_profile, sysprofiles, 4);
+                        s_hairline(p, y);
+                        // Verbosity of the Aether engine, not the UI log pane.
+                        const char* engine_logs[] = { "Off", "Error", "Warn", "Info", "Debug", "Trace" };
+                        s_combo(p, y, "Aether engine log level", "##engine_log", &g_app.engine_log, engine_logs, 6);
+                        s_hairline(p, y);
+                        s_input(p, y, "Handshake Route (aether v2.5)", "##handshake_via",
+                                "Region (DE) or proxy URL -- empty: straight out",
+                                g_app.handshake_via, sizeof(g_app.handshake_via));
+                        if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+                            UiText::Tooltip("Dials the outer handshake through Psiphon in that region (--handshake-via DE), or hands the HTTP/3 connection to a proxy. Needs MASQUE, gool or mim, IPv4 gateways, and no upstream proxy.");
+                        s_hairline(p, y);
+                        s_input(p, y, "NAT64", "##nat64", "auto | off | GB,US | 2a00:1098:2b::1:0:0/96",
+                                g_app.nat64, sizeof(g_app.nat64));
+                        if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+                            UiText::Tooltip("How IPv4-only destinations are reached over IPv6. Empty or auto lets the engine pick, off disables NAT64, a country code uses one of that country's prefixes, and a /96 prefix is used as given.");
+                        s_hairline(p, y);
+                        s_input(p, y, "Engine Working Folder", "##engine_config_dir",
+                                "empty: the app's data folder",
+                                g_app.engine_config_dir, sizeof(g_app.engine_config_dir));
+                        if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+                            UiText::Tooltip("Where the engine unpacks and runs the pluggable transports it probes. A relative path resolves against the app's data folder.");
+                        s_hairline(p, y);
+                        s_switch(p, y, "##sw_aether_insecure", "Skip certificate verification",
+                                 &g_app.aether_insecure,
+                                 "The engine accepts any certificate and any web answer. Only for a network that intercepts TLS on purpose -- anyone on the path can then read the session.");
+                        if (g_app.aether_insecure)
+                            y = wrapped_note(p.x + row_pad, y, row_w - row_pad * 2.0f, aurora::Rose(),
+                                             "Certificates are not verified while this is on.") + 4.0f * q;
+                        glass_end(p, y);
                     }
-                    ImGui::Spacing();
-                    UiText::InputTextWithHint("Force peer (optional)", "ip:port",
-                                             g_app.force_peer, sizeof(g_app.force_peer));
-                    ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
-                    const char* sysprofiles[] = { "Auto", "Low", "Medium", "High" };
-                    fcae::Combo("Performance profile", &g_app.sys_profile, sysprofiles, 4);
-
-                    ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
-                    // Verbosity of the Aether engine, not the UI log pane.
-                    const char* engine_logs[] = {
-                        "Off", "Error", "Warn", "Info", "Debug", "Trace",
-                    };
-                    fcae::Combo("Aether engine log level", &g_app.engine_log, engine_logs, 6);
-
-                    ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
-                    ImGui::Text("Handshake Route (aether v2.5)");
-                    ImGui::PushItemWidth(-1);
-                    UiText::InputTextWithHint("##handshake_via", "Region (DE) or proxy URL -- empty: straight out",
-                                             g_app.handshake_via, sizeof(g_app.handshake_via));
+                }
+                if (aether_settings_section == 1) {
+                    const ImVec2 p = glass_begin();
+                    float y = p.y + row_pad;
+                    y = s_label(p, y, "Inline Routing Rules (Aether only)");
+                    const float fw = row_w - row_pad * 2.0f;
+                    const float rules_height = std::max(ImGui::GetTextLineHeightWithSpacing() * 6.0f,
+                                                        ImGui::GetContentRegionAvail().y * 0.55f);
+                    ImGui::SetCursorScreenPos(ImVec2(p.x + row_pad, y));
+                    ImGui::PushItemWidth(fw);
+                    UiText::InputTextMultilineWithHint("##routes_inline",
+                        "[direct] domain.com,ip:1.2.3.4\n[block] ads.example,10.0.0.0/8\nRules: domain, IP, CIDR, port:3000-3010",
+                        g_app.routes_inline, sizeof(g_app.routes_inline), ImVec2(fw, rules_height),
+                        ImGuiInputTextFlags_AllowTabInput | ImGuiInputTextFlags_WordWrap);
                     ImGui::PopItemWidth();
-                    UiText::ItemTooltip(
-                        "Dials the outer handshake through Psiphon in that region (--handshake-via DE), "
-                        "or hands the HTTP/3 connection to a proxy. Needs MASQUE, gool or mim, IPv4 "
-                        "gateways, and no upstream proxy.");
-
-                    ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
-                    ImGui::Text("NAT64");
-                    ImGui::PushItemWidth(-1);
-                    UiText::InputTextWithHint("##nat64", "auto | off | GB,US | 2a00:1098:2b::1:0:0/96",
-                                             g_app.nat64, sizeof(g_app.nat64));
-                    ImGui::PopItemWidth();
-                    UiText::ItemTooltip(
-                        "How IPv4-only destinations are reached over IPv6. Empty or auto lets the engine "
-                        "pick, off disables NAT64, a country code uses one of that country's prefixes, "
-                        "and a /96 prefix is used as given.");
-
-                    ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
-                    ImGui::Text("Engine Working Folder");
-                    ImGui::PushItemWidth(-1);
-                    UiText::InputTextWithHint("##engine_config_dir", "empty: the app's data folder",
-                                             g_app.engine_config_dir, sizeof(g_app.engine_config_dir));
-                    ImGui::PopItemWidth();
-                    UiText::ItemTooltip(
-                        "Where the engine unpacks and runs the pluggable transports it probes. A relative "
-                        "path resolves against the app's data folder.");
-
-                    ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
-                    fcae::Switch("Skip certificate verification", &g_app.aether_insecure);
-                    UiText::ItemTooltip(
-                        "The engine accepts any certificate and any web answer. Only for a network that "
-                        "intercepts TLS on purpose -- anyone on the path can then read the session.");
-                    if (g_app.aether_insecure)
-                        ImGui::TextColored(ImVec4(0.95f, 0.38f, 0.38f, 1.0f),
-                                           "Certificates are not verified while this is on.");
-                    ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
+                    y = ImGui::GetCursorScreenPos().y;
+                    glass_end(p, y);
+                }
+                if (aether_settings_section == 2) {
+                    settings_section_title("Aether Tor", aurora::Violet());
+                    {
+                        const ImVec2 p = glass_begin();
+                        float y = p.y + row_pad;
+                        const float fx = p.x + row_pad;
+                        const float fw = row_w - row_pad * 2.0f;
+                        ImU16 tor_socks_port = (ImU16)g_app.tor_socks_port;
+                        ImU16 tor_http_port  = (ImU16)g_app.tor_http_port;
+                        ImGui::SetCursorScreenPos(ImVec2(fx, y));
+                        listener_row("Tor SOCKS5", &g_app.tor_socks_enabled, &tor_socks_port, 0, 65535, fw);
+                        y = ImGui::GetCursorScreenPos().y;
+                        ImGui::SetCursorScreenPos(ImVec2(fx, y));
+                        listener_row("Tor HTTP", &g_app.tor_http_enabled, &tor_http_port, 0, 65535, fw);
+                        y = ImGui::GetCursorScreenPos().y;
+                        g_app.tor_socks_port = tor_socks_port;
+                        g_app.tor_http_port  = tor_http_port;
+                        if (g_app.tor_http_enabled && g_app.tor_http_port == 0) g_app.tor_http_port = 1822;
+                        s_hairline(p, y);
+                        const char* tor_bridges[] = { "No bridges", "obfs4", "snowflake", "Custom lines" };
+                        s_combo(p, y, "Bridges", "##tor_bridges", &g_app.tor_bridges, tor_bridges, 4);
+                        y = s_label(p, y, "Custom bridge lines (optional)");
+                        ImGui::SetCursorScreenPos(ImVec2(fx, y));
+                        ImGui::PushItemWidth(fw);
+                        UiText::InputTextMultiline("##tor_bridge_lines", g_app.tor_bridge_lines,
+                                                  sizeof(g_app.tor_bridge_lines), ImVec2(fw, 80.0f * q));
+                        ImGui::PopItemWidth();
+                        y = ImGui::GetCursorScreenPos().y;
+                        glass_end(p, y);
+                    }
+                }
+                if (aether_settings_section == 3) {
+                    settings_section_title("Cloudflare Zero Trust (Teams)", aurora::Amber());
+                    const ImVec2 p = glass_begin();
+                    float y = p.y + row_pad;
+                    s_input(p, y, "Team", "##team_name", "team-name", g_app.team_name, sizeof(g_app.team_name));
+                    s_hairline(p, y);
+                    y = s_label(p, y, "Authentication (choose one)");
+                    s_input(p, y, "Access token", "##access_token", "JWT token from enrolment page",
+                            g_app.access_token, sizeof(g_app.access_token));
+                    s_hairline(p, y);
+                    y = s_label(p, y, "--- or Service Token ---");
+                    s_input(p, y, "Client ID", "##access_client_id", "Client ID",
+                            g_app.access_client_id, sizeof(g_app.access_client_id));
+                    s_input(p, y, "Client Secret", "##access_client_secret", "Client Secret",
+                            g_app.access_client_secret, sizeof(g_app.access_client_secret));
+                    s_hairline(p, y);
+                    y = s_label(p, y, "--- or Email OTP ---");
+                    s_input(p, y, "Email", "##access_email", "user@example.com",
+                            g_app.access_email, sizeof(g_app.access_email));
+                    glass_end(p, y);
+                }
+                if (aether_settings_section == 4) {
+                    settings_section_title("Noize", aurora::Mint());
+                    {
+                        const ImVec2 p = glass_begin();
+                        float y = p.y + row_pad;
+                        const float fx = p.x + row_pad;
+                        const float fw = row_w - row_pad * 2.0f;
+                        const char* profiles[] = { "off", "light", "balanced", "aggressive", "firewall", "gfw" };
+                        const int kNoizeCount = IM_ARRAYSIZE(profiles);
+                        int idx = 2; // balanced
+                        for (int i = 0; i < kNoizeCount; i++)
+                            if (strcmp(g_app.noize_profile, profiles[i]) == 0) { idx = i; break; }
+                        if (s_combo(p, y, "Profile", "##noize_profile", &idx, profiles, kNoizeCount))
+                            snprintf(g_app.noize_profile, sizeof(g_app.noize_profile), "%s", profiles[idx]);
+                        s_hairline(p, y);
+                        s_switch(p, y, "##sw_fragment", "TLS Fragmentation", &g_app.fragment_enabled);
+                        if (g_app.fragment_enabled) {
+                            if (aurora_slider_row("##frag_min_size", "Chunk Min (B)", &g_app.frag_min_size, 8, 64, "%d",
+                                                  ImVec2(fx, y), fw, q))
+                                save_config();
+                            y += 54.0f * q;
+                            if (aurora_slider_row("##frag_max_size", "Chunk Max (B)", &g_app.frag_max_size, 16, 128, "%d",
+                                                  ImVec2(fx, y), fw, q))
+                                save_config();
+                            y += 54.0f * q;
+                            if (aurora_slider_row("##frag_min_delay", "Delay Min (ms)", &g_app.frag_min_delay, 0, 20, "%d",
+                                                  ImVec2(fx, y), fw, q))
+                                save_config();
+                            y += 54.0f * q;
+                            if (aurora_slider_row("##frag_max_delay", "Delay Max (ms)", &g_app.frag_max_delay, 1, 50, "%d",
+                                                  ImVec2(fx, y), fw, q))
+                                save_config();
+                            y += 54.0f * q;
+                            s_switch(p, y, "##sw_frag_sni", "Split inside SNI", &g_app.fragment_sni);
+                        }
+                        glass_end(p, y);
+                    }
+                    settings_section_title("TLS Fingerprint", aurora::Sky());
+                    {
+                        const ImVec2 p = glass_begin();
+                        float y = p.y + row_pad;
+                        s_switch(p, y, "##sw_tls_verify", "Verify Aether TLS certificates", &g_app.tls_verify);
+                        s_switch(p, y, "##sw_no_grease", "Disable GREASE", &g_app.disable_grease);
+                        s_switch(p, y, "##sw_grease_sigalgs", "Enable GREASE signature algorithms", &g_app.enable_grease_sigalgs);
+                        s_switch(p, y, "##sw_ech_grease", "Enable ECH GREASE", &g_app.enable_ech_grease);
+                        s_switch(p, y, "##sw_no_ocsp", "Disable OCSP stapling", &g_app.disable_ocsp_stapling);
+                        s_switch(p, y, "##sw_no_sct", "Disable SCT", &g_app.disable_sct);
+                        s_switch(p, y, "##sw_no_tickets", "Disable session tickets", &g_app.disable_session_ticket);
+                        s_switch(p, y, "##sw_no_perm", "Disable extension permutation", &g_app.disable_extension_permutation);
+                        s_hairline(p, y);
+                        s_input(p, y, "TLS 1.2 ciphers", "##tls_ciphers", "TLS 1.2 ciphers (default: Chrome's)",
+                                g_app.tls_ciphers, sizeof(g_app.tls_ciphers));
+                        s_input(p, y, "TLS 1.3 ciphers", "##tls13_ciphers", "TLS 1.3 ciphers",
+                                g_app.tls13_ciphers, sizeof(g_app.tls13_ciphers));
+                        s_input(p, y, "TLS groups", "##tls_groups", "TLS groups",
+                                g_app.tls_groups, sizeof(g_app.tls_groups));
+                        s_input(p, y, "TLS key-share groups", "##tls_key_shares", "TLS key-share groups",
+                                g_app.tls_key_shares, sizeof(g_app.tls_key_shares));
+                        s_input(p, y, "TLS signature algorithms", "##tls_sigalgs", "TLS signature algorithms",
+                                g_app.tls_sigalgs, sizeof(g_app.tls_sigalgs));
+                        s_input(p, y, "Certificate compression", "##tls_cert_compression",
+                                "Certificate compression (zlib:brotli:zstd)",
+                                g_app.tls_cert_compression, sizeof(g_app.tls_cert_compression));
+                        s_input(p, y, "ALPS mode", "##tls_alps", "ALPS mode (new or old)",
+                                g_app.tls_alps, sizeof(g_app.tls_alps));
+                        s_input(p, y, "Trust-anchor OIDs", "##tls_trust_anchors", "Trust-anchor OIDs",
+                                g_app.tls_trust_anchors, sizeof(g_app.tls_trust_anchors));
+                        s_input(p, y, "Server padding", "##tls_server_padding", "Server padding (0-65535)",
+                                g_app.tls_server_padding, sizeof(g_app.tls_server_padding));
+                        glass_end(p, y);
+                    }
+                }
+                if (aether_settings_section == 5) {
+                    settings_section_title("Scanner", aurora::Amber());
+                    {
+                        const ImVec2 p = glass_begin();
+                        float y = p.y + row_pad;
+                        const char* modes[] = { "Turbo", "Balanced", "Thorough", "Verified", "Ironclad" };
+                        if (g_app.scan_mode > 4) g_app.scan_mode = 1;
+                        s_combo(p, y, "Scan mode", "##scan_mode", &g_app.scan_mode, modes, 5);
+                        s_hairline(p, y);
+                        s_input(p, y, "MASQUE SNI", "##sni", "SNI", g_app.sni, sizeof(g_app.sni));
+                        glass_end(p, y);
+                    }
+                    settings_section_title("WARP API", aurora::Sky());
+                    {
+                        const ImVec2 p = glass_begin();
+                        float y = p.y + row_pad;
+                        s_input(p, y, "Address", "##api_address", "Address (default: built-in)",
+                                g_app.api_address, sizeof(g_app.api_address));
+                        s_input(p, y, "HTTP host", "##api_host", "HTTP host (optional)",
+                                g_app.api_host, sizeof(g_app.api_host));
+                        s_input(p, y, "TLS SNI", "##api_sni", "TLS SNI (optional)",
+                                g_app.api_sni, sizeof(g_app.api_sni));
+                        glass_end(p, y);
+                    }
+                    settings_section_title("Exit Countries", aurora::Mint());
+                    {
+                        const ImVec2 p = glass_begin();
+                        float y = p.y + row_pad;
+                        s_input(p, y, "Exit Countries", "##exit_loc",
+                                "any (DE,SE accepts / !IR,RU refuses)", g_app.exit_loc, sizeof(g_app.exit_loc));
+                        glass_end(p, y);
+                    }
                 }
             }
             if (settings_category == 3) {
                 settings_section_title("Psiphon settings", aurora::Sky());
-                ImGui::Separator();
-
+                const ImVec2 p = glass_begin();
+                float y = p.y + row_pad;
+                const float fx = p.x + row_pad;
+                const float fw = row_w - row_pad * 2.0f;
                 // Region selection with human-readable country names and dynamic discovery
                 {
                     const std::vector<std::string>& codes = ui_psiphon_regions();
-
                     std::string wanted = g_app.psiphon_region;
                     for (auto& ch : wanted) ch = (char)toupper((unsigned char)ch);
                     int sel = 0;
                     for (size_t i = 0; i < codes.size(); ++i) {
                         if (codes[i] == wanted) { sel = (int)i; break; }
                     }
-
                     // Labels are rebuilt only when the code list changes, not
                     // on every frame of the Settings page.
                     static std::vector<std::string> cached_codes;
@@ -13179,14 +13533,13 @@ void render_ui() {
                         for (const auto& s : label_strs)
                             labels.push_back(s.c_str());
                     }
-
-                    if (fcae::Combo("Psiphon region", &sel, labels.data(), (int)labels.size())) {
+                    if (s_combo(p, y, "Psiphon region", "##psiphon_region", &sel,
+                                labels.data(), (int)labels.size())) {
                         snprintf(g_app.psiphon_region, sizeof(g_app.psiphon_region),
                                  "%s", codes[(size_t)sel].c_str());
                         save_config();
                     }
                 }
-
                 // Transport picker. Auto lets tunnel-core try its full default
                 // set; every other entry restricts it to exactly one protocol.
                 // Labels are display forms (-OSSH dropped from the meek/conjure
@@ -13209,150 +13562,47 @@ void render_ui() {
                         "INPROXY-FRONTED-HTTP",
                         "INPROXY-FRONTED-QUIC",
                     };
-                    fcae::Combo("Psiphon transport", &g_app.psiphon_transport,
-                                 kTransports, IM_ARRAYSIZE(kTransports));
+                    s_combo(p, y, "Psiphon transport", "##psiphon_transport",
+                            &g_app.psiphon_transport, kTransports, IM_ARRAYSIZE(kTransports));
                 }
-
+                s_hairline(p, y);
                 {
                     ImU16 socks_port = (ImU16)g_app.psiphon_socks_port;
                     ImU16 http_port  = (ImU16)g_app.psiphon_http_port;
-                    listener_row("Psiphon SOCKS5", &g_app.psiphon_socks_enabled, &socks_port, 1, 65535);
-                    listener_row("Psiphon HTTP", &g_app.psiphon_http_enabled, &http_port, 1, 65535);
+                    ImGui::SetCursorScreenPos(ImVec2(fx, y));
+                    listener_row("Psiphon SOCKS5", &g_app.psiphon_socks_enabled, &socks_port, 1, 65535, fw);
+                    y = ImGui::GetCursorScreenPos().y;
+                    ImGui::SetCursorScreenPos(ImVec2(fx, y));
+                    listener_row("Psiphon HTTP", &g_app.psiphon_http_enabled, &http_port, 1, 65535, fw);
+                    y = ImGui::GetCursorScreenPos().y;
                     g_app.psiphon_socks_port = socks_port;
                     g_app.psiphon_http_port  = http_port;
                 }
-
-                ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
-            }
-            if (settings_category == 2 && aether_settings_section == 2) {
-                settings_section_title("Aether Tor", aurora::Violet());
-                ImGui::Separator();
-                // Tor is a hop, not a routing mode: an exit of the ordered chain is
-                // what puts traffic on the Tor network, and the chain decides what
-                // that Tor rides on. The engine's own routing modes are gone from
-                // here for that reason. The paragraph that used to explain this in
-                // the panel is gone: it restated what the chain editor above already
-                // shows, and every settings page had one.
-                // All Tor knobs stay editable; the engine ignores them when no Tor
-                // is in play (to_config normalises).
-                {
-                    ImU16 tor_socks_port = (ImU16)g_app.tor_socks_port;
-                    ImU16 tor_http_port  = (ImU16)g_app.tor_http_port;
-                    listener_row("Tor SOCKS5", &g_app.tor_socks_enabled, &tor_socks_port, 0, 65535);
-                    listener_row("Tor HTTP", &g_app.tor_http_enabled, &tor_http_port, 0, 65535);
-                    g_app.tor_socks_port = tor_socks_port;
-                    g_app.tor_http_port  = tor_http_port;
-                    if (g_app.tor_http_enabled && g_app.tor_http_port == 0) g_app.tor_http_port = 1822;
-                }
-                const char* tor_bridges[] = { "No bridges", "obfs4", "snowflake", "Custom lines" };
-                fcae::Combo("Bridges", &g_app.tor_bridges, tor_bridges, 4);
-                // Writable even with "No bridges": pasted lines override the
-                // built-in set once a bridge family is picked; empty = "auto".
-                UiText::InputTextMultiline("##tor_bridge_lines", g_app.tor_bridge_lines,
-                                          sizeof(g_app.tor_bridge_lines), ImVec2(0, 60));
+                glass_end(p, y);
             }
             if (settings_category == 4) {
-                ImGui::TextUnformatted("Protocol cores");
-                ImGui::Spacing();
-                if (fcae::Button("Firefox IP Protection settings", ImVec2(-FLT_MIN, 0)))
-                    open_firefox_settings();
-                if (fcae::Button("URnetwork settings", ImVec2(-FLT_MIN, 0)))
-                    open_urnetwork_settings();
-                if (fcae::Button("Xray / sing-box / Mihomo profiles", ImVec2(-FLT_MIN, 0)))
-                    open_core_configs();
-            }
-            if (settings_category == 2 && aether_settings_section == 3) {
-                ImGui::Spacing();
-                ImGui::Text("Cloudflare Zero Trust (Teams)");
-                UiText::InputTextWithHint("##team_name", "team-name", g_app.team_name, sizeof(g_app.team_name));
-                ImGui::SameLine();
-                ImGui::Text("Team");
-                ImGui::Spacing();
-                ImGui::Text("Authentication (choose one):");
-                UiText::InputTextWithHint("##access_token", "JWT token from enrolment page", g_app.access_token, sizeof(g_app.access_token));
-                ImGui::Spacing();
-                ImGui::Text("--- or Service Token ---");
-                UiText::InputTextWithHint("##access_client_id", "Client ID", g_app.access_client_id, sizeof(g_app.access_client_id));
-                UiText::InputTextWithHint("##access_client_secret", "Client Secret", g_app.access_client_secret, sizeof(g_app.access_client_secret));
-                ImGui::Spacing();
-                ImGui::Text("--- or Email OTP ---");
-                UiText::InputTextWithHint("##access_email", "user@example.com", g_app.access_email, sizeof(g_app.access_email));
-            }
-            if (settings_category == 2 && aether_settings_section == 1) {
-                ImGui::Spacing();
-                ImGui::TextUnformatted("Inline Routing Rules (Aether only)");
-                const float rules_height = (std::max)(ImGui::GetTextLineHeightWithSpacing() * 4.0f,
-                                                       ImGui::GetContentRegionAvail().y);
-                UiText::InputTextMultilineWithHint("##routes_inline",
-                    "[direct] domain.com,ip:1.2.3.4\n[block] ads.example,10.0.0.0/8\nRules: domain, IP, CIDR, port:3000-3010",
-                    g_app.routes_inline, sizeof(g_app.routes_inline), ImVec2(-FLT_MIN, rules_height),
-                    ImGuiInputTextFlags_AllowTabInput | ImGuiInputTextFlags_WordWrap);
-            }
-            if (settings_category == 2 && aether_settings_section == 4) {
-                ImGui::Spacing();
-                ImGui::Text("Noize Profile");
-                const char* profiles[] = { "off", "light", "balanced", "aggressive", "firewall", "gfw" };
-                const int kNoizeCount = IM_ARRAYSIZE(profiles);
-                int idx = 2; // balanced
-                for (int i = 0; i < kNoizeCount; i++)
-                    if (strcmp(g_app.noize_profile, profiles[i]) == 0) { idx = i; break; }
-                if (fcae::Combo("Profile", &idx, profiles, kNoizeCount))
-                    snprintf(g_app.noize_profile, sizeof(g_app.noize_profile), "%s", profiles[idx]);
-                ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
-                ImGui::Text("TLS Fragmentation");
-                fcae::Switch("Enable", &g_app.fragment_enabled);
-                if (g_app.fragment_enabled) {
-                    ImGui::PushItemWidth(180);
-                    touch_slider_int("Chunk Min (B)", &g_app.frag_min_size, 8, 64);
-                    touch_slider_int("Chunk Max (B)", &g_app.frag_max_size, 16, 128);
-                    touch_slider_int("Delay Min (ms)", &g_app.frag_min_delay, 0, 20);
-                    touch_slider_int("Delay Max (ms)", &g_app.frag_max_delay, 1, 50);
-                    ImGui::PopItemWidth();
-                    fcae::Switch("Split inside SNI", &g_app.fragment_sni);
-                }
-                ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
-                ImGui::Text("TLS Fingerprint");
-                fcae::Switch("Verify Aether TLS certificates", &g_app.tls_verify);
-                fcae::Switch("Disable GREASE", &g_app.disable_grease);
-                fcae::Switch("Enable GREASE signature algorithms", &g_app.enable_grease_sigalgs);
-                fcae::Switch("Enable ECH GREASE", &g_app.enable_ech_grease);
-                fcae::Switch("Disable OCSP stapling", &g_app.disable_ocsp_stapling);
-                fcae::Switch("Disable SCT", &g_app.disable_sct);
-                fcae::Switch("Disable session tickets", &g_app.disable_session_ticket);
-                fcae::Switch("Disable extension permutation", &g_app.disable_extension_permutation);
-                ImGui::PushItemWidth(-1);
-                UiText::InputTextWithHint("##tls_ciphers", "TLS 1.2 ciphers (default: Chrome's)",
-                                         g_app.tls_ciphers, sizeof(g_app.tls_ciphers));
-                UiText::InputTextWithHint("##tls13_ciphers", "TLS 1.3 ciphers", g_app.tls13_ciphers, sizeof(g_app.tls13_ciphers));
-                UiText::InputTextWithHint("##tls_groups", "TLS groups", g_app.tls_groups, sizeof(g_app.tls_groups));
-                UiText::InputTextWithHint("##tls_key_shares", "TLS key-share groups", g_app.tls_key_shares, sizeof(g_app.tls_key_shares));
-                UiText::InputTextWithHint("##tls_sigalgs", "TLS signature algorithms", g_app.tls_sigalgs, sizeof(g_app.tls_sigalgs));
-                UiText::InputTextWithHint("##tls_cert_compression", "Certificate compression (zlib:brotli:zstd)", g_app.tls_cert_compression, sizeof(g_app.tls_cert_compression));
-                UiText::InputTextWithHint("##tls_alps", "ALPS mode (new or old)", g_app.tls_alps, sizeof(g_app.tls_alps));
-                UiText::InputTextWithHint("##tls_trust_anchors", "Trust-anchor OIDs", g_app.tls_trust_anchors, sizeof(g_app.tls_trust_anchors));
-                UiText::InputTextWithHint("##tls_server_padding", "Server padding (0-65535)", g_app.tls_server_padding, sizeof(g_app.tls_server_padding));
-                ImGui::PopItemWidth();
-            }
-            if (settings_category == 2 && aether_settings_section == 5) {
-                ImGui::Spacing();
-                const char* modes[] = { "Turbo", "Balanced", "Thorough", "Verified", "Ironclad" };
-                if (g_app.scan_mode > 4) g_app.scan_mode = 1;
-                fcae::Combo("Scan mode", &g_app.scan_mode, modes, 5);
-                ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
-                ImGui::Text("MASQUE SNI");
-                UiText::InputText("##sni", g_app.sni, sizeof(g_app.sni));
-                ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
-                ImGui::Text("WARP API");
-                UiText::InputTextWithHint("##api_address", "Address (default: built-in)",
-                                         g_app.api_address, sizeof(g_app.api_address));
-                UiText::InputTextWithHint("##api_host", "HTTP host (optional)",
-                                         g_app.api_host, sizeof(g_app.api_host));
-                UiText::InputTextWithHint("##api_sni", "TLS SNI (optional)",
-                                         g_app.api_sni, sizeof(g_app.api_sni));
-                ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
-                ImGui::Text("Exit Countries");
-                UiText::InputTextWithHint("##exit_loc", "any (DE,SE accepts / !IR,RU refuses)",
-                                         g_app.exit_loc, sizeof(g_app.exit_loc));
+                settings_section_title("Protocol cores", aurora::Mint());
+                const ImVec2 p = glass_begin();
+                float y = p.y + row_pad * 0.5f;
+                const float nav_h = 66.0f * q;
+                bool open_firefox = false, open_ur = false, open_cores = false;
+                open_firefox = s_nav_row(p, y, "##cores_firefox", "Firefox IP Protection",
+                    "Firefox accounts, outbound IP version and transport", AuroraIcon::Globe, nav_h);
+                y += nav_h;
+                hairline(p, y - p.y);
+                y += 2.0f * q;
+                open_ur = s_nav_row(p, y, "##cores_urnetwork", "URnetwork",
+                    "Transport, log level and ports", AuroraIcon::Route, nav_h);
+                y += nav_h;
+                hairline(p, y - p.y);
+                y += 2.0f * q;
+                open_cores = s_nav_row(p, y, "##cores_profiles", "Xray · sing-box · Mihomo",
+                    "Saved profiles, subscriptions and configuration tests", AuroraIcon::Shield, nav_h);
+                y += nav_h + row_pad * 0.5f;
+                glass_end(p, y);
+                if (open_firefox) open_firefox_settings();
+                if (open_ur) open_urnetwork_settings();
+                if (open_cores) open_core_configs();
             }
             ImGui::EndChild();
             ImGui::PopStyleVar();
@@ -13401,42 +13651,24 @@ void render_ui() {
             bool& follow_tail = s_log_follow_tail;
             static bool manual_scroll_last_frame = false;
             static uint64_t rendered_revision = 0;
-            // Header band: follow switch on the left, LIVE marker at the right
-            // and the copy confirmation fading in beside it.
+            // Toolbar row: follow switch on the left and the copy confirmation
+            // fading in at the right. It sits straight on the sheet with no
+            // backing rectangle of its own.
             const float log_band_h = 36.0f * q;
             {
                 const ImVec2 bmin = ImGui::GetCursorScreenPos();
                 const float bw = std::max(1.0f, ImGui::GetContentRegionAvail().x);
                 ImDrawList* const bd = ImGui::GetWindowDrawList();
-                bd->AddRectFilled(bmin, ImVec2(bmin.x + bw, bmin.y + log_band_h), IM_COL32(4, 10, 20, 96));
-                bd->AddRectFilled(ImVec2(bmin.x, bmin.y + log_band_h - 1.0f),
-                                  ImVec2(bmin.x + bw, bmin.y + log_band_h), IM_COL32(255, 255, 255, 20));
                 ImGui::SetCursorScreenPos(ImVec2(bmin.x + 4.0f * q,
                     bmin.y + std::floor((log_band_h - ImGui::GetFrameHeight()) * 0.5f)));
                 if (fcae::Switch("Auto scroll", &g_app.auto_scroll, 0.82f))
                     follow_tail = g_app.auto_scroll;
-                const float live_size = 9.0f * q;
-                const ImVec2 lb = aurora_text_size("LIVE", live_size, true);
-                const float dot = 5.0f * q;
-                const float lx = bmin.x + bw - 10.0f * q - lb.x;
-                const float live_y = bmin.y + log_band_h * 0.5f;
-                const ImU32 live_col = g_app.auto_scroll ? aurora::Mint() : aurora::Ink3();
-                const float pulse = animations ? (0.5f + 0.5f * sinf((float)ImGui::GetTime() * 2.4f)) : 0.5f;
-                if (g_app.auto_scroll) {
-                    bd->AddCircleFilled(ImVec2(lx - dot * 0.5f - 5.0f * q, live_y),
-                                        dot * (1.0f + 0.9f * pulse),
-                                        aurora::Alpha(live_col, (int)(26.0f + 26.0f * pulse)), 16);
-                }
-                bd->AddCircleFilled(ImVec2(lx - dot * 0.5f - 5.0f * q, live_y), dot * 0.5f, live_col, 16);
-                aurora_text(bd, ImVec2(lx, std::floor(live_y - lb.y * 0.5f)),
-                            g_app.auto_scroll ? aurora::Ink2() : aurora::Ink3(), "LIVE", live_size, true);
-                if (g_app.auto_scroll && animations && pulse < 0.99f) ui_request_redraw();
                 const float copied = g_app.copy_status_alpha(!animations);
                 if (copied > 0.0f) {
                     const float cs = 10.5f * q;
                     const ImVec2 cb = aurora_text_size(g_app.copy_status, cs);
-                    aurora_text(bd, ImVec2(lx - dot - 16.0f * q - cb.x,
-                                           std::floor(live_y - cb.y * 0.5f)),
+                    aurora_text(bd, ImVec2(bmin.x + bw - 10.0f * q - cb.x,
+                                           std::floor(bmin.y + (log_band_h - cb.y) * 0.5f)),
                                 aurora::Alpha(aurora::Mint(), (int)std::lround(255.0f * copied)),
                                 g_app.copy_status, cs);
                     ui_request_redraw();
@@ -13913,11 +14145,6 @@ void render_ui() {
     // than an exponential chase: it always starts and stops at zero velocity,
     // so rapid page switches never look flaky or overshoot. Animations off
     // snaps it to the target.
-    static float s_nav_sel = 1.0f;
-    static float s_nav_from = 1.0f;
-    static float s_nav_to = 1.0f;
-    static float s_nav_t = 1.0f;
-    static bool s_nav_sel_init = false;
     if (!s_nav_sel_init) {
         s_nav_sel = s_nav_from = s_nav_to = (float)main_page;
         s_nav_sel_init = true;
@@ -13958,7 +14185,6 @@ void render_ui() {
                                     ImVec2(pmax.x - pr, pmin.y + 2.1f),
                                     IM_COL32(255, 255, 255, 64));
     }
-    static float nav_hover[3] = {};
     const float nav_dt = std::clamp(ImGui::GetIO().DeltaTime, 0.0f, 0.1f);
     const float nav_hover_blend = animations ? (1.0f - std::exp(-nav_dt * 18.0f)) : 1.0f;
     ImGui::SetCursorScreenPos(ImVec2(nav_origin.x + nav_gap, nav_origin.y + nav_gap));
@@ -13970,7 +14196,7 @@ void render_ui() {
         const bool held = ImGui::IsItemActive();
         const bool focused = ImGui::IsItemFocused() && ImGui::GetIO().NavVisible;
         const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
-        float& hv = nav_hover[page];
+        float& hv = s_nav_hover[page];
         const float htarget = (hovered || held) ? 1.0f : 0.0f;
         if (animations) {
             hv += (htarget - hv) * nav_hover_blend;
@@ -14079,7 +14305,21 @@ void ui_release_view() {
     // log at its newest line: what a new process shows.
     s_main_page = 1;
     s_settings_category = s_aether_settings_section = 0;
+    s_settings_scroll_cat = -1;
     s_log_follow_tail = true;
+    s_page_shown = -1;
+    s_page_fade = 1.0f;
+    s_page_dir = 0.0f;
+    s_nav_sel = s_nav_from = s_nav_to = 1.0f;
+    s_nav_t = 1.0f;
+    s_nav_sel_init = false;
+    for (float& hv : s_nav_hover) hv = 0.0f;
+    fcae::detail::ResetComboState();
+    // The next surface must paint immediately: forget the idle fingerprint and
+    // any animation-cadence gate left over from the destroyed view.
+    s_idle_signature_valid = false;
+    s_anim_frame_requested.store(false, std::memory_order_relaxed);
+    s_last_paint_at = 0.0;
     ui_request_redraw();
 }
 #endif

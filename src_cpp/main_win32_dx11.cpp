@@ -980,7 +980,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
                 || (loop_now - last_input_time) < interaction_tail;
             const bool active = interacting || ui_animating() || g_app.redraw_requested.load();
             const double interval = interacting ? UiFrame::interaction_interval
-                                                : UiFrame::animation_interval;
+                                                : ui_animation_interval();
             const double wait = UiFrame::wait_seconds(since_start, 0.0, interval, idle,
                 active);
             timeout = (DWORD)std::ceil(wait * 1000.0);
